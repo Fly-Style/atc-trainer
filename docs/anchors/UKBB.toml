@@ -1,0 +1,777 @@
+# UKBB ground anchors from the UKBU Aurora sector (AIRAC 2609).
+# Stands use the positions in ukbb.gts. Holding anchors use the midpoints
+# of STOPBAR segments in ukbb.geo. Repeated labels are numbered south to north.
+
+# Stands
+
+[[anchors]]
+id = "STAND-1-01"
+lat = 50.3398888889
+lon = 30.8933933333
+
+[[anchors]]
+id = "STAND-1-02"
+lat = 50.3546969444
+lon = 30.8987475000
+
+[[anchors]]
+id = "STAND-1A"
+lat = 50.3396275000
+lon = 30.8933622222
+
+[[anchors]]
+id = "STAND-1R"
+lat = 50.3547455556
+lon = 30.8990516667
+
+[[anchors]]
+id = "STAND-2-01"
+lat = 50.3400772222
+lon = 30.8956997222
+
+[[anchors]]
+id = "STAND-2-02"
+lat = 50.3540594444
+lon = 30.8986311111
+
+[[anchors]]
+id = "STAND-2A"
+lat = 50.3400833333
+lon = 30.8949963889
+
+[[anchors]]
+id = "STAND-2L"
+lat = 50.3538788889
+lon = 30.8988791667
+
+[[anchors]]
+id = "STAND-2R"
+lat = 50.3542580556
+lon = 30.8989113889
+
+[[anchors]]
+id = "STAND-3-01"
+lat = 50.3393541667
+lon = 30.8933550000
+
+[[anchors]]
+id = "STAND-3-02"
+lat = 50.3531825000
+lon = 30.8985530556
+
+[[anchors]]
+id = "STAND-3L"
+lat = 50.3529500000
+lon = 30.8988227778
+
+[[anchors]]
+id = "STAND-3R"
+lat = 50.3533219444
+lon = 30.8985594444
+
+[[anchors]]
+id = "STAND-4-01"
+lat = 50.3393350000
+lon = 30.8958502778
+
+[[anchors]]
+id = "STAND-4-02"
+lat = 50.3525913889
+lon = 30.8987708333
+
+[[anchors]]
+id = "STAND-5-01"
+lat = 50.3388727778
+lon = 30.8934516667
+
+[[anchors]]
+id = "STAND-5-02"
+lat = 50.3522269444
+lon = 30.8986544444
+
+[[anchors]]
+id = "STAND-6-01"
+lat = 50.3390188889
+lon = 30.8958552778
+
+[[anchors]]
+id = "STAND-6-02"
+lat = 50.3518563889
+lon = 30.8990083333
+
+[[anchors]]
+id = "STAND-7-01"
+lat = 50.3383452778
+lon = 30.8933708333
+
+[[anchors]]
+id = "STAND-7-02"
+lat = 50.3515008333
+lon = 30.8986438889
+
+[[anchors]]
+id = "STAND-8-01"
+lat = 50.3387177778
+lon = 30.8958280556
+
+[[anchors]]
+id = "STAND-8-02"
+lat = 50.3511486111
+lon = 30.8985922222
+
+[[anchors]]
+id = "STAND-9-01"
+lat = 50.3378497222
+lon = 30.8933591667
+
+[[anchors]]
+id = "STAND-9-02"
+lat = 50.3505952778
+lon = 30.8983763889
+
+[[anchors]]
+id = "STAND-9L"
+lat = 50.3503425000
+lon = 30.8986508333
+
+[[anchors]]
+id = "STAND-9R"
+lat = 50.3507308333
+lon = 30.8984058333
+
+[[anchors]]
+id = "STAND-10-01"
+lat = 50.3383250000
+lon = 30.8958138889
+
+[[anchors]]
+id = "STAND-10-02"
+lat = 50.3496825000
+lon = 30.8983141667
+
+[[anchors]]
+id = "STAND-10L"
+lat = 50.3495216667
+lon = 30.8986050000
+
+[[anchors]]
+id = "STAND-10R"
+lat = 50.3498783333
+lon = 30.8983269444
+
+[[anchors]]
+id = "STAND-11-01"
+lat = 50.3373394444
+lon = 30.8932938889
+
+[[anchors]]
+id = "STAND-11-02"
+lat = 50.3490036111
+lon = 30.8982477778
+
+[[anchors]]
+id = "STAND-11L"
+lat = 50.3487725000
+lon = 30.8985233333
+
+[[anchors]]
+id = "STAND-11R"
+lat = 50.3491519444
+lon = 30.8982627778
+
+[[anchors]]
+id = "STAND-12-01"
+lat = 50.3380166667
+lon = 30.8957636111
+
+[[anchors]]
+id = "STAND-12-02"
+lat = 50.3537486111
+lon = 30.9017911111
+
+[[anchors]]
+id = "STAND-13-01"
+lat = 50.3368338889
+lon = 30.8932869444
+
+[[anchors]]
+id = "STAND-13-02"
+lat = 50.3533841667
+lon = 30.9017988889
+
+[[anchors]]
+id = "STAND-14-01"
+lat = 50.3376922222
+lon = 30.8957358333
+
+[[anchors]]
+id = "STAND-14-02"
+lat = 50.3530052778
+lon = 30.9017397222
+
+[[anchors]]
+id = "STAND-15-01"
+lat = 50.3364630556
+lon = 30.8933091667
+
+[[anchors]]
+id = "STAND-15-02"
+lat = 50.3526550000
+lon = 30.9017133333
+
+[[anchors]]
+id = "STAND-16-01"
+lat = 50.3373658333
+lon = 30.8957408333
+
+[[anchors]]
+id = "STAND-16-02"
+lat = 50.3511466667
+lon = 30.9016058333
+
+[[anchors]]
+id = "STAND-17-01"
+lat = 50.3370377778
+lon = 30.8957188889
+
+[[anchors]]
+id = "STAND-17-02"
+lat = 50.3507816667
+lon = 30.9015502778
+
+[[anchors]]
+id = "STAND-18-01"
+lat = 50.3367094444
+lon = 30.8957002778
+
+[[anchors]]
+id = "STAND-18-02"
+lat = 50.3504136111
+lon = 30.9015525000
+
+[[anchors]]
+id = "STAND-19-01"
+lat = 50.3364275000
+lon = 30.8956847222
+
+[[anchors]]
+id = "STAND-19-02"
+lat = 50.3500566667
+lon = 30.9015008333
+
+[[anchors]]
+id = "STAND-20-01"
+lat = 50.3372569444
+lon = 30.8970769444
+
+[[anchors]]
+id = "STAND-20-02"
+lat = 50.3496719444
+lon = 30.9014808333
+
+[[anchors]]
+id = "STAND-21"
+lat = 50.3368636111
+lon = 30.8970738889
+
+[[anchors]]
+id = "STAND-22"
+lat = 50.3356013889
+lon = 30.8966133333
+
+[[anchors]]
+id = "STAND-23"
+lat = 50.3355908333
+lon = 30.8973394444
+
+[[anchors]]
+id = "STAND-24"
+lat = 50.3355783333
+lon = 30.8979569444
+
+[[anchors]]
+id = "STAND-25"
+lat = 50.3355711111
+lon = 30.8986983333
+
+[[anchors]]
+id = "STAND-26"
+lat = 50.3355605556
+lon = 30.8992794444
+
+[[anchors]]
+id = "STAND-27"
+lat = 50.3355819444
+lon = 30.9000163889
+
+[[anchors]]
+id = "STAND-28"
+lat = 50.3341630556
+lon = 30.8959508333
+
+[[anchors]]
+id = "STAND-29"
+lat = 50.3341825000
+lon = 30.8967819444
+
+[[anchors]]
+id = "STAND-30"
+lat = 50.3342052778
+lon = 30.8975841667
+
+[[anchors]]
+id = "STAND-31"
+lat = 50.3342019444
+lon = 30.8984275000
+
+[[anchors]]
+id = "STAND-47"
+lat = 50.3430694444
+lon = 30.8862527778
+
+[[anchors]]
+id = "STAND-48"
+lat = 50.3433944444
+lon = 30.8862750000
+
+[[anchors]]
+id = "STAND-49"
+lat = 50.3437122222
+lon = 30.8862933333
+
+[[anchors]]
+id = "STAND-50"
+lat = 50.3440416667
+lon = 30.8863277778
+
+[[anchors]]
+id = "STAND-51"
+lat = 50.3430527778
+lon = 30.8868250000
+
+[[anchors]]
+id = "STAND-52"
+lat = 50.3433750000
+lon = 30.8868500000
+
+[[anchors]]
+id = "STAND-53"
+lat = 50.3436947222
+lon = 30.8869125000
+
+[[anchors]]
+id = "STAND-54"
+lat = 50.3440250000
+lon = 30.8868972222
+
+[[anchors]]
+id = "STAND-55"
+lat = 50.3432597222
+lon = 30.8863558333
+
+[[anchors]]
+id = "STAND-56"
+lat = 50.3438047222
+lon = 30.8863858333
+
+[[anchors]]
+id = "STAND-100"
+lat = 50.3343455556
+lon = 30.8882050000
+
+[[anchors]]
+id = "STAND-101"
+lat = 50.3343858333
+lon = 30.8873619444
+
+[[anchors]]
+id = "STAND-102"
+lat = 50.3343891667
+lon = 30.8865397222
+
+[[anchors]]
+id = "STAND-103"
+lat = 50.3344155556
+lon = 30.8856888889
+
+[[anchors]]
+id = "STAND-104"
+lat = 50.3344466667
+lon = 30.8848386111
+
+[[anchors]]
+id = "STAND-S1"
+lat = 50.3375316667
+lon = 30.8858586111
+
+[[anchors]]
+id = "STAND-S2"
+lat = 50.3375238889
+lon = 30.8868566667
+
+[[anchors]]
+id = "STAND-S3"
+lat = 50.3376230556
+lon = 30.8862855556
+
+[[anchors]]
+id = "STAND-S4"
+lat = 50.3372086111
+lon = 30.8862861111
+
+[[anchors]]
+id = "STAND-S5"
+lat = 50.3368108333
+lon = 30.8862727778
+
+[[anchors]]
+id = "STAND-S6"
+lat = 50.3377211111
+lon = 30.8865138889
+
+[[anchors]]
+id = "STAND-S7"
+lat = 50.3374141667
+lon = 30.8864983333
+
+[[anchors]]
+id = "STAND-S8"
+lat = 50.3371008333
+lon = 30.8864819444
+
+[[anchors]]
+id = "STAND-S9"
+lat = 50.3367772222
+lon = 30.8864508333
+
+[[anchors]]
+id = "STAND-S10"
+lat = 50.3375533333
+lon = 30.8881183333
+
+[[anchors]]
+id = "STAND-S11"
+lat = 50.3371652778
+lon = 30.8880922222
+
+[[anchors]]
+id = "STAND-S12"
+lat = 50.3367902778
+lon = 30.8878883333
+
+[[anchors]]
+id = "STAND-S13"
+lat = 50.3376886111
+lon = 30.8877741667
+
+[[anchors]]
+id = "STAND-S14"
+lat = 50.3373697222
+lon = 30.8877727778
+
+[[anchors]]
+id = "STAND-S15"
+lat = 50.3370538889
+lon = 30.8877200000
+
+[[anchors]]
+id = "STAND-S16"
+lat = 50.3367208333
+lon = 30.8876627778
+
+[[anchors]]
+id = "STAND-S17"
+lat = 50.3376958333
+lon = 30.8880091667
+
+[[anchors]]
+id = "STAND-S18"
+lat = 50.3373752778
+lon = 30.8879813889
+
+[[anchors]]
+id = "STAND-S19"
+lat = 50.3370527778
+lon = 30.8879566667
+
+[[anchors]]
+id = "STAND-S20"
+lat = 50.3367205556
+lon = 30.8879302778
+
+[[anchors]]
+id = "STAND-S25"
+lat = 50.3380736111
+lon = 30.8873258333
+
+[[anchors]]
+id = "STAND-S26"
+lat = 50.3384497222
+lon = 30.8873480556
+
+[[anchors]]
+id = "STAND-S27"
+lat = 50.3388233333
+lon = 30.8873716667
+
+[[anchors]]
+id = "STAND-S28"
+lat = 50.3380933333
+lon = 30.8853441667
+
+[[anchors]]
+id = "STAND-S29"
+lat = 50.3384716667
+lon = 30.8853713889
+
+[[anchors]]
+id = "STAND-S30"
+lat = 50.3388305556
+lon = 30.8854158333
+
+[[anchors]]
+id = "STAND-S31"
+lat = 50.3394088889
+lon = 30.8874416667
+
+[[anchors]]
+id = "STAND-S32"
+lat = 50.3397905556
+lon = 30.8874905556
+
+[[anchors]]
+id = "STAND-S33"
+lat = 50.3401536111
+lon = 30.8875105556
+
+[[anchors]]
+id = "STAND-S34"
+lat = 50.3405319444
+lon = 30.8875305556
+
+[[anchors]]
+id = "STAND-S35"
+lat = 50.3409116667
+lon = 30.8875577778
+
+[[anchors]]
+id = "STAND-S36"
+lat = 50.3412780556
+lon = 30.8876008333
+
+[[anchors]]
+id = "STAND-S37"
+lat = 50.3416552778
+lon = 30.8876247222
+
+[[anchors]]
+id = "STAND-S38"
+lat = 50.3420219444
+lon = 30.8875875000
+
+[[anchors]]
+id = "STAND-S39"
+lat = 50.3398066667
+lon = 30.8851361111
+
+[[anchors]]
+id = "STAND-S40"
+lat = 50.3401758333
+lon = 30.8851602778
+
+[[anchors]]
+id = "STAND-S41"
+lat = 50.3405411111
+lon = 30.8851822222
+
+[[anchors]]
+id = "STAND-S42"
+lat = 50.3409150000
+lon = 30.8852116667
+
+[[anchors]]
+id = "STAND-S43"
+lat = 50.3412944444
+lon = 30.8852344444
+
+[[anchors]]
+id = "STAND-S44"
+lat = 50.3416661111
+lon = 30.8852591667
+
+[[anchors]]
+id = "STAND-S45"
+lat = 50.3420391667
+lon = 30.8852869444
+
+# Holding positions
+
+[[anchors]]
+id = "HOLD-9"
+lat = 50.3362741667
+lon = 30.8846352778
+
+[[anchors]]
+id = "HOLD-10"
+lat = 50.3354629167
+lon = 30.8845740278
+
+[[anchors]]
+id = "HOLD-11"
+lat = 50.3207569444
+lon = 30.8814300000
+
+[[anchors]]
+id = "HOLD-12"
+lat = 50.3266983333
+lon = 30.8815163889
+
+[[anchors]]
+id = "HOLD-13"
+lat = 50.3363287500
+lon = 30.8826651389
+
+[[anchors]]
+id = "HOLD-14"
+lat = 50.3461052778
+lon = 30.8830588889
+
+[[anchors]]
+id = "HOLD-15"
+lat = 50.3519975000
+lon = 30.8837575000
+
+[[anchors]]
+id = "HOLD-16"
+lat = 50.3519336111
+lon = 30.8857525000
+
+[[anchors]]
+id = "HOLD-17"
+lat = 50.3426452778
+lon = 30.8849983333
+
+[[anchors]]
+id = "HOLD-19"
+lat = 50.3393416667
+lon = 30.8847627778
+
+[[anchors]]
+id = "HOLD-A1"
+lat = 50.3605987500
+lon = 30.9036520833
+
+[[anchors]]
+id = "HOLD-A2"
+lat = 50.3527262500
+lon = 30.9040411111
+
+[[anchors]]
+id = "HOLD-A3"
+lat = 50.3446401389
+lon = 30.9034500000
+
+[[anchors]]
+id = "HOLD-A4"
+lat = 50.3406463889
+lon = 30.9031627778
+
+[[anchors]]
+id = "HOLD-A5"
+lat = 50.3332102778
+lon = 30.9026416667
+
+[[anchors]]
+id = "HOLD-A6"
+lat = 50.3247483333
+lon = 30.9010295833
+
+[[anchors]]
+id = "HOLD-B-01"
+lat = 50.3323337500
+lon = 30.9011350000
+
+[[anchors]]
+id = "HOLD-B-02"
+lat = 50.3341616667
+lon = 30.9012627778
+
+[[anchors]]
+id = "HOLD-B-03"
+lat = 50.3379226389
+lon = 30.9015416667
+
+[[anchors]]
+id = "HOLD-B-04"
+lat = 50.3381384722
+lon = 30.9015615278
+
+[[anchors]]
+id = "HOLD-B-05"
+lat = 50.3415766667
+lon = 30.9018058333
+
+[[anchors]]
+id = "HOLD-B-06"
+lat = 50.3437959722
+lon = 30.9019709722
+
+[[anchors]]
+id = "HOLD-B-07"
+lat = 50.3472331944
+lon = 30.9022286111
+
+[[anchors]]
+id = "HOLD-B-08"
+lat = 50.3476931944
+lon = 30.9022584722
+
+[[anchors]]
+id = "HOLD-B-09"
+lat = 50.3553097222
+lon = 30.9027981944
+
+[[anchors]]
+id = "HOLD-C"
+lat = 50.3332927778
+lon = 30.8997583333
+
+[[anchors]]
+id = "HOLD-C1"
+lat = 50.3349680556
+lon = 30.9004097222
+
+[[anchors]]
+id = "HOLD-C2"
+lat = 50.3360045833
+lon = 30.9004931944
+
+[[anchors]]
+id = "HOLD-C3"
+lat = 50.3372518056
+lon = 30.9008354167
+
+[[anchors]]
+id = "HOLD-D-01"
+lat = 50.3364258333
+lon = 30.9003148611
+
+[[anchors]]
+id = "HOLD-D-02"
+lat = 50.3382658333
+lon = 30.9004458333
+
+[[anchors]]
+id = "HOLD-M1"
+lat = 50.3604038889
+lon = 30.9081305556
+
+[[anchors]]
+id = "HOLD-MAIN-TWY-2-01"
+lat = 50.3349879167
+lon = 30.8837627778
+
+[[anchors]]
+id = "HOLD-MAIN-TWY-2-02"
+lat = 50.3367955556
+lon = 30.8838963889

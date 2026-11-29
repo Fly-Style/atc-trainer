@@ -11,6 +11,10 @@ use atc_shared::{ids::SectorId, sector::SectorIdentity};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
+mod anchors;
+
+pub use anchors::{Anchor, AnchorFileError};
+
 #[derive(Debug)]
 pub struct Sector {
     pub identity: SectorIdentity,
@@ -23,6 +27,7 @@ pub struct Airport {
     pub lines: Vec<Line>,
     pub fills: Vec<Fill>,
     pub labels: Vec<Label>,
+    pub anchors: Result<Vec<Anchor>, AnchorFileError>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -178,7 +183,9 @@ pub fn load(path: &Path) -> Result<Sector, AuroraError> {
         if let Some(airport) = airports.iter_mut().find(|airport| airport.id == id) {
             airport.lines.extend(lines);
         } else {
+            // Anchor files belong to the instructor and stay outside the Aurora identity.
             airports.push(Airport {
+                anchors: anchors::load(&package.join("anchors").join(format!("{id}.toml"))),
                 id,
                 lines,
                 fills: Vec::new(),
@@ -680,6 +687,11 @@ fn project(airport: &mut Airport) {
     for label in &mut airport.labels {
         label.position = project(label.position);
     }
+    if let Ok(anchors) = &mut airport.anchors {
+        for anchor in anchors {
+            anchor.position = project(anchor.position);
+        }
+    }
 }
 #[cfg(test)]
 mod tests {
@@ -930,6 +942,75 @@ mod tests {
         assert!(threshold("18R")[0] < threshold("18L")[0]);
         assert!(threshold("18L")[1] > threshold("36R")[1]);
         assert!(threshold("18R")[1] > threshold("36L")[1]);
+    }
+
+    #[test]
+    fn loads_anchors_for_their_own_airport_in_the_same_projection_as_stands() {
+        let (directory, manifest) = multi_airport_fixture();
+        let original = load(&manifest).unwrap();
+        let anchors = directory.path().join("anchors");
+        fs::create_dir(&anchors).unwrap();
+        fs::write(
+            anchors.join("ZZBB.toml"),
+            "[[anchors]]\nid = \"STAND-100\"\nlat = 50.01\nlon = 9.99\n",
+        )
+        .unwrap();
+
+        let sector = load(&manifest).unwrap();
+        assert_eq!(sector.identity, original.identity);
+        let airport = sector
+            .airports
+            .iter()
+            .find(|airport| airport.id == "ZZBB")
+            .unwrap();
+        let stand = airport
+            .labels
+            .iter()
+            .find(|label| label.text == "100")
+            .unwrap();
+        let points = airport.anchors.as_ref().unwrap();
+        assert_eq!(points.len(), 1);
+        assert_eq!(points[0].id, "STAND-100");
+        assert!((points[0].position[0] - stand.position[0]).abs() < 1e-6);
+        assert!((points[0].position[1] - stand.position[1]).abs() < 1e-6);
+        let other = sector
+            .airports
+            .iter()
+            .find(|airport| airport.id == "ZZAA")
+            .unwrap();
+        assert!(other.anchors.as_ref().unwrap().is_empty());
+    }
+
+    #[test]
+    fn invalid_anchor_file_leaves_the_airport_map_available() {
+        let (directory, manifest) = multi_airport_fixture();
+        let anchors = directory.path().join("anchors");
+        fs::create_dir(&anchors).unwrap();
+        for (data, expected) in [
+            ("[[anchors]]\nid = \"HOLD-A\"\nlat = 95.0\nlon = 0.0\n", "WGS84"),
+            (
+                concat!(
+                    "[[anchors]]\nid = \"HOLD-A\"\nlat = 50.0\nlon = 10.0\n",
+                    "[[anchors]]\nid = \"hold-a\"\nlat = 50.0\nlon = 10.0\n",
+                ),
+                "unique ID",
+            ),
+            ("[[anchors]", "Cannot parse"),
+        ] {
+            fs::write(anchors.join("ZZBB.toml"), data).unwrap();
+            let sector = load(&manifest).unwrap();
+            let airport = sector
+                .airports
+                .iter()
+                .find(|airport| airport.id == "ZZBB")
+                .unwrap();
+            assert!(!airport.lines.is_empty());
+            let error = airport.anchors.as_ref().unwrap_err().to_string();
+            assert!(
+                error.contains("ZZBB.toml") && error.contains(expected),
+                "{error}"
+            );
+        }
     }
 
     #[test]

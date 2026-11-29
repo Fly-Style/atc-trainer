@@ -53,6 +53,12 @@ cargo test --workspace --locked
 cargo clippy --workspace --all-targets --locked
 ```
 
+### Ground anchors
+
+Put an `anchors/<ICAO>.toml` file beside the Aurora sector's `.isc` manifest, using the uppercase airport ICAO in the filename. Copy [the UKBB anchor file](docs/anchors/UKBB.toml) to `ukbu-aurora/anchors/UKBB.toml` and open `ukbu-aurora/UKBU.isc` to see the full set of stands and holding positions from that sector package.
+
+Each `[[anchors]]` entry places a named point at WGS84 decimal-degree `lat` and `lon`. IDs must be unique within the airfield, ignoring ASCII case. Use points at stands, runway holding positions, and other holding points. In the instructor view, hover over a point to highlight it and read its ID.
+
 ## License
 
 Dual-licensed under MIT or Apache-2.0 (see [Cargo.toml](Cargo.toml)).

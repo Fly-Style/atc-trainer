@@ -9,7 +9,7 @@ use gpui::{
 };
 
 use crate::{
-    aurora::{self, Airport, LabelKind, Sector},
+    aurora::{self, Airport, Anchor, LabelKind, Sector},
     host::{self, HostInfo},
     sector_camera::{MapBounds, SectorCamera},
 };
@@ -25,6 +25,9 @@ const BORDER: u32 = 0x333839;
 const TEXT: u32 = 0xe0e4e1;
 const MUTED: u32 = 0xa3adaa;
 const SELECTED: u32 = 0x29443b;
+const ANCHOR: u32 = 0x79b6b4;
+const ANCHOR_HOVERED: u32 = 0xffc15c;
+const ANCHOR_RADIUS: f32 = 3.5;
 
 actions!(
     sector_viewer,
@@ -593,6 +596,18 @@ impl Render for SectorViewer {
 
         let sector = self.sector.as_ref().map(|(_, sector)| Arc::clone(sector));
         let selected = self.selected;
+        let airport = self
+            .sector
+            .as_ref()
+            .and_then(|(_, sector)| sector.airports.get(selected));
+        let anchor_file = airport
+            .filter(|_| self.student.is_none())
+            .map(|airport| &airport.anchors);
+        let anchors_visible =
+            anchor_file.is_some_and(|file| file.as_ref().is_ok_and(|anchors| !anchors.is_empty()));
+        let anchor_error = anchor_file
+            .and_then(|file| file.as_ref().err())
+            .map(ToString::to_string);
         let map_bounds = self.airport_bounds;
         let canvas_bounds = Rc::clone(&self.canvas_bounds);
         let camera = self.camera;
@@ -602,6 +617,7 @@ impl Render for SectorViewer {
                 if let (Some(sector), Some(map_bounds)) = (&sector, map_bounds) {
                     paint_airport(
                         &sector.airports[selected],
+                        anchors_visible,
                         camera,
                         map_bounds,
                         bounds,
@@ -769,10 +785,16 @@ impl Render for SectorViewer {
                 root.child(div().px_3().py_2().bg(rgb(PANEL)).text_color(rgb(MUTED))
                     .child(format!("Joined as Student · {}", admission.sector_name)))
             })
-            .children(self.error.as_deref().map(error_banner))
+            .children(
+                self.error
+                    .as_deref()
+                    .or(anchor_error.as_deref())
+                    .map(error_banner),
+            )
             .child(
                 div().flex().flex_1().min_h_0().children(sidebar).child(
                     div()
+                        .id("airport-map")
                         .relative()
                         .flex_1()
                         .min_w_0()
@@ -781,7 +803,15 @@ impl Render for SectorViewer {
                         .on_mouse_down(MouseButton::Left, cx.listener(Self::start_pan))
                         .on_mouse_up(MouseButton::Left, cx.listener(|viewer, _, _, _| viewer.drag_from = None))
                         .on_mouse_up_out(MouseButton::Left, cx.listener(|viewer, _, _, _| viewer.drag_from = None))
-                        .on_mouse_move(cx.listener(Self::pan))
+                        .on_mouse_move(cx.listener(move |viewer, event, window, cx| {
+                            viewer.pan(event, window, cx);
+                            if anchors_visible && !event.dragging() {
+                                cx.notify();
+                            }
+                        }))
+                        .when(anchors_visible, |map| {
+                            map.on_hover(cx.listener(|_, _, _, cx| cx.notify()))
+                        })
                         .on_scroll_wheel(cx.listener(Self::zoom))
                         .child(map)
                         .when_some(
@@ -847,6 +877,7 @@ fn viewport(bounds: Bounds<Pixels>) -> [f64; 2] {
 
 fn paint_airport(
     airport: &Airport,
+    anchors_visible: bool,
     camera: SectorCamera,
     map_bounds: MapBounds,
     bounds: Bounds<Pixels>,
@@ -888,18 +919,116 @@ fn paint_airport(
             window.paint_path(path, rgb(color));
         }
     }
-    paint_labels(airport, project, bounds, window, cx);
+    let anchors = if anchors_visible {
+        airport.anchors.as_deref().unwrap_or_default()
+    } else {
+        &[]
+    };
+    paint_labels(airport, anchors, project, bounds, window, cx);
+    if !anchors.is_empty() {
+        paint_anchors(anchors, project, bounds, window, cx);
+    }
+}
+
+fn paint_anchors(
+    anchors: &[Anchor],
+    project: impl Fn([f64; 2]) -> Point<Pixels>,
+    bounds: Bounds<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let hovered = hovered_anchor(
+        anchors.iter().map(|anchor| project(anchor.position)),
+        window.mouse_position(),
+        bounds,
+    );
+
+    for anchor in anchors {
+        let center = project(anchor.position);
+        if bounds.contains(&center) {
+            paint_anchor_dot(center, px(ANCHOR_RADIUS), ANCHOR, window);
+        }
+    }
+
+    if let Some(index) = hovered {
+        let anchor = &anchors[index];
+        let center = project(anchor.position);
+        paint_anchor_dot(center, px(5.5), ANCHOR_HOVERED, window);
+
+        let run = TextRun {
+            len: anchor.id.len(),
+            font: window.text_style().font(),
+            color: rgb(ANCHOR_HOVERED).into(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let text = window
+            .text_system()
+            .shape_line(anchor.id.clone().into(), px(12.0), &[run], None);
+        let height = px(22.0);
+        let dimensions = size(text.width + px(12.0), height);
+        if let Some(label) = label_placement(center, dimensions, px(10.0), bounds, &[]) {
+            window.paint_quad(
+                fill(label, rgb(PANEL))
+                    .corner_radii(px(4.0))
+                    .border_widths(px(1.0))
+                    .border_color(rgb(ANCHOR_HOVERED)),
+            );
+            let _ = text.paint(label.origin + point(px(6.0), px(0.0)), height, window, cx);
+        }
+    }
+}
+
+fn paint_anchor_dot(center: Point<Pixels>, radius: Pixels, color: u32, window: &mut Window) {
+    window.paint_quad(
+        fill(dot_bounds(center, radius), rgb(color))
+            .corner_radii(radius)
+            .border_widths(px(1.0))
+            .border_color(rgb(MAP)),
+    );
+}
+
+fn dot_bounds(center: Point<Pixels>, radius: Pixels) -> Bounds<Pixels> {
+    let diameter = radius * 2.0;
+    Bounds::new(center - point(radius, radius), size(diameter, diameter))
+}
+
+fn hovered_anchor(
+    centers: impl Iterator<Item = Point<Pixels>>,
+    cursor: Point<Pixels>,
+    bounds: Bounds<Pixels>,
+) -> Option<usize> {
+    if !bounds.contains(&cursor) {
+        return None;
+    }
+    centers
+        .enumerate()
+        .filter(|(_, center)| bounds.contains(center))
+        .filter_map(|(index, center)| {
+            let delta = center - cursor;
+            let distance = f64::from(delta.x).powi(2) + f64::from(delta.y).powi(2);
+            (distance <= 9.0_f64.powi(2)).then_some((index, distance))
+        })
+        .min_by(|(_, a), (_, b)| a.total_cmp(b))
+        .map(|(index, _)| index)
 }
 
 fn paint_labels(
     airport: &Airport,
+    anchors: &[Anchor],
     project: impl Fn([f64; 2]) -> Point<Pixels>,
     bounds: Bounds<Pixels>,
     window: &mut Window,
     cx: &mut App,
 ) {
     let font = window.text_style().font();
-    let mut occupied = Vec::new();
+    let mut occupied: Vec<_> = anchors
+        .iter()
+        .map(|anchor| project(anchor.position))
+        .filter(|center| bounds.contains(center))
+        .map(|center| dot_bounds(center, px(ANCHOR_RADIUS)))
+        .collect();
     // Give the threshold designators first choice of space at every zoom level.
     for kind in [LabelKind::Runway, LabelKind::Stand] {
         let runway = kind == LabelKind::Runway;
@@ -923,7 +1052,11 @@ fn paint_labels(
                 window
                     .text_system()
                     .shape_line(label.text.clone().into(), font_size, &[run], None);
-            let gap = px(if runway { 8.0 } else { 4.0 });
+            let gap = px(match (runway, anchors.is_empty()) {
+                (true, _) => 8.0,
+                (false, true) => 4.0,
+                (false, false) => ANCHOR_RADIUS + 1.0,
+            });
             let dimensions = size(text.width + px(6.0), height);
             let Some(label_bounds) = label_placement(anchor, dimensions, gap, bounds, &occupied)
             else {
@@ -979,6 +1112,21 @@ fn label_placement(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hover_picks_the_closest_visible_anchor_and_clears_off_target() {
+        let map = Bounds::new(point(px(0.), px(0.)), size(px(100.), px(100.)));
+        let centers = [
+            point(px(20.), px(20.)),
+            point(px(27.), px(20.)),
+            point(px(-1.), px(40.)),
+        ];
+        let hit = |x, y| hovered_anchor(centers.into_iter(), point(px(x), px(y)), map);
+        assert_eq!(hit(26., 20.), Some(1));
+        assert_eq!(hit(20., 20.), Some(0));
+        assert_eq!(hit(60., 60.), None);
+        assert_eq!(hit(1., 40.), None);
+    }
 
     #[test]
     fn labels_fit_on_either_side_and_never_overlap() {

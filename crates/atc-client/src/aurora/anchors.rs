@@ -1,0 +1,88 @@
+use std::{
+    collections::HashSet,
+    fs, io,
+    path::{Path, PathBuf},
+};
+
+use serde::Deserialize;
+use thiserror::Error;
+
+#[derive(Debug)]
+pub struct Anchor {
+    pub id: String,
+    /// East and north offsets in metres after airport projection.
+    pub position: [f64; 2],
+}
+
+#[derive(Debug, Error)]
+pub enum AnchorFileError {
+    #[error("Cannot read anchor file {path}: {source}")]
+    Read { path: PathBuf, source: io::Error },
+    #[error("Cannot parse anchor file {path}: {source}")]
+    Parse {
+        path: PathBuf,
+        source: toml::de::Error,
+    },
+    #[error("Invalid anchor {id:?} in {path}: {reason}")]
+    Invalid {
+        path: PathBuf,
+        id: String,
+        reason: &'static str,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AnchorFile {
+    anchors: Vec<AnchorDefinition>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AnchorDefinition {
+    id: String,
+    lat: f64,
+    lon: f64,
+}
+
+pub(super) fn load(path: &Path) -> Result<Vec<Anchor>, AnchorFileError> {
+    let data = match fs::read_to_string(path) {
+        Ok(data) => data,
+        Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(source) => {
+            return Err(AnchorFileError::Read {
+                path: path.to_owned(),
+                source,
+            });
+        }
+    };
+    let file: AnchorFile = toml::from_str(&data).map_err(|source| AnchorFileError::Parse {
+        path: path.to_owned(),
+        source,
+    })?;
+    let mut ids = HashSet::new();
+    file.anchors
+        .into_iter()
+        .map(|anchor| {
+            let id = anchor.id.trim();
+            let invalid = |reason| AnchorFileError::Invalid {
+                path: path.to_owned(),
+                id: id.to_owned(),
+                reason,
+            };
+            if id.is_empty() || id.chars().any(char::is_control) {
+                return Err(invalid("use a non-empty ID without control characters"));
+            }
+            if !ids.insert(id.to_ascii_uppercase()) {
+                return Err(invalid("use a unique ID within the airfield"));
+            }
+            if !(-90.0..=90.0).contains(&anchor.lat) || !(-180.0..=180.0).contains(&anchor.lon) {
+                return Err(invalid("use valid WGS84 latitude and longitude in degrees"));
+            }
+            Ok(Anchor {
+                id: id.to_owned(),
+                position: [anchor.lon, anchor.lat],
+            })
+        })
+        .collect()
+}
