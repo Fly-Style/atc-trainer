@@ -45,6 +45,8 @@ pub struct ScenarioPhysicalState {
     pub lon: Option<f64>,
     #[serde(default)]
     pub stand: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<String>,
     pub heading_deg: f32,
     #[serde(default)]
     pub altitude_ft: f32,
@@ -82,6 +84,16 @@ pub enum StandLookupError {
     Unavailable { stand: String },
 }
 
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum AnchorLookupError {
+    #[error("anchor {anchor:?} was not found in the scenario airport's anchor file")]
+    NotFound { anchor: String },
+    #[error("anchor {anchor:?} cannot be resolved without local sector anchor data; specify explicit lat/lon")]
+    Unavailable { anchor: String },
+    #[error("anchor {anchor:?} cannot be resolved: {message}")]
+    InvalidFile { anchor: String, message: String },
+}
+
 #[derive(Debug, PartialEq, thiserror::Error)]
 pub enum ScenarioValidationError {
     #[error("scenario sector must not be empty")]
@@ -95,8 +107,12 @@ pub enum ScenarioValidationError {
         aircraft_id: String,
         field: &'static str,
     },
-    #[error("aircraft {aircraft_id:?} must specify both lat and lon or a stand name")]
+    #[error(
+        "aircraft {aircraft_id:?} must specify both lat and lon, a stand name, or an anchor ID"
+    )]
     MissingLocation { aircraft_id: String },
+    #[error("aircraft {aircraft_id:?} must use anchor without lat, lon, or stand")]
+    ConflictingAnchorLocation { aircraft_id: String },
     #[error("aircraft {aircraft_id:?} specifies only one of lat/lon; provide both")]
     PartialCoordinates { aircraft_id: String },
     #[error("aircraft {aircraft_id:?} has invalid coordinates ({lat}, {lon})")]
@@ -127,6 +143,12 @@ pub enum ScenarioValidationError {
         #[source]
         source: StandLookupError,
     },
+    #[error("aircraft {aircraft_id:?}: {source}")]
+    AnchorLookup {
+        aircraft_id: String,
+        #[source]
+        source: AnchorLookupError,
+    },
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -150,7 +172,20 @@ impl ScenarioFile {
     /// Resolve the initial aircraft state using WGS84 coordinates from the file or the supplied stand lookup.
     pub fn resolve(
         &self,
+        resolve_stand: impl FnMut(&str) -> Result<(f64, f64), StandLookupError>,
+    ) -> Result<ResolvedScenario, ScenarioValidationError> {
+        self.resolve_with_anchors(resolve_stand, |anchor| {
+            Err(AnchorLookupError::Unavailable {
+                anchor: anchor.to_owned(),
+            })
+        })
+    }
+
+    /// Resolve anchor IDs against the instructor's local airport data before hosting.
+    pub fn resolve_with_anchors(
+        &self,
         mut resolve_stand: impl FnMut(&str) -> Result<(f64, f64), StandLookupError>,
+        mut resolve_anchor: impl FnMut(&str) -> Result<(f64, f64), AnchorLookupError>,
     ) -> Result<ResolvedScenario, ScenarioValidationError> {
         let sector = self.sector.trim();
         let airport = self.airport.trim();
@@ -180,7 +215,7 @@ impl ScenarioFile {
             if !ids.insert(id) {
                 return Err(ScenarioValidationError::DuplicateAircraftId(id.to_owned()));
             }
-            aircraft.push(entry.resolve(&mut resolve_stand)?);
+            aircraft.push(entry.resolve(&mut resolve_stand, &mut resolve_anchor)?);
         }
 
         Ok(ResolvedScenario {
@@ -200,6 +235,7 @@ impl ScenarioAircraft {
     fn resolve(
         &self,
         resolve_stand: &mut impl FnMut(&str) -> Result<(f64, f64), StandLookupError>,
+        resolve_anchor: &mut impl FnMut(&str) -> Result<(f64, f64), AnchorLookupError>,
     ) -> Result<AircraftState, ScenarioValidationError> {
         let aircraft_id = self.aircraft_id.trim();
         let physical = &self.physical;
@@ -242,9 +278,27 @@ impl ScenarioAircraft {
             .as_deref()
             .map(str::trim)
             .filter(|name| !name.is_empty());
-        let (lat, lon) = match (physical.lat, physical.lon) {
-            (Some(lat), Some(lon)) => (lat, lon),
-            (None, None) => {
+        let (lat, lon) = match (physical.anchor.as_deref(), physical.lat, physical.lon) {
+            (Some(anchor), None, None) if physical.stand.is_none() => {
+                let anchor = anchor.trim();
+                if anchor.is_empty() {
+                    return Err(ScenarioValidationError::EmptyField {
+                        aircraft_id: aircraft_id.to_owned(),
+                        field: "anchor",
+                    });
+                }
+                resolve_anchor(anchor).map_err(|source| ScenarioValidationError::AnchorLookup {
+                    aircraft_id: aircraft_id.to_owned(),
+                    source,
+                })?
+            }
+            (Some(_), _, _) => {
+                return Err(ScenarioValidationError::ConflictingAnchorLocation {
+                    aircraft_id: aircraft_id.to_owned(),
+                });
+            }
+            (None, Some(lat), Some(lon)) => (lat, lon),
+            (None, None, None) => {
                 let stand = stand.ok_or_else(|| ScenarioValidationError::MissingLocation {
                     aircraft_id: aircraft_id.to_owned(),
                 })?;
@@ -448,6 +502,45 @@ assigned_squawk = "4123"
             }
             assert_eq!(file.resolve(no_stand_lookup), Err(expected));
         }
+    }
+
+    #[test]
+    fn rejects_anchor_combined_with_coordinates_or_a_stand() {
+        for (lat, lon, stand) in [
+            (Some(50.34), Some(30.89), None),
+            (Some(50.34), None, None),
+            (None, None, Some("1")),
+        ] {
+            let mut file = parsed_sample();
+            let physical = &mut file.aircraft[0].physical;
+            physical.lat = lat;
+            physical.lon = lon;
+            physical.stand = stand.map(str::to_owned);
+            physical.anchor = Some("HOLD-A".into());
+            assert!(matches!(
+                file.resolve(no_stand_lookup),
+                Err(ScenarioValidationError::ConflictingAnchorLocation { .. })
+            ));
+        }
+    }
+
+    #[test]
+    fn reports_unavailable_anchor_when_no_local_lookup_is_supplied() {
+        let mut file = parsed_sample();
+        let physical = &mut file.aircraft[0].physical;
+        physical.lat = None;
+        physical.lon = None;
+        physical.stand = None;
+        physical.anchor = Some("HOLD-A".into());
+        assert_eq!(
+            file.resolve(no_stand_lookup),
+            Err(ScenarioValidationError::AnchorLookup {
+                aircraft_id: "ac_001".into(),
+                source: AnchorLookupError::Unavailable {
+                    anchor: "HOLD-A".into(),
+                },
+            })
+        );
     }
 
     #[test]

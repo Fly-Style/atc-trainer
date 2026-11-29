@@ -9,7 +9,7 @@ use std::{
 };
 
 use atc_shared::scenario::{
-    ResolvedScenario, ScenarioFile, ScenarioValidationError, StandLookupError,
+    AnchorLookupError, ResolvedScenario, ScenarioFile, ScenarioValidationError, StandLookupError,
 };
 use atc_shared::{ids::SectorId, sector::SectorIdentity};
 use sha2::{Digest, Sha256};
@@ -83,7 +83,10 @@ impl Sector {
                 })?;
         Ok((
             index,
-            scenario.resolve(|stand| airport.resolve_stand(stand))?,
+            scenario.resolve_with_anchors(
+                |stand| airport.resolve_stand(stand),
+                |anchor| airport.resolve_anchor(anchor),
+            )?,
         ))
     }
 }
@@ -129,6 +132,23 @@ impl Airport {
             });
         }
         Ok((first.lat_deg, first.lon_deg))
+    }
+
+    fn resolve_anchor(&self, id: &str) -> Result<(f64, f64), AnchorLookupError> {
+        let anchors = self
+            .anchors
+            .as_ref()
+            .map_err(|error| AnchorLookupError::InvalidFile {
+                anchor: id.to_owned(),
+                message: error.to_string(),
+            })?;
+        let anchor = anchors
+            .iter()
+            .find(|anchor| anchor.id.eq_ignore_ascii_case(id))
+            .ok_or_else(|| AnchorLookupError::NotFound {
+                anchor: id.to_owned(),
+            })?;
+        Ok((anchor.lat_deg, anchor.lon_deg))
     }
 }
 
@@ -297,7 +317,7 @@ pub fn load(path: &Path) -> Result<Sector, AuroraError> {
             let scale_x = METRES_PER_DEGREE * origin_lon_lat[1].to_radians().cos();
             // Anchor files belong to the instructor and stay outside the Aurora identity.
             airports.push(Airport {
-                anchors: anchors::load(&package.join("anchors").join(format!("{id}.toml"))),
+                anchors: anchors::load(&package.join("anchors"), &id, layout_icao(&id)),
                 id,
                 origin_lon_lat,
                 scale_x,
@@ -468,11 +488,12 @@ pub fn matches_icao(airport: &Airport, icao: &str) -> bool {
         return true;
     }
     // Airport layout variants can append a suffix to the geometry file's ICAO.
-    airport.id.split_once('_').is_some_and(|(prefix, _)| {
-        prefix.len() == 4
-            && prefix.bytes().all(|byte| byte.is_ascii_alphabetic())
-            && prefix.eq_ignore_ascii_case(icao)
-    })
+    layout_icao(&airport.id).is_some_and(|prefix| prefix.eq_ignore_ascii_case(icao))
+}
+
+fn layout_icao(id: &str) -> Option<&str> {
+    let (prefix, _) = id.split_once('_')?;
+    (prefix.len() == 4 && prefix.bytes().all(|byte| byte.is_ascii_alphabetic())).then_some(prefix)
 }
 
 fn push_label(airport: &mut Airport, kind: LabelKind, name: &str, lat: &str, lon: &str) {
@@ -1438,6 +1459,54 @@ mod tests {
             .find(|airport| airport.id == "ZZAA")
             .unwrap();
         assert!(other.anchors.as_ref().unwrap().is_empty());
+    }
+
+    #[test]
+    fn scenario_anchor_resolves_to_the_exact_position_drawn_on_the_map() {
+        let (directory, manifest) = multi_airport_fixture();
+        let layout = directory.path().join("Include/Artificial/Airports");
+        fs::rename(layout.join("zzbb.geo"), layout.join("zzbb_layout.geo")).unwrap();
+        let data = fs::read_to_string(&manifest)
+            .unwrap()
+            .replace("zzbb.geo", "zzbb_layout.geo");
+        fs::write(&manifest, data).unwrap();
+        let anchors = directory.path().join("anchors");
+        fs::create_dir(&anchors).unwrap();
+        fs::write(
+            anchors.join("ZZBB.toml"),
+            "[[anchors]]\nid = \"HOLD-A\"\nlat = 50.01\nlon = 9.99\n",
+        )
+        .unwrap();
+        let sector = load(&manifest).unwrap();
+        let sample = include_str!("../../../docs/scenarios/ukbb-ground-sample.toml");
+        let mut scenario = ScenarioFile::from_toml_str(
+            &sample
+                .replace("stand = \"100\"", "anchor = \" hold-a \"")
+                .replace("sector = \"UKBU\"", "sector = \"Artificial\"")
+                .replace("airport = \"UKBB\"", "airport = \"ZZBB\""),
+        )
+        .unwrap();
+        scenario.aircraft.truncate(1);
+
+        let (index, resolved) = sector.resolve_scenario(&scenario).unwrap();
+        let airport = &sector.airports[index];
+        let physical = &resolved.aircraft[0].physical;
+        assert_eq!((physical.lat_deg, physical.lon_deg), (50.01, 9.99));
+        assert_eq!(
+            airport.project_geo(physical.lat_deg, physical.lon_deg),
+            airport.anchors.as_ref().unwrap()[0].position
+        );
+
+        scenario.airport = "ZZAA".into();
+        assert!(matches!(
+            sector.resolve_scenario(&scenario),
+            Err(ScenarioResolveError::Validation(
+                ScenarioValidationError::AnchorLookup {
+                    source: AnchorLookupError::NotFound { .. },
+                    ..
+                }
+            ))
+        ));
     }
 
     #[test]
