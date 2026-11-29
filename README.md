@@ -59,6 +59,8 @@ Put an `anchors/<ICAO>.toml` file beside the Aurora sector's `.isc` manifest, us
 
 Each `[[anchors]]` entry places a named point at WGS84 decimal-degree `lat` and `lon`. IDs must be unique within the airfield, ignoring ASCII case. Use points at stands, runway holding positions, and other holding points. In the instructor view, hover over a point to highlight it and read its ID.
 
+To start an aircraft at one of these points, set `anchor = "HOLD-A1"` under `[aircraft.physical]` and omit `lat`, `lon`, and `stand`. The instructor's desktop resolves the anchor in the scenario airport. The standalone server requires explicit `lat` and `lon`. Route selection and ground movement are planned for Phase 3.
+
 ## License
 
 Dual-licensed under MIT or Apache-2.0 (see [Cargo.toml](Cargo.toml)).
