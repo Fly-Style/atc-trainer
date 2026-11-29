@@ -1,4 +1,7 @@
-use crate::aircraft::{AircraftCategory, AircraftState, AircraftStatus, FlightPath, SquawkMode};
+use crate::aircraft::{
+    AircraftState, FlightPath, FlightPlan, LabelControlState, MovementMode, SquawkMode,
+    StudentStatus, WakeTurbulenceCategory,
+};
 use crate::ids::*;
 use crate::role::{Role, StudentPositionType};
 use crate::session::{SessionState, SessionStatus, SessionSummary};
@@ -26,6 +29,14 @@ pub struct CreateSessionRequest {
     pub sector_id: Option<SectorId>,
     #[serde(default)]
     pub sector_name: Option<String>,
+    #[serde(default)]
+    pub airport_icao: Option<String>,
+    #[serde(default)]
+    pub active_runway: Option<String>,
+    #[serde(default)]
+    pub metar: Option<String>,
+    #[serde(default)]
+    pub initial_aircraft: Vec<AircraftState>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -58,6 +69,8 @@ pub struct JoinStudentResponse {
     pub position_type: StudentPositionType,
     pub sector_id: SectorId,
     pub sector_name: String,
+    #[serde(default)]
+    pub airport_icao: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -159,12 +172,15 @@ pub struct TrainerCommandEnvelope {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum TrainerCommand {
     SpawnAircraft {
-        template: AircraftCategory,
         callsign: String,
+        aircraft_type: String,
+        wake_turbulence: WakeTurbulenceCategory,
+        flight_plan: FlightPlan,
+        lat_deg: f64,
+        lon_deg: f64,
+        heading_deg: f32,
+        movement_mode: MovementMode,
         squawk_mode: SquawkMode,
-        initial_x_nm: f32,
-        initial_y_nm: f32,
-        initial_state: AircraftStatus,
         initial_path: Option<FlightPath>,
     },
     RemoveAircraft {
@@ -172,10 +188,6 @@ pub enum TrainerCommand {
     },
     SetActiveRunway {
         runway: String,
-    },
-    AssignRunwayInWork {
-        aircraft_id: AircraftId,
-        runway: Option<String>,
     },
     SetSpeed {
         aircraft_id: AircraftId,
@@ -225,13 +237,60 @@ pub enum StudentCommand {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct StudentAircraftChanges {
     #[serde(default)]
-    pub status: Option<AircraftStatus>,
+    pub status: Option<StudentStatus>,
     #[serde(default)]
+    pub label_control: Option<LabelControlState>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub assigned_runway: Option<Option<String>>,
-    #[serde(default)]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub assigned_sid: Option<Option<String>>,
-    #[serde(default)]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub assigned_squawk: Option<Option<String>>,
-    #[serde(default)]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub assigned_altitude_ft: Option<Option<i32>>,
+}
+
+// A missing field leaves the value alone. A present null clears it.
+fn present_value<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn student_changes_distinguish_clearing_from_leaving_a_field_alone() {
+        let changes: StudentAircraftChanges = serde_json::from_value(serde_json::json!({
+            "assigned_runway": null,
+            "assigned_squawk": "0421",
+        }))
+        .unwrap();
+        assert_eq!(changes.assigned_runway, Some(None));
+        assert_eq!(changes.assigned_sid, None);
+        assert_eq!(changes.assigned_squawk, Some(Some("0421".into())));
+        let wire = serde_json::to_value(changes).unwrap();
+        assert_eq!(wire.get("assigned_runway"), Some(&serde_json::Value::Null));
+        assert_eq!(wire.get("assigned_sid"), None);
+    }
 }

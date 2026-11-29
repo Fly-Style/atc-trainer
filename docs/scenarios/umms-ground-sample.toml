@@ -1,0 +1,119 @@
+# Belavia flight numbers and destinations from its published timetable:
+# https://belavia.by/webroot/delivery/files/TimeTable_ru_s21.pdf
+# Aircraft variants, parking assignments and clearances are exercise settings.
+# Positions come from the UMMV Aurora sector's UMMS.gts (AIRAC 2610).
+
+scenario_id = "umms_ground_sample"
+name = "Minsk Ground RWY 31L"
+sector = "UMMV"
+airport = "UMMS"
+student_position_type = "gnd"
+initial_active_runway = "31L"
+
+[[aircraft]]
+aircraft_id = "umms_001"
+callsign = "BRU783"
+aircraft_type = "B738"
+wake_turbulence = "M"
+
+[aircraft.flight_plan]
+flight_rules = "ifr"
+departure_airfield = "UMMS"
+destination_airfield = "LTFM"
+
+[aircraft.physical]
+lat = 53.8904972222
+lon = 28.0292527778
+stand = "7"
+heading_deg = 155.0
+
+[aircraft.student]
+label_control = "assumed"
+status = "taxi_out"
+assigned_runway = "31L"
+
+[[aircraft]]
+aircraft_id = "umms_002"
+callsign = "BRU975"
+aircraft_type = "B738"
+wake_turbulence = "M"
+
+[aircraft.flight_plan]
+flight_rules = "ifr"
+departure_airfield = "UMMS"
+destination_airfield = "UUEE"
+
+[aircraft.physical]
+lat = 53.8887694444
+lon = 28.0324666667
+stand = "12"
+heading_deg = 220.0
+
+[aircraft.student]
+label_control = "free"
+status = "none"
+
+[[aircraft]]
+aircraft_id = "umms_003"
+callsign = "BRU941"
+aircraft_type = "E195"
+wake_turbulence = "M"
+
+[aircraft.flight_plan]
+flight_rules = "ifr"
+departure_airfield = "UMMS"
+destination_airfield = "ULLI"
+
+[aircraft.physical]
+lat = 53.8897472222
+lon = 28.0359611111
+stand = "17"
+heading_deg = 230.0
+
+[aircraft.student]
+label_control = "assumed"
+status = "cleared"
+assigned_runway = "31L"
+
+[[aircraft]]
+aircraft_id = "umms_004"
+callsign = "BRU741"
+aircraft_type = "E195"
+wake_turbulence = "M"
+
+[aircraft.flight_plan]
+flight_rules = "ifr"
+departure_airfield = "UMMS"
+destination_airfield = "UGTB"
+
+[aircraft.physical]
+lat = 53.8878777778
+lon = 28.0360166667
+stand = "24"
+heading_deg = 235.0
+
+[aircraft.student]
+label_control = "transferred"
+status = "pushback"
+assigned_runway = "31L"
+
+[[aircraft]]
+aircraft_id = "umms_005"
+callsign = "BRU742"
+aircraft_type = "E195"
+wake_turbulence = "M"
+
+[aircraft.flight_plan]
+flight_rules = "ifr"
+departure_airfield = "UMMS"
+destination_airfield = "UDYZ"
+
+[aircraft.physical]
+lat = 53.884225
+lon = 28.0373694444
+stand = "38"
+heading_deg = 215.0
+
+[aircraft.student]
+label_control = "free"
+status = "none"

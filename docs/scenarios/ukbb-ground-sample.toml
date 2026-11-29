@@ -1,0 +1,106 @@
+scenario_id = "ukbb_gnd_sample"
+name = "UKBB Ground Sample"
+sector = "UKBU"
+airport = "UKBB"
+student_position_type = "gnd"
+initial_active_runway = "36R"
+metar = "UKBB 171200Z 02008KT 9999 FEW030 SCT060 18/11 Q1018"
+
+[[aircraft]]
+aircraft_id = "ac_001"
+callsign = "AUI101"
+aircraft_type = "B738"
+wake_turbulence = "M"
+
+[aircraft.flight_plan]
+flight_rules = "ifr"
+departure_airfield = "UKBB"
+destination_airfield = "EGLL"
+cruise_altitude_ft = 36000
+route = "KEDUB L984 SUI"
+
+[aircraft.physical]
+stand = "100"
+heading_deg = 180.0
+movement_mode = "parked"
+squawk_mode = "standby"
+
+[aircraft.student]
+label_control = "assumed"
+status = "cleared"
+assigned_runway = "36R"
+assigned_sid = "KEDUB1D"
+assigned_altitude_ft = 5000
+
+[[aircraft]]
+aircraft_id = "ac_002"
+callsign = "DLH432"
+aircraft_type = "A320"
+wake_turbulence = "M"
+
+[aircraft.flight_plan]
+flight_rules = "ifr"
+departure_airfield = "UKBB"
+destination_airfield = "EDDF"
+cruise_altitude_ft = 34000
+route = "SLV L984 PADKA"
+
+[aircraft.physical]
+stand = "102"
+heading_deg = 180.0
+movement_mode = "parked"
+squawk_mode = "standby"
+
+[aircraft.student]
+label_control = "free"
+status = "none"
+
+[[aircraft]]
+aircraft_id = "ac_003"
+callsign = "WZZ915"
+aircraft_type = "A320"
+wake_turbulence = "M"
+
+[aircraft.flight_plan]
+flight_rules = "ifr"
+departure_airfield = "UKBB"
+destination_airfield = "EPWA"
+cruise_altitude_ft = 32000
+route = "KEDUB M857 GERVI"
+
+[aircraft.physical]
+stand = "104"
+heading_deg = 180.0
+movement_mode = "parked"
+squawk_mode = "standby"
+
+[aircraft.student]
+label_control = "transferred"
+status = "pushback"
+assigned_runway = "36R"
+
+[[aircraft]]
+aircraft_id = "ac_004"
+callsign = "UR-VFR"
+aircraft_type = "C172"
+wake_turbulence = "L"
+
+[aircraft.flight_plan]
+flight_rules = "vfr"
+departure_airfield = "UKBB"
+destination_airfield = "UKKK"
+cruise_altitude_ft = 2500
+route = "DCT"
+
+[aircraft.physical]
+# Stand "1" exists on two UKBB aprons in ukbb.gts, so explicit lat/lon disambiguates it.
+lat = 50.3398889
+lon = 30.8933933
+stand = "1"
+heading_deg = 90.0
+movement_mode = "parked"
+squawk_mode = "standby"
+
+[aircraft.student]
+label_control = "free"
+status = "startup"

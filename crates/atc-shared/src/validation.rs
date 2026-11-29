@@ -39,9 +39,14 @@ fn matches_runway(sid: &str, runway: &str) -> bool {
     )
 }
 
-/// Returns true if a squawk code is a plausible four-digit training code.
+/// Returns true for a valid WGS84 latitude and longitude in degrees.
+pub fn is_valid_coordinates(lat_deg: f64, lon_deg: f64) -> bool {
+    (-90.0..=90.0).contains(&lat_deg) && (-180.0..=180.0).contains(&lon_deg)
+}
+
+/// Returns true if a squawk code is four octal digits.
 pub fn is_valid_squawk(code: &str) -> bool {
-    code.len() == 4 && code.chars().all(|c| c.is_ascii_digit())
+    code.len() == 4 && code.bytes().all(|digit| (b'0'..=b'7').contains(&digit))
 }
 
 #[cfg(test)]

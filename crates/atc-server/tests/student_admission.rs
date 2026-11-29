@@ -97,6 +97,7 @@ async fn join_response_carries_credentials_and_identity_but_no_sector_geometry()
         "position_type",
         "sector_id",
         "sector_name",
+        "airport_icao",
     ];
     let mut actual = keys;
     expected.sort_unstable();

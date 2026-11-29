@@ -31,10 +31,19 @@ async fn two_clients_receive_initial_snapshot() {
     a.create_student_position(&sid, StudentPositionType::Gnd)
         .await
         .unwrap();
-    let joined = b.join_student(sess.session.session_hash.as_str()).await.unwrap();
+    let joined = b
+        .join_student(sess.session.session_hash.as_str())
+        .await
+        .unwrap();
 
-    let mut ws_a = a.connect_ws(trainer.trainer_token.as_str(), &sid).await.unwrap();
-    let mut ws_b = b.connect_ws(joined.student_token.as_str(), &sid).await.unwrap();
+    let mut ws_a = a
+        .connect_ws(trainer.trainer_token.as_str(), &sid)
+        .await
+        .unwrap();
+    let mut ws_b = b
+        .connect_ws(joined.student_token.as_str(), &sid)
+        .await
+        .unwrap();
 
     let (_hello_a, snap_a) = drain_initial(&mut ws_a).await;
     let (_hello_b, snap_b) = drain_initial(&mut ws_b).await;
@@ -60,11 +69,22 @@ async fn server_state_change_broadcasts_identical_event() {
     let trainer = a.trainer_login(TEST_TRAINER_HASH).await.unwrap();
     let sess = a.create_session("broadcast-eq").await.unwrap();
     let sid = sess.session.session_id.as_str().to_string();
-    a.create_student_position(&sid, StudentPositionType::Twr).await.unwrap();
-    let joined = b.join_student(sess.session.session_hash.as_str()).await.unwrap();
+    a.create_student_position(&sid, StudentPositionType::Twr)
+        .await
+        .unwrap();
+    let joined = b
+        .join_student(sess.session.session_hash.as_str())
+        .await
+        .unwrap();
 
-    let mut ws_a = a.connect_ws(trainer.trainer_token.as_str(), &sid).await.unwrap();
-    let mut ws_b = b.connect_ws(joined.student_token.as_str(), &sid).await.unwrap();
+    let mut ws_a = a
+        .connect_ws(trainer.trainer_token.as_str(), &sid)
+        .await
+        .unwrap();
+    let mut ws_b = b
+        .connect_ws(joined.student_token.as_str(), &sid)
+        .await
+        .unwrap();
 
     // Drain Hello + initial snapshot on both.
     let _ = drain_initial(&mut ws_a).await;
@@ -97,4 +117,75 @@ async fn server_state_change_broadcasts_identical_event() {
     assert_eq!(a_payload.active_runway.as_deref(), Some("18"));
     assert_eq!(b_payload.active_runway.as_deref(), Some("18"));
     assert_eq!(a_payload.status, b_payload.status);
+}
+
+#[tokio::test]
+async fn student_receives_airport_and_decoupled_aircraft_in_snapshot() {
+    use atc_shared::aircraft::{LabelControlState, MovementMode, StudentStatus};
+    use atc_shared::scenario::ScenarioFile;
+    use tokio::time::{timeout, Duration};
+
+    let server = TestServer::start(base_config()).await;
+    let mut host = TestClient::new(server.http_base(), server.ws_base());
+    let mut student = TestClient::new(server.http_base(), server.ws_base());
+    let trainer = host.trainer_login(TEST_TRAINER_HASH).await.unwrap();
+    let scenario = ScenarioFile::from_toml_str(include_str!(
+        "../../../docs/scenarios/umms-ground-sample.toml"
+    ))
+    .unwrap()
+    .resolve(|_| panic!("the UMMS sample uses explicit positions"))
+    .unwrap();
+    let response = host
+        .http
+        .post(format!("{}/api/v1/sessions", host.http_base))
+        .bearer_auth(trainer.trainer_token.as_str())
+        .json(&serde_json::json!({
+            "name": scenario.name,
+            "sector_id": "aurora-ummv",
+            "sector_name": scenario.sector,
+            "airport_icao": scenario.airport_icao,
+            "initial_aircraft": scenario.aircraft,
+            "active_runway": scenario.initial_active_runway,
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<atc_shared::protocol::CreateSessionResponse>()
+        .await
+        .unwrap();
+    let sid = response.session.session_id.as_str();
+    host.create_student_position(sid, StudentPositionType::Gnd)
+        .await
+        .unwrap();
+    let admission = student
+        .join_student(response.session.session_hash.as_str())
+        .await
+        .unwrap();
+    assert_eq!(admission.airport_icao.as_deref(), Some("UMMS"));
+    host.start_session(sid).await.unwrap();
+
+    let mut stream = student
+        .connect_ws(admission.student_token.as_str(), sid)
+        .await
+        .unwrap();
+    let (_, snapshot) = drain_initial(&mut stream).await;
+    let ServerEvent::SessionState(snapshot) = snapshot else {
+        panic!("expected session snapshot");
+    };
+    assert_eq!(snapshot.airport_icao.as_deref(), Some("UMMS"));
+    assert_eq!(snapshot.active_runway, "31L");
+    assert_eq!(snapshot.aircraft.len(), 5);
+    let aircraft = &snapshot.aircraft[0];
+    assert_eq!(aircraft.physical.movement_mode, MovementMode::Parked);
+    assert_eq!(aircraft.student.status, StudentStatus::TaxiOut);
+    assert_eq!(aircraft.student.label_control, LabelControlState::Assumed);
+    assert_eq!(aircraft.flight_plan.departure_airfield, "UMMS");
+    assert_eq!(snapshot.aircraft, scenario.aircraft);
+    assert!(
+        timeout(Duration::from_millis(250), next_ws_text(&mut stream))
+            .await
+            .is_err()
+    );
 }

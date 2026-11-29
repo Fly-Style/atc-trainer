@@ -1,285 +1,470 @@
+# Numbered stands occur twice. Use the southern matches from anchors/UKBB.toml.
+# Heading values are initial exercise settings.
+
 scenario_id = "ukbb_gnd_36r_20211009"
 name = "Boryspil Ground RWY 36R"
+sector = "UKBU"
+airport = "UKBB"
 student_position_type = "gnd"
 initial_active_runway = "36R"
 metar = ""
 
 [[aircraft]]
 aircraft_id = "ukbb_001"
-template = "ifr_a320"
 callsign = "AUI5101"
+aircraft_type = "A320"
+wake_turbulence = "M"
+
+[aircraft.flight_plan]
 flight_rules = "ifr"
 departure_airfield = "UKBB"
 destination_airfield = "HEGN"
 route = "BASOR1R"
-initial_spawn = "1"
-initial_status = "new"
+
+[aircraft.physical]
+lat = 50.3398888889
+lon = 30.8933933333
+stand = "1"
+heading_deg = 90.0
 squawk_mode = "standby"
+
+[aircraft.student]
 assigned_sid = "BASOR 1R"
 assigned_runway = "36R"
 
 [[aircraft]]
 aircraft_id = "ukbb_002"
-template = "ifr_a320"
 callsign = "AUI777"
+aircraft_type = "A320"
+wake_turbulence = "M"
+
+[aircraft.flight_plan]
 flight_rules = "ifr"
 departure_airfield = "UKBB"
 destination_airfield = "LLBG"
 route = "GOTAP2R"
-initial_spawn = "2"
-initial_status = "new"
+
+[aircraft.physical]
+lat = 50.3400772222
+lon = 30.8956997222
+stand = "2"
+heading_deg = 90.0
 squawk_mode = "standby"
+
+[aircraft.student]
 assigned_sid = "GOTAP 2R"
 assigned_runway = "36R"
 
 [[aircraft]]
 aircraft_id = "ukbb_003"
-template = "ifr_a320"
 callsign = "FDB1730"
+aircraft_type = "A320"
+wake_turbulence = "M"
+
+[aircraft.flight_plan]
 flight_rules = "ifr"
 departure_airfield = "UKBB"
 destination_airfield = "OMDB"
 route = "GOTAP2R"
-initial_spawn = "3"
-initial_status = "new"
+
+[aircraft.physical]
+lat = 50.3393541667
+lon = 30.893355
+stand = "3"
+heading_deg = 90.0
 squawk_mode = "standby"
+
+[aircraft.student]
 assigned_sid = "GOTAP 2R"
 assigned_runway = "36R"
 
 [[aircraft]]
 aircraft_id = "ukbb_004"
-template = "ifr_a320"
 callsign = "RYR3167"
+aircraft_type = "A320"
+wake_turbulence = "M"
+
+[aircraft.flight_plan]
 flight_rules = "ifr"
 departure_airfield = "UKBB"
 destination_airfield = "EPWA"
 route = "KAFEL1R"
-initial_spawn = "4"
-initial_status = "new"
+
+[aircraft.physical]
+lat = 50.339335
+lon = 30.8958502778
+stand = "4"
+heading_deg = 90.0
 squawk_mode = "standby"
+
+[aircraft.student]
 assigned_sid = "KAFEL 1R"
 assigned_runway = "36R"
 
 [[aircraft]]
 aircraft_id = "ukbb_005"
-template = "ifr_a320"
 callsign = "LOT754"
+aircraft_type = "A320"
+wake_turbulence = "M"
+
+[aircraft.flight_plan]
 flight_rules = "ifr"
 departure_airfield = "UKBB"
 destination_airfield = "EPWA"
 route = "BOHDANIVKA3R"
-initial_spawn = "5"
-initial_status = "new"
+
+[aircraft.physical]
+lat = 50.3388727778
+lon = 30.8934516667
+stand = "5"
+heading_deg = 90.0
 squawk_mode = "standby"
+
+[aircraft.student]
 assigned_sid = "BOHDANIVKA 3R"
 assigned_runway = "36R"
 
 [[aircraft]]
 aircraft_id = "ukbb_006"
-template = "ifr_a320"
 callsign = "SQP553"
+aircraft_type = "A320"
+wake_turbulence = "M"
+
+[aircraft.flight_plan]
 flight_rules = "ifr"
 departure_airfield = "UKBB"
 destination_airfield = "LGIR"
 route = "VESEL2R"
-initial_spawn = "6"
-initial_status = "new"
+
+[aircraft.physical]
+lat = 50.3390188889
+lon = 30.8958552778
+stand = "6"
+heading_deg = 90.0
 squawk_mode = "standby"
+
+[aircraft.student]
 assigned_sid = "VESEL 2R"
 assigned_runway = "36R"
 
 [[aircraft]]
 aircraft_id = "ukbb_007"
-template = "ifr_a320"
 callsign = "AUI611"
+aircraft_type = "A320"
+wake_turbulence = "M"
+
+[aircraft.flight_plan]
 flight_rules = "ifr"
 departure_airfield = "UKBB"
 destination_airfield = "UDYZ"
 route = "GOTAP2R"
-initial_spawn = "7"
-initial_status = "new"
+
+[aircraft.physical]
+lat = 50.3383452778
+lon = 30.8933708333
+stand = "7"
+heading_deg = 90.0
 squawk_mode = "standby"
+
+[aircraft.student]
 assigned_sid = "GOTAP 2R"
 assigned_runway = "36R"
 
 [[aircraft]]
 aircraft_id = "ukbb_008"
-template = "ifr_a320"
 callsign = "AUI511"
+aircraft_type = "A320"
+wake_turbulence = "M"
+
+[aircraft.flight_plan]
 flight_rules = "ifr"
 departure_airfield = "UKBB"
 destination_airfield = "UGTB"
 route = "GOTAP2R"
-initial_spawn = "8"
-initial_status = "new"
+
+[aircraft.physical]
+lat = 50.3387177778
+lon = 30.8958280556
+stand = "8"
+heading_deg = 90.0
 squawk_mode = "standby"
+
+[aircraft.student]
 assigned_sid = "GOTAP 2R"
 assigned_runway = "36R"
 
 [[aircraft]]
 aircraft_id = "ukbb_009"
-template = "ifr_a320"
 callsign = "MLD9897"
+aircraft_type = "A320"
+wake_turbulence = "M"
+
+[aircraft.flight_plan]
 flight_rules = "ifr"
 departure_airfield = "UKBB"
 destination_airfield = "LUKK"
 route = "SOLOVIIVKA2R"
-initial_spawn = "9"
-initial_status = "new"
+
+[aircraft.physical]
+lat = 50.3378497222
+lon = 30.8933591667
+stand = "9"
+heading_deg = 90.0
 squawk_mode = "standby"
+
+[aircraft.student]
 assigned_sid = "SOLOVIIVKA 2R"
 assigned_runway = "36R"
 
 [[aircraft]]
 aircraft_id = "ukbb_010"
-template = "ifr_a320"
 callsign = "RYR9516"
+aircraft_type = "A320"
+wake_turbulence = "M"
+
+[aircraft.flight_plan]
 flight_rules = "ifr"
 departure_airfield = "UKBB"
 destination_airfield = "LGAV"
 route = "VESEL2R"
-initial_spawn = "10"
-initial_status = "new"
+
+[aircraft.physical]
+lat = 50.338325
+lon = 30.8958138889
+stand = "10"
+heading_deg = 90.0
 squawk_mode = "standby"
+
+[aircraft.student]
 assigned_sid = "VESEL 2R"
 assigned_runway = "36R"
 
 [[aircraft]]
 aircraft_id = "ukbb_011"
-template = "ifr_a320"
 callsign = "RYR7853"
+aircraft_type = "A320"
+wake_turbulence = "M"
+
+[aircraft.flight_plan]
 flight_rules = "ifr"
 departure_airfield = "UKBB"
 destination_airfield = "LIRF"
 route = "SOLOVIIVKA2R"
-initial_spawn = "11"
-initial_status = "new"
+
+[aircraft.physical]
+lat = 50.3373394444
+lon = 30.8932938889
+stand = "11"
+heading_deg = 90.0
 squawk_mode = "standby"
+
+[aircraft.student]
 assigned_sid = "SOLOVIIVKA 2R"
 assigned_runway = "36R"
 
 [[aircraft]]
 aircraft_id = "ukbb_012"
-template = "ifr_a320"
 callsign = "AUI9560"
+aircraft_type = "A320"
+wake_turbulence = "M"
+
+[aircraft.flight_plan]
 flight_rules = "ifr"
 departure_airfield = "UKBB"
 destination_airfield = "LTFM"
 route = "VESEL2R"
-initial_spawn = "12"
-initial_status = "new"
+
+[aircraft.physical]
+lat = 50.3380166667
+lon = 30.8957636111
+stand = "12"
+heading_deg = 90.0
 squawk_mode = "standby"
+
+[aircraft.student]
 assigned_sid = "VESEL 2R"
 assigned_runway = "36R"
 
 [[aircraft]]
 aircraft_id = "ukbb_013"
-template = "ifr_a320"
 callsign = "RYR7516"
+aircraft_type = "A320"
+wake_turbulence = "M"
+
+[aircraft.flight_plan]
 flight_rules = "ifr"
 departure_airfield = "UKBB"
 destination_airfield = "LIPE"
 route = "SOLOVIIVKA2R"
-initial_spawn = "13"
-initial_status = "new"
+
+[aircraft.physical]
+lat = 50.3368338889
+lon = 30.8932869444
+stand = "13"
+heading_deg = 90.0
 squawk_mode = "standby"
+
+[aircraft.student]
 assigned_sid = "SOLOVIIVKA 2R"
 assigned_runway = "36R"
 
 [[aircraft]]
 aircraft_id = "ukbb_014"
-template = "ifr_a320"
 callsign = "KNE358"
+aircraft_type = "A320"
+wake_turbulence = "M"
+
+[aircraft.flight_plan]
 flight_rules = "ifr"
 departure_airfield = "UKBB"
 destination_airfield = "OERK"
 route = "BASOR1R"
-initial_spawn = "14"
-initial_status = "new"
+
+[aircraft.physical]
+lat = 50.3376922222
+lon = 30.8957358333
+stand = "14"
+heading_deg = 90.0
 squawk_mode = "standby"
+
+[aircraft.student]
 assigned_sid = "BASOR 1R"
 assigned_runway = "36R"
 
 [[aircraft]]
 aircraft_id = "ukbb_015"
-template = "ifr_a320"
 callsign = "KZR202"
+aircraft_type = "A320"
+wake_turbulence = "M"
+
+[aircraft.flight_plan]
 flight_rules = "ifr"
 departure_airfield = "UKBB"
 destination_airfield = "UAAA"
 route = "KUROS3R"
-initial_spawn = "15"
-initial_status = "new"
+
+[aircraft.physical]
+lat = 50.3364630556
+lon = 30.8933091667
+stand = "15"
+heading_deg = 90.0
 squawk_mode = "standby"
+
+[aircraft.student]
 assigned_sid = "KUROS 3R"
 assigned_runway = "36R"
 
 [[aircraft]]
 aircraft_id = "ukbb_016"
-template = "ifr_a320"
 callsign = "RYR7263"
+aircraft_type = "A320"
+wake_turbulence = "M"
+
+[aircraft.flight_plan]
 flight_rules = "ifr"
 departure_airfield = "UKBB"
 destination_airfield = "EPKK"
 route = "KAFEL1R"
-initial_spawn = "16"
-initial_status = "new"
+
+[aircraft.physical]
+lat = 50.3373658333
+lon = 30.8957408333
+stand = "16"
+heading_deg = 90.0
 squawk_mode = "standby"
+
+[aircraft.student]
 assigned_sid = "KAFEL 1R"
 assigned_runway = "36R"
 
 [[aircraft]]
 aircraft_id = "ukbb_017"
-template = "ifr_a320"
 callsign = "SQP7749"
+aircraft_type = "A320"
+wake_turbulence = "M"
+
+[aircraft.flight_plan]
 flight_rules = "ifr"
 departure_airfield = "UKBB"
 destination_airfield = "HESH"
 route = "BASOR1R"
-initial_spawn = "17"
-initial_status = "new"
+
+[aircraft.physical]
+lat = 50.3370377778
+lon = 30.8957188889
+stand = "17"
+heading_deg = 90.0
 squawk_mode = "standby"
+
+[aircraft.student]
 assigned_sid = "BASOR 1R"
 assigned_runway = "36R"
 
 [[aircraft]]
 aircraft_id = "ukbb_018"
-template = "ifr_a320"
 callsign = "SQP4709"
+aircraft_type = "A320"
+wake_turbulence = "M"
+
+[aircraft.flight_plan]
 flight_rules = "ifr"
 departure_airfield = "UKBB"
 destination_airfield = "LTAI"
 route = "BASOR1R"
-initial_spawn = "18"
-initial_status = "new"
+
+[aircraft.physical]
+lat = 50.3367094444
+lon = 30.8957002778
+stand = "18"
+heading_deg = 90.0
 squawk_mode = "standby"
+
+[aircraft.student]
 assigned_sid = "BASOR 1R"
 assigned_runway = "36R"
 
 [[aircraft]]
 aircraft_id = "ukbb_019"
-template = "ifr_a320"
 callsign = "SQP7723"
+aircraft_type = "A320"
+wake_turbulence = "M"
+
+[aircraft.flight_plan]
 flight_rules = "ifr"
 departure_airfield = "UKBB"
 destination_airfield = "HESH"
 route = "BASOR1R"
-initial_spawn = "19"
-initial_status = "new"
+
+[aircraft.physical]
+lat = 50.3364275
+lon = 30.8956847222
+stand = "19"
+heading_deg = 90.0
 squawk_mode = "standby"
+
+[aircraft.student]
 assigned_sid = "BASOR 1R"
 assigned_runway = "36R"
 
 [[aircraft]]
 aircraft_id = "ukbb_020"
-template = "ifr_a320"
 callsign = "SQP7731"
+aircraft_type = "A320"
+wake_turbulence = "M"
+
+[aircraft.flight_plan]
 flight_rules = "ifr"
 departure_airfield = "UKBB"
 destination_airfield = "HESH"
 route = "BASOR1R"
-initial_spawn = "20"
-initial_status = "new"
+
+[aircraft.physical]
+lat = 50.3372569444
+lon = 30.8970769444
+stand = "20"
+heading_deg = 90.0
 squawk_mode = "standby"
+
+[aircraft.student]
 assigned_sid = "BASOR 1R"
 assigned_runway = "36R"

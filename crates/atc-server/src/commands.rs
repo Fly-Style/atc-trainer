@@ -1,11 +1,10 @@
 use crate::app::AppState;
 use crate::auth::TokenSubject;
 use crate::error::AppError;
-use crate::scenario::scenario_aircraft_to_state;
 use crate::sessions::SessionRecord;
 use atc_shared::aircraft::{
-    AircraftOrigin, AircraftState, AircraftStatus, FlightPath, FlightRuleType, MovementMode,
-    TargetAltitude,
+    AircraftOrigin, AircraftState, FlightPath, LabelControlState, MovementMode, PathPoint,
+    PhysicalAircraftState, StudentAircraftState, TargetAltitude,
 };
 use atc_shared::ids::{AircraftId, SessionId};
 use atc_shared::protocol::{
@@ -13,8 +12,7 @@ use atc_shared::protocol::{
     StudentCommand, TrainerCommand,
 };
 use atc_shared::role::StudentPositionType;
-use atc_shared::scenario::ScenarioAircraft;
-use atc_shared::validation::{is_valid_squawk, paired_sid_for_runway, sid_outer_fix};
+use atc_shared::validation::{is_valid_coordinates, is_valid_squawk};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::time::sleep;
@@ -31,80 +29,76 @@ pub async fn handle_client_event(
         .ok_or(AppError::SessionNotFound)?;
     match (subject, event) {
         (TokenSubject::Trainer { trainer_id }, ClientEvent::TrainerCommand(env)) => {
-            handle_trainer_command(state, arc, trainer_id.as_str(), env.command).await
+            handle_trainer_command(&arc, trainer_id.as_str(), env.command)
         }
-        (TokenSubject::Trainer { trainer_id }, ClientEvent::StudentCommand(env)) => {
-            handle_aircraft_metadata_command(
-                arc,
-                trainer_id.as_str(),
-                true,
-                env.command,
-            )
-        }
+        (TokenSubject::Trainer { .. }, ClientEvent::StudentCommand(_)) => Err(AppError::Forbidden),
         (TokenSubject::Student { .. }, ClientEvent::StudentCommand(env)) => {
-            handle_aircraft_metadata_command(arc, "student", false, env.command)
+            handle_student_command(&arc, env.command)
         }
         (TokenSubject::Student { .. }, ClientEvent::TrainerCommand(_)) => Err(AppError::Forbidden),
     }
 }
 
-async fn handle_trainer_command(
-    state: AppState,
-    arc: Arc<Mutex<SessionRecord>>,
+fn handle_trainer_command(
+    arc: &Arc<Mutex<SessionRecord>>,
     actor: &str,
     command: TrainerCommand,
 ) -> Result<(), AppError> {
     match command {
         TrainerCommand::SpawnAircraft {
-            template,
             callsign,
+            aircraft_type,
+            wake_turbulence,
+            flight_plan,
+            lat_deg,
+            lon_deg,
+            heading_deg,
+            movement_mode,
             squawk_mode,
-            initial_x_nm,
-            initial_y_nm,
-            initial_state,
             initial_path,
         } => {
+            if !is_valid_coordinates(lat_deg, lon_deg) || !(0.0..=360.0).contains(&heading_deg) {
+                return Err(AppError::BadRequest(
+                    "invalid aircraft position or heading".into(),
+                ));
+            }
+            if let Some(path) = &initial_path {
+                validate_path(path)?;
+            }
             let mut rec = arc.lock().unwrap();
             let aircraft_id = AircraftId::new(format!("ac_{}", crate::sessions::rand_suffix(6)));
-            let route = initial_path
-                .as_ref()
-                .and_then(|path| path.points.last())
-                .map(|_| "MANUAL".to_string())
-                .unwrap_or_default();
-            let scenario = ScenarioAircraft {
-                aircraft_id: aircraft_id.as_str().to_string(),
-                template,
-                callsign: callsign.clone(),
-                flight_rules: match template {
-                    atc_shared::aircraft::AircraftCategory::VfrC172 => FlightRuleType::Vfr,
-                    atc_shared::aircraft::AircraftCategory::IfrA320 => FlightRuleType::Ifr,
+            let mut aircraft = AircraftState {
+                aircraft_id: aircraft_id.clone(),
+                origin: AircraftOrigin::Manual,
+                callsign,
+                aircraft_type,
+                wake_turbulence,
+                flight_plan,
+                physical: PhysicalAircraftState {
+                    lat_deg,
+                    lon_deg,
+                    heading_deg: heading_deg.rem_euclid(360.0),
+                    altitude_ft: 0.0,
+                    ground_speed_kt: 0.0,
+                    air_speed_kt: None,
+                    movement_mode,
+                    squawk_mode,
+                    squawk_code: None,
+                    stand_label: None,
                 },
-                departure_airfield: "AAAA".to_string(),
-                destination_airfield: "AAAA".to_string(),
-                route,
-                initial_spawn: "manual".to_string(),
-                initial_status: initial_state,
-                squawk_mode,
-                assigned_sid: None,
-                assigned_runway: None,
-                assigned_altitude_ft: None,
+                student: StudentAircraftState::default(),
+                draft_path: initial_path,
+                active_path: None,
+                path_run_id: 0,
+                revision: 1,
             };
-            let mut aircraft = scenario_aircraft_to_state(&scenario);
-            aircraft.origin = AircraftOrigin::Manual;
-            aircraft.x_nm = initial_x_nm;
-            aircraft.y_nm = initial_y_nm;
-            aircraft.draft_path = initial_path.clone();
-            aircraft.active_path = None;
-            aircraft.ground_speed_kt = 0.0;
-            aircraft.air_speed_kt = None;
-            let event = add_aircraft(&mut rec, aircraft.clone(), actor, "spawn_aircraft", "spawned");
-            drop(rec);
-            let _ = arc.lock().unwrap().broadcaster.send(event);
-            if matches!(initial_state, AircraftStatus::Airborne) {
-                if let Some(path) = initial_path {
-                    launch_path_task(state, arc, aircraft.aircraft_id, path)?;
+            if movement_mode == MovementMode::Airborne {
+                if let Some(path) = aircraft.draft_path.take() {
+                    start_path(arc, &mut aircraft, path);
                 }
             }
+            let event = add_aircraft(&mut rec, aircraft, actor, "spawn_aircraft", "spawned");
+            let _ = rec.broadcaster.send(event);
             Ok(())
         }
         TrainerCommand::RemoveAircraft { aircraft_id } => {
@@ -112,113 +106,90 @@ async fn handle_trainer_command(
             let idx = aircraft_index(&rec, &aircraft_id)?;
             rec.aircraft.remove(idx);
             rec.revision = rec.revision.saturating_add(1);
-            rec.log.write(actor, Some(&aircraft_id), "remove_aircraft", "removed");
-            let _ = rec.broadcaster.send(ServerEvent::AircraftRemoved(AircraftRemovedPayload {
-                aircraft_id,
-                revision: rec.revision,
-            }));
+            rec.log
+                .write(actor, Some(&aircraft_id), "remove_aircraft", "removed");
+            let _ = rec
+                .broadcaster
+                .send(ServerEvent::AircraftRemoved(AircraftRemovedPayload {
+                    aircraft_id,
+                    revision: rec.revision,
+                }));
             Ok(())
         }
         TrainerCommand::SetActiveRunway { runway } => {
             let mut rec = arc.lock().unwrap();
-            rec.active_runway = runway.clone();
-            for idx in 0..rec.aircraft.len() {
-                if rec.aircraft[idx].status == AircraftStatus::Airborne {
-                    continue;
-                }
-                rec.aircraft[idx].assigned_runway = Some(runway.clone());
-                if let Some(sid) = rec.aircraft[idx].assigned_sid.clone() {
-                    if let Some(paired) = paired_sid_for_runway(&sid, &runway) {
-                        rec.aircraft[idx].assigned_sid = Some(paired.to_string());
-                    }
-                    rec.aircraft[idx].next_waypoint = rec.aircraft[idx]
-                        .assigned_sid
-                        .as_deref()
-                        .and_then(sid_outer_fix)
-                        .map(str::to_string);
-                }
-                emit_aircraft_updated(&mut rec, idx, actor, "set_active_runway", "runway reassigned");
-            }
             rec.bump_and_broadcast(None, Some(runway));
             Ok(())
         }
-        TrainerCommand::AssignRunwayInWork { aircraft_id, runway } => {
+        TrainerCommand::SetSpeed {
+            aircraft_id,
+            target_speed_kt,
+        } => {
             let mut rec = arc.lock().unwrap();
             let idx = aircraft_index(&rec, &aircraft_id)?;
-            rec.aircraft[idx].assigned_runway = runway;
-            emit_aircraft_updated(&mut rec, idx, actor, "assign_runway_in_work", "runway updated");
-            Ok(())
-        }
-        TrainerCommand::SetSpeed { aircraft_id, target_speed_kt } => {
-            let mut rec = arc.lock().unwrap();
-            let idx = aircraft_index(&rec, &aircraft_id)?;
-            if rec.aircraft[idx].status == AircraftStatus::Airborne {
-                rec.aircraft[idx].air_speed_kt = Some(target_speed_kt);
+            if rec.aircraft[idx].physical.movement_mode == MovementMode::Airborne {
+                rec.aircraft[idx].physical.air_speed_kt = Some(target_speed_kt);
             }
-            rec.aircraft[idx].ground_speed_kt = target_speed_kt;
-            emit_aircraft_updated(&mut rec, idx, actor, "set_speed", &format!("{target_speed_kt} kt"));
+            rec.aircraft[idx].physical.ground_speed_kt = target_speed_kt;
+            emit_aircraft_updated(
+                &mut rec,
+                idx,
+                actor,
+                "set_speed",
+                &format!("{target_speed_kt} kt"),
+            );
             Ok(())
         }
-        TrainerCommand::SetPath { aircraft_id, mut path } => {
+        TrainerCommand::SetPath {
+            aircraft_id,
+            mut path,
+        } => {
+            validate_path(&path)?;
             let mut rec = arc.lock().unwrap();
             let idx = aircraft_index(&rec, &aircraft_id)?;
             path.launched = false;
-            rec.aircraft[idx].draft_path = Some(path.clone());
+            let point_count = path.points.len();
+            rec.aircraft[idx].draft_path = Some(path);
             emit_aircraft_updated(
                 &mut rec,
                 idx,
                 actor,
                 "set_path",
-                &format!("{} points, launch pending", path.points.len()),
+                &format!("{point_count} points, launch pending"),
             );
             Ok(())
         }
         TrainerCommand::LaunchPath { aircraft_id } => {
-            let path = {
-                let mut rec = arc.lock().unwrap();
-                let idx = aircraft_index(&rec, &aircraft_id)?;
-                let mut path = rec.aircraft[idx]
-                    .draft_path
-                    .clone()
-                    .ok_or_else(|| AppError::BadRequest("no draft path".into()))?;
-                path.launched = true;
-                rec.aircraft[idx].active_path = Some(path.clone());
-                rec.aircraft[idx].draft_path = None;
-                rec.aircraft[idx].path_run_id = rec.aircraft[idx].path_run_id.saturating_add(1);
-                emit_aircraft_updated(&mut rec, idx, actor, "launch_path", "movement started");
-                path
-            };
-            launch_path_task(state, arc, aircraft_id, path)
+            let mut rec = arc.lock().unwrap();
+            let idx = aircraft_index(&rec, &aircraft_id)?;
+            let aircraft = &mut rec.aircraft[idx];
+            let path = aircraft
+                .draft_path
+                .take()
+                .ok_or_else(|| AppError::BadRequest("no draft path".into()))?;
+            start_path(arc, aircraft, path);
+            emit_aircraft_updated(&mut rec, idx, actor, "launch_path", "movement started");
+            Ok(())
         }
         TrainerCommand::StopGroundAircraft { aircraft_id } => {
             let mut rec = arc.lock().unwrap();
             let idx = aircraft_index(&rec, &aircraft_id)?;
-            if rec.aircraft[idx].status != AircraftStatus::Airborne {
+            if rec.aircraft[idx].physical.movement_mode != MovementMode::Airborne {
                 rec.aircraft[idx].active_path = None;
                 rec.aircraft[idx].draft_path = None;
                 rec.aircraft[idx].path_run_id = rec.aircraft[idx].path_run_id.saturating_add(1);
-                rec.aircraft[idx].ground_speed_kt = 0.0;
+                rec.aircraft[idx].physical.ground_speed_kt = 0.0;
                 emit_aircraft_updated(&mut rec, idx, actor, "stop_ground_aircraft", "stopped");
             }
             Ok(())
         }
         TrainerCommand::TriggerGoAround { aircraft_id } => {
-            let (path, runway) = {
-                let rec = arc.lock().unwrap();
-                let idx = aircraft_index(&rec, &aircraft_id)?;
-                let path = go_around_path(&rec.aircraft[idx], &rec.active_runway);
-                (path, rec.active_runway.clone())
-            };
-            {
-                let mut rec = arc.lock().unwrap();
-                let idx = aircraft_index(&rec, &aircraft_id)?;
-                rec.aircraft[idx].active_path = Some(path.clone());
-                rec.aircraft[idx].draft_path = None;
-                rec.aircraft[idx].path_run_id = rec.aircraft[idx].path_run_id.saturating_add(1);
-                rec.aircraft[idx].assigned_runway = Some(runway);
-                emit_aircraft_updated(&mut rec, idx, actor, "trigger_go_around", "runway heading");
-            }
-            launch_path_task(state, arc, aircraft_id, path)
+            let mut rec = arc.lock().unwrap();
+            let idx = aircraft_index(&rec, &aircraft_id)?;
+            let path = go_around_path(&rec.aircraft[idx].physical, &rec.active_runway);
+            start_path(arc, &mut rec.aircraft[idx], path);
+            emit_aircraft_updated(&mut rec, idx, actor, "trigger_go_around", "runway heading");
+            Ok(())
         }
         TrainerCommand::TriggerRejectedTakeoff { aircraft_id } => {
             let mut rec = arc.lock().unwrap();
@@ -226,8 +197,8 @@ async fn handle_trainer_command(
             rec.aircraft[idx].active_path = None;
             rec.aircraft[idx].draft_path = None;
             rec.aircraft[idx].path_run_id = rec.aircraft[idx].path_run_id.saturating_add(1);
-            rec.aircraft[idx].ground_speed_kt = 0.0;
-            rec.aircraft[idx].status = AircraftStatus::OnRunway;
+            rec.aircraft[idx].physical.ground_speed_kt = 0.0;
+            rec.aircraft[idx].physical.movement_mode = MovementMode::Holding;
             emit_aircraft_updated(&mut rec, idx, actor, "trigger_rejected_takeoff", "rejected");
             Ok(())
         }
@@ -246,95 +217,71 @@ async fn handle_trainer_command(
     }
 }
 
-fn handle_aircraft_metadata_command(
-    arc: Arc<Mutex<SessionRecord>>,
-    actor_override: &str,
-    trainer_override: bool,
+fn handle_student_command(
+    arc: &Arc<Mutex<SessionRecord>>,
     command: StudentCommand,
 ) -> Result<(), AppError> {
     let mut rec = arc.lock().unwrap();
-    let actor = if trainer_override {
-        actor_override
-    } else {
-        match rec.student_position.as_ref().map(|p| p.position_type) {
-            Some(StudentPositionType::Gnd) => "student:position_gnd",
-            Some(StudentPositionType::Twr) => "student:position_twr",
-            None => actor_override,
-        }
+    let actor = match rec.student_position.as_ref().map(|p| p.position_type) {
+        Some(StudentPositionType::Gnd) => "student:position_gnd",
+        Some(StudentPositionType::Twr) => "student:position_twr",
+        None => "student",
     };
     match command {
         StudentCommand::AssumeAircraft { aircraft_id } => {
             let idx = aircraft_index(&rec, &aircraft_id)?;
-            rec.aircraft[idx].assumed_by_student = true;
-            rec.aircraft[idx].handed_off = false;
-            if matches!(
-                rec.student_position.as_ref().map(|p| p.position_type),
-                Some(StudentPositionType::Gnd)
-            ) {
-                rec.aircraft[idx].assigned_runway = None;
-            }
+            rec.aircraft[idx].student.label_control = LabelControlState::Assumed;
             emit_aircraft_updated(&mut rec, idx, actor, "assume_aircraft", "assumed");
-            Ok(())
         }
-        StudentCommand::UpdateAircraft { aircraft_id, changes } => {
+        StudentCommand::UpdateAircraft {
+            aircraft_id,
+            changes,
+        } => {
             let idx = aircraft_index(&rec, &aircraft_id)?;
-            if !trainer_override && !rec.aircraft[idx].assumed_by_student {
+            let student = &mut rec.aircraft[idx].student;
+            if student.label_control != LabelControlState::Assumed {
                 return Err(AppError::Forbidden);
             }
-            let position_type = rec.student_position.as_ref().map(|position| position.position_type);
-            apply_student_changes(
-                &mut rec.aircraft[idx],
-                &changes,
-                position_type,
-            );
+            apply_student_changes(student, changes)?;
             emit_aircraft_updated(&mut rec, idx, actor, "update_aircraft", "updated");
-            Ok(())
         }
         StudentCommand::HandoffAircraft { aircraft_id } => {
             let idx = aircraft_index(&rec, &aircraft_id)?;
-            rec.aircraft[idx].assumed_by_student = false;
-            rec.aircraft[idx].handed_off = true;
+            rec.aircraft[idx].student.label_control = LabelControlState::Transferred;
             emit_aircraft_updated(&mut rec, idx, actor, "handoff_aircraft", "handed off");
-            Ok(())
         }
     }
+    Ok(())
 }
 
 fn apply_student_changes(
-    aircraft: &mut AircraftState,
-    changes: &StudentAircraftChanges,
-    position_type: Option<StudentPositionType>,
-) {
-    if let Some(status) = changes.status {
-        aircraft.status = status;
-        aircraft.movement_mode = match status {
-            AircraftStatus::New | AircraftStatus::Cleared | AircraftStatus::Startup => MovementMode::Parked,
-            AircraftStatus::Push => MovementMode::Pushback,
-            AircraftStatus::Taxi => MovementMode::Taxiing,
-            AircraftStatus::OnRunway => MovementMode::Holding,
-            AircraftStatus::Airborne => MovementMode::Airborne,
-        };
-        if matches!(position_type, Some(StudentPositionType::Twr)) && status == AircraftStatus::Taxi {
-            aircraft.assigned_runway = None;
+    student: &mut StudentAircraftState,
+    changes: StudentAircraftChanges,
+) -> Result<(), AppError> {
+    if let Some(Some(code)) = &changes.assigned_squawk {
+        if !is_valid_squawk(code) {
+            return Err(AppError::BadRequest("invalid assigned squawk".into()));
         }
     }
-    if let Some(runway) = &changes.assigned_runway {
-        aircraft.assigned_runway = runway.clone();
+    if let Some(label_control) = changes.label_control {
+        student.label_control = label_control;
     }
-    if let Some(sid) = &changes.assigned_sid {
-        aircraft.assigned_sid = sid.clone();
-        aircraft.next_waypoint = aircraft
-            .assigned_sid
-            .as_deref()
-            .and_then(sid_outer_fix)
-            .map(str::to_string);
+    if let Some(status) = changes.status {
+        student.status = status;
     }
-    if let Some(squawk) = &changes.assigned_squawk {
-        aircraft.assigned_squawk = squawk.clone().filter(|code| is_valid_squawk(code));
+    if let Some(runway) = changes.assigned_runway {
+        student.assigned_runway = runway;
+    }
+    if let Some(sid) = changes.assigned_sid {
+        student.assigned_sid = sid;
+    }
+    if let Some(squawk) = changes.assigned_squawk {
+        student.assigned_squawk = squawk;
     }
     if let Some(altitude) = changes.assigned_altitude_ft {
-        aircraft.assigned_altitude_ft = altitude;
+        student.assigned_altitude_ft = altitude;
     }
+    Ok(())
 }
 
 fn aircraft_index(rec: &SessionRecord, aircraft_id: &AircraftId) -> Result<usize, AppError> {
@@ -354,10 +301,13 @@ fn emit_aircraft_updated(
     rec.revision = rec.revision.saturating_add(1);
     rec.aircraft[idx].revision = rec.revision;
     let aircraft = rec.aircraft[idx].clone();
-    rec.log.write(actor, Some(&aircraft.aircraft_id), action, result);
+    rec.log
+        .write(actor, Some(&aircraft.aircraft_id), action, result);
     let _ = rec
         .broadcaster
-        .send(ServerEvent::AircraftUpdated(AircraftEventPayload { aircraft }));
+        .send(ServerEvent::AircraftUpdated(AircraftEventPayload {
+            aircraft,
+        }));
 }
 
 fn add_aircraft(
@@ -369,26 +319,32 @@ fn add_aircraft(
 ) -> ServerEvent {
     rec.revision = rec.revision.saturating_add(1);
     aircraft.revision = rec.revision;
-    rec.log.write(actor, Some(&aircraft.aircraft_id), action, result);
+    rec.log
+        .write(actor, Some(&aircraft.aircraft_id), action, result);
     rec.aircraft.push(aircraft.clone());
     ServerEvent::AircraftCreated(AircraftEventPayload { aircraft })
 }
 
-fn launch_path_task(
-    _state: AppState,
-    arc: Arc<Mutex<SessionRecord>>,
-    aircraft_id: AircraftId,
-    path: FlightPath,
-) -> Result<(), AppError> {
-    let run_id = {
-        let rec = arc.lock().unwrap();
-        let idx = aircraft_index(&rec, &aircraft_id)?;
-        rec.aircraft[idx].path_run_id
-    };
-    tokio::spawn(async move {
-        execute_path(arc, aircraft_id, run_id, path).await;
-    });
+fn validate_path(path: &FlightPath) -> Result<(), AppError> {
+    if path
+        .points
+        .iter()
+        .any(|point| !is_valid_coordinates(point.lat_deg, point.lon_deg))
+    {
+        return Err(AppError::BadRequest("invalid path coordinates".into()));
+    }
     Ok(())
+}
+
+fn start_path(arc: &Arc<Mutex<SessionRecord>>, aircraft: &mut AircraftState, mut path: FlightPath) {
+    path.launched = true;
+    aircraft.draft_path = None;
+    aircraft.active_path = Some(path.clone());
+    aircraft.path_run_id = aircraft.path_run_id.saturating_add(1);
+    let run_id = aircraft.path_run_id;
+    let aircraft_id = aircraft.aircraft_id.clone();
+    let arc = Arc::clone(arc);
+    tokio::spawn(execute_path(arc, aircraft_id, run_id, path));
 }
 
 async fn execute_path(
@@ -400,16 +356,20 @@ async fn execute_path(
     let mut previous = {
         let rec = arc.lock().unwrap();
         if let Ok(idx) = aircraft_index(&rec, &aircraft_id) {
-            let aircraft = &rec.aircraft[idx];
-            (aircraft.x_nm, aircraft.y_nm, aircraft.altitude_ft)
+            let physical = &rec.aircraft[idx].physical;
+            (physical.lat_deg, physical.lon_deg, physical.altitude_ft)
         } else {
             return;
         }
     };
 
     for point in path.points {
-        let distance_nm = ((point.x_nm - previous.0).powi(2) + (point.y_nm - previous.1).powi(2)).sqrt();
-        let speed_kt = point.target_speed_kt.max(1.0);
+        let lat_delta = point.lat_deg - previous.0;
+        let lon_delta = wrap_longitude(point.lon_deg - previous.1);
+        let mean_lat = (point.lat_deg + previous.0) / 2.0;
+        // Convert the existing local segment interpolation to nautical miles.
+        let distance_nm = 60.0 * lat_delta.hypot(lon_delta * mean_lat.to_radians().cos());
+        let speed_kt = f64::from(point.target_speed_kt.max(1.0));
         let duration_s = if distance_nm > 0.01 {
             distance_nm / speed_kt * 3600.0
         } else {
@@ -419,49 +379,53 @@ async fn execute_path(
 
         for step in 1..=steps {
             loop {
-                let paused = {
-                    let rec = arc.lock().unwrap();
-                    rec.status == atc_shared::session::SessionStatus::Paused
+                let advanced = {
+                    let mut rec = arc.lock().unwrap();
+                    let Ok(idx) = aircraft_index(&rec, &aircraft_id) else {
+                        return;
+                    };
+                    if rec.aircraft[idx].path_run_id != run_id {
+                        return;
+                    }
+                    if rec.status == atc_shared::session::SessionStatus::Paused {
+                        false
+                    } else {
+                        let physical = &mut rec.aircraft[idx].physical;
+                        let fraction = f64::from(step) / f64::from(steps);
+                        physical.lat_deg = previous.0 + lat_delta * fraction;
+                        physical.lon_deg = wrap_longitude(previous.1 + lon_delta * fraction);
+                        physical.ground_speed_kt = point.target_speed_kt;
+                        match point.target_altitude {
+                            TargetAltitude::Gnd => {
+                                physical.altitude_ft = 0.0;
+                                physical.air_speed_kt = None;
+                            }
+                            TargetAltitude::MslFt { value_ft } => {
+                                physical.movement_mode = MovementMode::Airborne;
+                                physical.altitude_ft =
+                                    previous.2 + (value_ft as f32 - previous.2) * fraction as f32;
+                                physical.air_speed_kt = Some(point.target_speed_kt);
+                            }
+                        }
+                        emit_aircraft_updated(
+                            &mut rec,
+                            idx,
+                            "system:path",
+                            "path_step",
+                            "position updated",
+                        );
+                        true
+                    }
                 };
-                if paused {
-                    sleep(Duration::from_millis(200)).await;
-                } else {
+                sleep(Duration::from_millis(200)).await;
+                if advanced {
                     break;
                 }
             }
-
-            {
-                let mut rec = arc.lock().unwrap();
-                let Ok(idx) = aircraft_index(&rec, &aircraft_id) else {
-                    return;
-                };
-                if rec.aircraft[idx].path_run_id != run_id {
-                    return;
-                }
-                let fraction = step as f32 / steps as f32;
-                rec.aircraft[idx].x_nm = previous.0 + (point.x_nm - previous.0) * fraction;
-                rec.aircraft[idx].y_nm = previous.1 + (point.y_nm - previous.1) * fraction;
-                rec.aircraft[idx].ground_speed_kt = point.target_speed_kt;
-                match point.target_altitude {
-                    TargetAltitude::Gnd => {
-                        rec.aircraft[idx].altitude_ft = 0.0;
-                        rec.aircraft[idx].air_speed_kt = None;
-                    }
-                    TargetAltitude::MslFt { value_ft } => {
-                        rec.aircraft[idx].status = AircraftStatus::Airborne;
-                        rec.aircraft[idx].movement_mode = MovementMode::Airborne;
-                        rec.aircraft[idx].altitude_ft =
-                            previous.2 + (value_ft as f32 - previous.2) * fraction;
-                        rec.aircraft[idx].air_speed_kt = Some(point.target_speed_kt);
-                    }
-                }
-                emit_aircraft_updated(&mut rec, idx, "system:path", "path_step", "position updated");
-            }
-            sleep(Duration::from_millis(200)).await;
         }
         previous = (
-            point.x_nm,
-            point.y_nm,
+            point.lat_deg,
+            point.lon_deg,
             match point.target_altitude {
                 TargetAltitude::Gnd => 0.0,
                 TargetAltitude::MslFt { value_ft } => value_ft as f32,
@@ -478,16 +442,27 @@ async fn execute_path(
     }
 }
 
-fn go_around_path(aircraft: &AircraftState, active_runway: &str) -> FlightPath {
-    let (dx, dy) = match active_runway {
-        "18" => (0.0, -1.0),
-        _ => (0.0, 1.0),
-    };
+fn wrap_longitude(lon_deg: f64) -> f64 {
+    (lon_deg + 180.0).rem_euclid(360.0) - 180.0
+}
+
+fn go_around_path(aircraft: &PhysicalAircraftState, active_runway: &str) -> FlightPath {
+    let course = active_runway
+        .trim_end_matches(['L', 'C', 'R'])
+        .parse::<f64>()
+        .map_or(f64::from(aircraft.heading_deg), |runway| runway * 10.0)
+        .to_radians();
+    let distance = (5.0_f64 / 60.0).to_radians();
+    let lat = aircraft.lat_deg.to_radians();
+    let target_lat =
+        (lat.sin() * distance.cos() + lat.cos() * distance.sin() * course.cos()).asin();
+    let lon_offset = (course.sin() * distance.sin() * lat.cos())
+        .atan2(distance.cos() - lat.sin() * target_lat.sin());
     FlightPath {
-        points: vec![atc_shared::aircraft::PathPoint {
+        points: vec![PathPoint {
             seq: 1,
-            x_nm: aircraft.x_nm + dx * 5.0,
-            y_nm: aircraft.y_nm + dy * 5.0,
+            lat_deg: target_lat.to_degrees(),
+            lon_deg: wrap_longitude(aircraft.lon_deg + lon_offset.to_degrees()),
             target_speed_kt: aircraft.air_speed_kt.unwrap_or(140.0),
             target_altitude: TargetAltitude::MslFt {
                 value_ft: (aircraft.altitude_ft + 1000.0) as i32,
@@ -505,11 +480,9 @@ mod tests {
     use crate::config::ServerConfig;
     use crate::logging::SessionLog;
     use crate::sessions::SessionRegistry;
-    use atc_shared::aircraft::{
-        AircraftCategory, AircraftOrigin, AircraftStatus, ControlledByPosition, FlightRuleType,
-        MovementMode, SquawkMode,
-    };
+    use atc_shared::aircraft::StudentStatus;
     use atc_shared::ids::{PositionId, SectorId, SessionHash, SessionId, TrainerId};
+    use atc_shared::protocol::StudentCommandEnvelope;
     use atc_shared::role::StudentPositionType;
     use atc_shared::session::{ConnectionState, SessionStatus, StudentPosition, TrainerInfo};
     use std::sync::Arc;
@@ -532,6 +505,7 @@ mod tests {
             status: SessionStatus::Running,
             sector_id: SectorId::new("airport_v1"),
             sector_name: "Training Airport".into(),
+            airport_icao: Some("AAAA".into()),
             student_position: Some(StudentPosition {
                 position_id: PositionId::new("pos_t"),
                 position_type,
@@ -542,41 +516,19 @@ mod tests {
                 trainer_id: TrainerId::new("tr_t"),
                 connected: true,
             }],
-            aircraft: vec![AircraftState {
-                aircraft_id: AircraftId::new("ac_t"),
-                origin: AircraftOrigin::Scenario,
-                callsign: "BTI201".into(),
-                departure_airfield: "AAAA".into(),
-                destination_airfield: "AAAN".into(),
-                category: AircraftCategory::IfrA320,
-                aircraft_type: "A320".into(),
-                flight_rules: FlightRuleType::Ifr,
-                route: "NORTH1A".into(),
-                status: AircraftStatus::Cleared,
-                movement_mode: MovementMode::Parked,
-                controlled_by_position: ControlledByPosition::Gnd,
-                squawk_mode: SquawkMode::Standby,
-                assigned_runway: Some("18".into()),
-                assigned_sid: Some("north1a".into()),
-                assigned_squawk: None,
-                assigned_altitude_ft: Some(5000),
-                current_node: None,
-                target_node: None,
-                scenario_placement: None,
-                next_waypoint: Some("NORTH".into()),
-                ground_speed_kt: 0.0,
-                air_speed_kt: None,
-                altitude_ft: 0.0,
-                x_nm: 0.0,
-                y_nm: 0.0,
-                trainer_profile: None,
-                assumed_by_student: false,
-                handed_off: false,
-                draft_path: None,
-                active_path: None,
-                path_run_id: 0,
-                revision: 1,
-            }],
+            aircraft: {
+                let file = atc_shared::scenario::ScenarioFile::from_toml_str(include_str!(
+                    "../../../docs/scenario-gnd-36-medium.toml"
+                ))
+                .unwrap();
+                let mut aircraft = crate::scenario::resolve_standalone_scenario(&file)
+                    .unwrap()
+                    .aircraft
+                    .swap_remove(1);
+                aircraft.aircraft_id = AircraftId::new("ac_t");
+                aircraft.student.assigned_runway = Some("18".into());
+                vec![aircraft]
+            },
             active_runway: "18".into(),
             metar: String::new(),
             revision: 1,
@@ -586,70 +538,94 @@ mod tests {
     }
 
     #[test]
-    fn gnd_assume_clears_assigned_runway() {
+    fn student_marks_leave_physical_state_unchanged() {
         let arc = sample_record(StudentPositionType::Gnd);
-        handle_aircraft_metadata_command(
-            arc.clone(),
-            "student",
-            false,
+        let aircraft_id = AircraftId::new("ac_t");
+        let before = arc.lock().unwrap().aircraft[0].physical.clone();
+        let update = StudentCommand::UpdateAircraft {
+            aircraft_id: aircraft_id.clone(),
+            changes: StudentAircraftChanges {
+                status: Some(StudentStatus::TaxiOut),
+                assigned_squawk: Some(Some("4123".into())),
+                ..StudentAircraftChanges::default()
+            },
+        };
+        assert!(matches!(
+            handle_student_command(&arc, update.clone()),
+            Err(AppError::Forbidden)
+        ));
+        handle_student_command(
+            &arc,
             StudentCommand::AssumeAircraft {
-                aircraft_id: AircraftId::new("ac_t"),
+                aircraft_id: aircraft_id.clone(),
             },
         )
-        .expect("assume works");
-        let rec = arc.lock().unwrap();
-        let aircraft = &rec.aircraft[0];
-        assert!(aircraft.assumed_by_student);
-        assert_eq!(aircraft.assigned_runway, None);
-    }
+        .unwrap();
+        handle_student_command(&arc, update).unwrap();
+        handle_student_command(&arc, StudentCommand::HandoffAircraft { aircraft_id }).unwrap();
 
-    #[test]
-    fn trainer_can_update_unassumed_aircraft_metadata() {
-        let arc = sample_record(StudentPositionType::Gnd);
-        handle_aircraft_metadata_command(
-            arc.clone(),
-            "trainer:test",
-            true,
-            StudentCommand::UpdateAircraft {
-                aircraft_id: AircraftId::new("ac_t"),
-                changes: StudentAircraftChanges {
-                    status: Some(AircraftStatus::Taxi),
-                    assigned_runway: Some(Some("36".into())),
-                    assigned_sid: Some(Some("north1b".into())),
-                    assigned_squawk: Some(Some("4123".into())),
-                    assigned_altitude_ft: Some(Some(4000)),
-                },
-            },
-        )
-        .expect("trainer update works");
         let rec = arc.lock().unwrap();
         let aircraft = &rec.aircraft[0];
-        assert_eq!(aircraft.status, AircraftStatus::Taxi);
-        assert_eq!(aircraft.assigned_runway.as_deref(), Some("36"));
-        assert_eq!(aircraft.assigned_sid.as_deref(), Some("north1b"));
-        assert_eq!(aircraft.next_waypoint.as_deref(), Some("NORTH"));
-        assert_eq!(aircraft.assigned_squawk.as_deref(), Some("4123"));
-        assert_eq!(aircraft.assigned_altitude_ft, Some(4000));
+        assert_eq!(aircraft.physical, before);
+        assert_eq!(
+            aircraft.student.label_control,
+            LabelControlState::Transferred
+        );
+        assert_eq!(aircraft.student.status, StudentStatus::TaxiOut);
+        assert_eq!(aircraft.student.assigned_runway.as_deref(), Some("18"));
+        assert_eq!(aircraft.student.assigned_squawk.as_deref(), Some("4123"));
     }
 
     #[tokio::test]
-    async fn active_runway_switch_reassigns_ground_aircraft_and_sid() {
+    async fn trainer_cannot_send_student_commands() {
+        let state = app_state();
+        let trainer_id = TrainerId::new("tr_t");
+        let session = state
+            .registry
+            .create(&state.config, "test".into(), trainer_id.clone(), None)
+            .unwrap();
+        let session_id = session.lock().unwrap().session_id.clone();
+        let result = handle_client_event(
+            state,
+            session_id,
+            TokenSubject::Trainer { trainer_id },
+            ClientEvent::StudentCommand(StudentCommandEnvelope {
+                correlation_id: "assume".into(),
+                command: StudentCommand::AssumeAircraft {
+                    aircraft_id: AircraftId::new("ac_t"),
+                },
+            }),
+        )
+        .await;
+        assert!(matches!(result, Err(AppError::Forbidden)));
+    }
+
+    #[test]
+    fn trainer_commands_leave_student_marks_unchanged() {
         let arc = sample_record(StudentPositionType::Twr);
+        let before = arc.lock().unwrap().aircraft[0].student.clone();
+
         handle_trainer_command(
-            app_state(),
-            arc.clone(),
+            &arc,
             "trainer:test",
             TrainerCommand::SetActiveRunway {
                 runway: "36".into(),
             },
         )
-        .await
-        .expect("switch runway");
+        .unwrap();
+        handle_trainer_command(
+            &arc,
+            "trainer:test",
+            TrainerCommand::TriggerRejectedTakeoff {
+                aircraft_id: AircraftId::new("ac_t"),
+            },
+        )
+        .unwrap();
+
         let rec = arc.lock().unwrap();
         let aircraft = &rec.aircraft[0];
         assert_eq!(rec.active_runway, "36");
-        assert_eq!(aircraft.assigned_runway.as_deref(), Some("36"));
-        assert_eq!(aircraft.assigned_sid.as_deref(), Some("north1b"));
-        assert_eq!(aircraft.next_waypoint.as_deref(), Some("NORTH"));
+        assert_eq!(aircraft.physical.movement_mode, MovementMode::Holding);
+        assert_eq!(aircraft.student, before);
     }
 }
