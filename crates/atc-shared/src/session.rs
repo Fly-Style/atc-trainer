@@ -54,6 +54,8 @@ pub struct SessionState {
     pub status: SessionStatus,
     pub sector_id: SectorId,
     pub sector_name: String,
+    #[serde(default)]
+    pub airport_icao: Option<String>,
     pub student_position: Option<StudentPosition>,
     pub trainers: Vec<TrainerInfo>,
     pub aircraft: Vec<AircraftState>,

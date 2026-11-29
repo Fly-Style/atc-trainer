@@ -198,24 +198,4 @@ impl ClientState {
             _ => self.session.as_ref().map(|s| &s.state.session_id),
         }
     }
-
-    /// Pick the aircraft whose marker contains the given screen point, if
-    /// any. Used by the canvas widget to drive focus selection.
-    pub fn hit_test_aircraft(
-        &self,
-        screen: (f32, f32),
-        canvas_size: (f32, f32),
-        marker_radius_px: f32,
-    ) -> Option<AircraftId> {
-        let session = self.session.as_ref()?;
-        let r2 = marker_radius_px * marker_radius_px;
-        for ac in &session.state.aircraft {
-            let (sx, sy) = self.view.world_to_screen((ac.x_nm, ac.y_nm), canvas_size);
-            let (dx, dy) = (sx - screen.0, sy - screen.1);
-            if dx * dx + dy * dy <= r2 {
-                return Some(ac.aircraft_id.clone());
-            }
-        }
-        None
-    }
 }

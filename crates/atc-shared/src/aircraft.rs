@@ -2,10 +2,26 @@ use crate::ids::*;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AircraftCategory {
-    VfrC172,
-    IfrA320,
+pub enum WakeTurbulenceCategory {
+    #[serde(rename = "L", alias = "light", alias = "l")]
+    Light,
+    #[serde(rename = "M", alias = "medium", alias = "m")]
+    Medium,
+    #[serde(rename = "H", alias = "heavy", alias = "h")]
+    Heavy,
+    #[serde(rename = "J", alias = "super", alias = "j")]
+    Super,
+}
+
+impl WakeTurbulenceCategory {
+    pub fn as_code(self) -> &'static str {
+        match self {
+            Self::Light => "L",
+            Self::Medium => "M",
+            Self::Heavy => "H",
+            Self::Super => "J",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -15,21 +31,50 @@ pub enum FlightRuleType {
     Ifr,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// Student-managed label control state (independent of physical movement).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum AircraftStatus {
-    New,
-    Cleared,
-    Push,
-    Startup,
-    Taxi,
-    OnRunway,
-    Airborne,
+pub enum LabelControlState {
+    #[default]
+    Free,
+    Assumed,
+    Transferred,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// Student's single current informational status mark (independent of physical movement).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StudentStatus {
+    #[default]
+    None,
+    Cleared,
+    Pushback,
+    Startup,
+    TaxiOut,
+    TaxiIn,
+    Lineup,
+    Takeoff,
+}
+
+impl StudentStatus {
+    pub fn short_label(self) -> Option<&'static str> {
+        match self {
+            Self::None => None,
+            Self::Cleared => Some("CLR"),
+            Self::Pushback => Some("PUSH"),
+            Self::Startup => Some("STUP"),
+            Self::TaxiOut => Some("TXO"),
+            Self::TaxiIn => Some("TXI"),
+            Self::Lineup => Some("LNUP"),
+            Self::Takeoff => Some("TKOF"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MovementMode {
+    #[default]
     Parked,
     Pushback,
     Taxiing,
@@ -41,19 +86,13 @@ pub enum MovementMode {
     Vacating,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SquawkMode {
     Off,
+    #[default]
     Standby,
     Charlie,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ControlledByPosition {
-    Gnd,
-    Twr,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,11 +102,61 @@ pub enum AircraftOrigin {
     Manual,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FlightPlan {
+    pub flight_rules: FlightRuleType,
+    pub departure_airfield: String,
+    pub destination_airfield: String,
+    #[serde(default)]
+    pub alternate_airfield: Option<String>,
+    #[serde(default)]
+    pub cruise_altitude_ft: Option<i32>,
+    #[serde(default)]
+    pub route: String,
+    #[serde(default)]
+    pub remarks: String,
+}
+
+/// Authoritative physical/simulator state owned by the server and instructor controls.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PhysicalAircraftState {
+    pub lat_deg: f64,
+    pub lon_deg: f64,
+    pub heading_deg: f32,
+    pub altitude_ft: f32,
+    pub ground_speed_kt: f32,
+    #[serde(default)]
+    pub air_speed_kt: Option<f32>,
+    pub movement_mode: MovementMode,
+    pub squawk_mode: SquawkMode,
+    #[serde(default)]
+    pub squawk_code: Option<String>,
+    #[serde(default)]
+    pub stand_label: Option<String>,
+}
+
+/// Student-maintained informational marks and label control state (read-only to instructors).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct StudentAircraftState {
+    #[serde(default)]
+    pub label_control: LabelControlState,
+    #[serde(default)]
+    pub status: StudentStatus,
+    #[serde(default)]
+    pub assigned_runway: Option<String>,
+    #[serde(default)]
+    pub assigned_sid: Option<String>,
+    #[serde(default)]
+    pub assigned_squawk: Option<String>,
+    #[serde(default)]
+    pub assigned_altitude_ft: Option<i32>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct PathPoint {
     pub seq: u32,
-    pub x_nm: f32,
-    pub y_nm: f32,
+    pub lat_deg: f64,
+    pub lon_deg: f64,
     pub target_speed_kt: f32,
     pub target_altitude: TargetAltitude,
 }
@@ -85,39 +174,21 @@ pub struct FlightPath {
     pub launched: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AircraftState {
     pub aircraft_id: AircraftId,
     pub origin: AircraftOrigin,
     pub callsign: String,
-    pub departure_airfield: String,
-    pub destination_airfield: String,
-    pub category: AircraftCategory,
     pub aircraft_type: String,
-    pub flight_rules: FlightRuleType,
-    pub route: String,
-    pub status: AircraftStatus,
-    pub movement_mode: MovementMode,
-    pub controlled_by_position: ControlledByPosition,
-    pub squawk_mode: SquawkMode,
-    pub assigned_runway: Option<String>,
-    pub assigned_sid: Option<String>,
-    pub assigned_squawk: Option<String>,
-    pub assigned_altitude_ft: Option<i32>,
-    pub current_node: Option<String>,
-    pub target_node: Option<String>,
-    pub scenario_placement: Option<String>,
-    pub next_waypoint: Option<String>,
-    pub ground_speed_kt: f32,
-    pub air_speed_kt: Option<f32>,
-    pub altitude_ft: f32,
-    pub x_nm: f32,
-    pub y_nm: f32,
-    pub trainer_profile: Option<String>,
-    pub assumed_by_student: bool,
-    pub handed_off: bool,
+    pub wake_turbulence: WakeTurbulenceCategory,
+    pub flight_plan: FlightPlan,
+    pub physical: PhysicalAircraftState,
+    pub student: StudentAircraftState,
+    #[serde(default)]
     pub draft_path: Option<FlightPath>,
+    #[serde(default)]
     pub active_path: Option<FlightPath>,
+    #[serde(default)]
     pub path_run_id: u64,
     pub revision: u64,
 }

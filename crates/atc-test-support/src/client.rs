@@ -78,6 +78,10 @@ impl TestClient {
                 name: name.to_string(),
                 sector_id: sector.map(|s| s.sector_id.clone()),
                 sector_name: sector.map(|s| s.name.clone()),
+                airport_icao: None,
+                active_runway: None,
+                metar: None,
+                initial_aircraft: Vec::new(),
             })
             .send()
             .await?;

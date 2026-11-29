@@ -1,6 +1,7 @@
 use crate::app::AppState;
 use crate::auth::{BearerToken, TokenSubject};
 use crate::error::AppError;
+use crate::sessions::SessionSeed;
 use atc_shared::ids::*;
 use atc_shared::protocol::*;
 use atc_shared::role::{Role, StudentPositionType};
@@ -47,9 +48,37 @@ pub async fn create_session(
         (Some(sector_id), Some(name)) => Some(SectorIdentity { sector_id, name }),
         _ => None,
     };
-    let session_arc = state.registry.create(&state.config, req.name, trainer_id, sector)?;
+    let airport_icao = req
+        .airport_icao
+        .map(|icao| icao.trim().to_ascii_uppercase());
+    if airport_icao.as_deref() == Some("") {
+        return Err(AppError::BadRequest(
+            "airport_icao must not be empty".into(),
+        ));
+    }
+    let seed = if airport_icao.is_some()
+        || !req.initial_aircraft.is_empty()
+        || req.active_runway.is_some()
+        || req.metar.is_some()
+    {
+        Some(SessionSeed {
+            airport_icao,
+            aircraft: req.initial_aircraft,
+            active_runway: req.active_runway.unwrap_or_else(|| "18".into()),
+            metar: req.metar.unwrap_or_default(),
+        })
+    } else {
+        None
+    };
+    let session_arc =
+        state
+            .registry
+            .create_seeded(&state.config, req.name, trainer_id, sector, seed)?;
     let summary = session_arc.lock().unwrap().to_summary();
-    Ok((StatusCode::CREATED, Json(CreateSessionResponse { session: summary })))
+    Ok((
+        StatusCode::CREATED,
+        Json(CreateSessionResponse { session: summary }),
+    ))
 }
 
 pub async fn create_student_position(
@@ -106,7 +135,9 @@ pub async fn join_student(
     let session_id = rec.session_id.clone();
     let sector_id = rec.sector_id.clone();
     let sector_name = rec.sector_name.clone();
-    let token = state.tokens.issue_student(session_id.clone(), position_id.clone());
+    let token = state
+        .tokens
+        .issue_student(session_id.clone(), position_id.clone());
     rec.revision += 1;
     Ok(Json(JoinStudentResponse {
         student_token: token,
@@ -115,6 +146,7 @@ pub async fn join_student(
         position_type,
         sector_id,
         sector_name,
+        airport_icao: rec.airport_icao.clone(),
     }))
 }
 

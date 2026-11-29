@@ -7,7 +7,9 @@
 //! effects without performing any real I/O.
 
 use crate::core::state::{AuthState, ClientState};
-use atc_shared::aircraft::{AircraftCategory, AircraftStatus, FlightPath, SquawkMode};
+use atc_shared::aircraft::{
+    FlightPath, FlightPlan, MovementMode, SquawkMode, WakeTurbulenceCategory,
+};
 use atc_shared::ids::{AircraftId, SectorId, SessionId};
 use atc_shared::protocol::{
     ClientEvent, StudentAircraftChanges, StudentCommand, StudentCommandEnvelope, TrainerCommand,
@@ -47,17 +49,19 @@ pub enum AppCommand {
 
     // Trainer operational workflow.
     SpawnAircraft {
-        template: AircraftCategory,
         callsign: String,
+        aircraft_type: String,
+        wake_turbulence: WakeTurbulenceCategory,
+        flight_plan: FlightPlan,
+        lat_deg: f64,
+        lon_deg: f64,
+        heading_deg: f32,
+        movement_mode: MovementMode,
         squawk_mode: SquawkMode,
-        initial_x_nm: f32,
-        initial_y_nm: f32,
-        initial_state: AircraftStatus,
         initial_path: Option<FlightPath>,
     },
     RemoveAircraft { aircraft_id: AircraftId },
     SetActiveRunway { runway: String },
-    AssignRunwayInWork { aircraft_id: AircraftId, runway: Option<String> },
     SetSpeed { aircraft_id: AircraftId, target_speed_kt: f32 },
     SetPath { aircraft_id: AircraftId, path: FlightPath },
     LaunchPath { aircraft_id: AircraftId },
@@ -197,25 +201,33 @@ pub fn process(state: &mut ClientState, command: AppCommand) -> Vec<SideEffect> 
             }),
         )],
         AppCommand::SpawnAircraft {
-            template,
             callsign,
+            aircraft_type,
+            wake_turbulence,
+            flight_plan,
+            lat_deg,
+            lon_deg,
+            heading_deg,
+            movement_mode,
             squawk_mode,
-            initial_x_nm,
-            initial_y_nm,
-            initial_state,
             initial_path,
-        } => vec![SideEffect::SendWs(ClientEvent::TrainerCommand(TrainerCommandEnvelope {
-            correlation_id: correlation_id(),
-            command: TrainerCommand::SpawnAircraft {
-                template,
-                callsign,
-                squawk_mode,
-                initial_x_nm,
-                initial_y_nm,
-                initial_state,
-                initial_path,
+        } => vec![SideEffect::SendWs(ClientEvent::TrainerCommand(
+            TrainerCommandEnvelope {
+                correlation_id: correlation_id(),
+                command: TrainerCommand::SpawnAircraft {
+                    callsign,
+                    aircraft_type,
+                    wake_turbulence,
+                    flight_plan,
+                    lat_deg,
+                    lon_deg,
+                    heading_deg,
+                    movement_mode,
+                    squawk_mode,
+                    initial_path,
+                },
             },
-        }))],
+        ))],
         AppCommand::RemoveAircraft { aircraft_id } => vec![SideEffect::SendWs(
             ClientEvent::TrainerCommand(TrainerCommandEnvelope {
                 correlation_id: correlation_id(),
@@ -226,12 +238,6 @@ pub fn process(state: &mut ClientState, command: AppCommand) -> Vec<SideEffect> 
             ClientEvent::TrainerCommand(TrainerCommandEnvelope {
                 correlation_id: correlation_id(),
                 command: TrainerCommand::SetActiveRunway { runway },
-            }),
-        )],
-        AppCommand::AssignRunwayInWork { aircraft_id, runway } => vec![SideEffect::SendWs(
-            ClientEvent::TrainerCommand(TrainerCommandEnvelope {
-                correlation_id: correlation_id(),
-                command: TrainerCommand::AssignRunwayInWork { aircraft_id, runway },
             }),
         )],
         AppCommand::SetSpeed {

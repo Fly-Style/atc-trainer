@@ -1,5 +1,5 @@
 //! Unit tests for the testable client core: state reducer, command processor,
-//! view-transform math, hit-testing, and WebSocket envelope decoding.
+//! view-transform math and WebSocket envelope decoding.
 
 use atc_client::core::*;
 use atc_shared::ids::*;
@@ -19,6 +19,7 @@ fn empty_snapshot() -> SessionState {
         status: SessionStatus::Draft,
         sector_id: SectorId::new("airport_01"),
         sector_name: "Training Airport".into(),
+        airport_icao: None,
         student_position: None,
         trainers: vec![],
         aircraft: vec![],
@@ -29,38 +30,40 @@ fn empty_snapshot() -> SessionState {
     }
 }
 
-fn sample_aircraft(id: &str, x: f32, y: f32) -> atc_shared::aircraft::AircraftState {
+fn sample_aircraft(id: &str, lon: f64, lat: f64) -> atc_shared::aircraft::AircraftState {
     use atc_shared::aircraft::*;
     AircraftState {
         aircraft_id: AircraftId::new(id),
         origin: AircraftOrigin::Manual,
         callsign: id.into(),
-        departure_airfield: "EVRA".into(),
-        destination_airfield: "EETN".into(),
-        category: AircraftCategory::IfrA320,
         aircraft_type: "A320".into(),
-        flight_rules: FlightRuleType::Ifr,
-        route: String::new(),
-        status: AircraftStatus::Taxi,
-        movement_mode: MovementMode::Taxiing,
-        controlled_by_position: ControlledByPosition::Gnd,
-        squawk_mode: SquawkMode::Standby,
-        assigned_runway: Some("36".into()),
-        assigned_sid: None,
-        assigned_squawk: None,
-        assigned_altitude_ft: None,
-        current_node: None,
-        target_node: None,
-        scenario_placement: None,
-        next_waypoint: None,
-        ground_speed_kt: 0.0,
-        air_speed_kt: None,
-        altitude_ft: 0.0,
-        x_nm: x,
-        y_nm: y,
-        trainer_profile: None,
-        assumed_by_student: false,
-        handed_off: false,
+        wake_turbulence: WakeTurbulenceCategory::Medium,
+        flight_plan: FlightPlan {
+            flight_rules: FlightRuleType::Ifr,
+            departure_airfield: "EVRA".into(),
+            destination_airfield: "EETN".into(),
+            alternate_airfield: None,
+            cruise_altitude_ft: None,
+            route: String::new(),
+            remarks: String::new(),
+        },
+        physical: PhysicalAircraftState {
+            lat_deg: lat,
+            lon_deg: lon,
+            heading_deg: 90.0,
+            movement_mode: MovementMode::Taxiing,
+            squawk_mode: SquawkMode::Standby,
+            squawk_code: None,
+            stand_label: None,
+            ground_speed_kt: 0.0,
+            air_speed_kt: None,
+            altitude_ft: 0.0,
+        },
+        student: StudentAircraftState {
+            status: StudentStatus::TaxiOut,
+            assigned_runway: Some("36".into()),
+            ..StudentAircraftState::default()
+        },
         draft_path: None,
         active_path: None,
         path_run_id: 0,
@@ -74,10 +77,12 @@ fn reducer_applies_session_state_snapshot() {
     let mut snap = empty_snapshot();
     snap.revision = 7;
     snap.active_runway = "18".into();
+    snap.airport_icao = Some("UMMS".into());
     let changed = session.apply_event(&ServerEvent::SessionState(Box::new(snap)));
     assert!(changed);
     assert_eq!(session.state.revision, 7);
     assert_eq!(session.state.active_runway, "18");
+    assert_eq!(session.state.airport_icao.as_deref(), Some("UMMS"));
 }
 
 #[test]
@@ -105,7 +110,7 @@ fn reducer_handles_aircraft_lifecycle() {
     let mut updated = sample_aircraft("ac1", 5.0, 6.0);
     updated.revision = 2;
     session.apply_event(&ServerEvent::AircraftUpdated(AircraftEventPayload { aircraft: updated }));
-    assert_eq!(session.state.aircraft[0].x_nm, 5.0);
+    assert_eq!(session.state.aircraft[0].physical.lon_deg, 5.0);
     assert_eq!(session.state.aircraft[0].revision, 2);
 
     session.apply_event(&ServerEvent::AircraftRemoved(AircraftRemovedPayload {
@@ -156,24 +161,6 @@ fn world_screen_round_trip() {
     let back = v.screen_to_world(screen, canvas);
     assert!((back.0 - world.0).abs() < 1e-3);
     assert!((back.1 - world.1).abs() < 1e-3);
-}
-
-#[test]
-fn hit_test_picks_marker_under_cursor() {
-    let mut state = ClientState::default();
-    let mut snap = empty_snapshot();
-    snap.aircraft = vec![sample_aircraft("ac1", 0.0, 0.0), sample_aircraft("ac2", 5.0, 0.0)];
-    state.session = Some(CachedSession::from_snapshot(snap));
-    state.view.zoom_px_per_nm = 32.0;
-    let canvas = (640.0, 480.0);
-    let center = (canvas.0 * 0.5, canvas.1 * 0.5);
-    let hit = state.hit_test_aircraft(center, canvas, 6.0);
-    assert_eq!(hit.as_ref().map(|i| i.as_str()), Some("ac1"));
-    let other = state.view.world_to_screen((5.0, 0.0), canvas);
-    let hit = state.hit_test_aircraft(other, canvas, 6.0);
-    assert_eq!(hit.as_ref().map(|i| i.as_str()), Some("ac2"));
-    let miss = state.hit_test_aircraft((0.0, 0.0), canvas, 6.0);
-    assert!(miss.is_none());
 }
 
 // ---- Command processor ----
@@ -292,8 +279,8 @@ fn trainer_set_path_emits_ws_command() {
     let path = FlightPath {
         points: vec![PathPoint {
             seq: 1,
-            x_nm: 1.0,
-            y_nm: 2.0,
+            lat_deg: 2.0,
+            lon_deg: 1.0,
             target_speed_kt: 120.0,
             target_altitude: TargetAltitude::Gnd,
         }],

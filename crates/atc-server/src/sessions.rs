@@ -1,7 +1,7 @@
 use crate::config::ServerConfig;
 use crate::error::AppError;
 use crate::logging::SessionLog;
-use crate::scenario::initial_aircraft;
+use crate::scenario::resolve_standalone_scenario;
 use atc_shared::aircraft::AircraftState;
 use atc_shared::ids::*;
 use atc_shared::protocol::{HelloPayload, ServerEvent, SessionUpdatedPayload};
@@ -9,8 +9,9 @@ use atc_shared::role::Role;
 use atc_shared::scenario::ScenarioFile;
 use atc_shared::sector::{builtin_sector, SectorIdentity};
 use atc_shared::session::*;
+use atc_shared::validation::{is_valid_coordinates, is_valid_squawk};
 use rand::distr::{Alphanumeric, SampleString};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use time::OffsetDateTime;
 use tokio::sync::broadcast;
@@ -25,6 +26,7 @@ pub struct SessionRecord {
     pub status: SessionStatus,
     pub sector_id: SectorId,
     pub sector_name: String,
+    pub airport_icao: Option<String>,
     pub student_position: Option<StudentPosition>,
     pub trainers: Vec<TrainerInfo>,
     pub aircraft: Vec<AircraftState>,
@@ -44,6 +46,7 @@ impl SessionRecord {
             status: self.status,
             sector_id: self.sector_id.clone(),
             sector_name: self.sector_name.clone(),
+            airport_icao: self.airport_icao.clone(),
             student_position: self.student_position.clone(),
             trainers: self.trainers.clone(),
             aircraft: self.aircraft.clone(),
@@ -56,7 +59,11 @@ impl SessionRecord {
 
     /// Bump revision and broadcast a `SessionUpdated` event.
     /// Used for Phase 2 sync (and later for any state-change broadcast hook).
-    pub fn bump_and_broadcast(&mut self, status: Option<SessionStatus>, active_runway: Option<String>) -> u64 {
+    pub fn bump_and_broadcast(
+        &mut self,
+        status: Option<SessionStatus>,
+        active_runway: Option<String>,
+    ) -> u64 {
         if let Some(s) = status {
             self.status = s;
         }
@@ -90,6 +97,13 @@ impl SessionRecord {
     }
 }
 
+pub(crate) struct SessionSeed {
+    pub airport_icao: Option<String>,
+    pub aircraft: Vec<AircraftState>,
+    pub active_runway: String,
+    pub metar: String,
+}
+
 #[derive(Default)]
 pub struct SessionRegistry {
     sessions: Mutex<HashMap<SessionId, Arc<Mutex<SessionRecord>>>>,
@@ -107,21 +121,92 @@ impl SessionRegistry {
         lead_trainer_id: TrainerId,
         sector: Option<SectorIdentity>,
     ) -> Result<Arc<Mutex<SessionRecord>>, AppError> {
+        self.create_seeded(cfg, name, lead_trainer_id, sector, None)
+    }
+
+    pub(crate) fn create_seeded(
+        &self,
+        cfg: &ServerConfig,
+        name: String,
+        lead_trainer_id: TrainerId,
+        sector: Option<SectorIdentity>,
+        seed: Option<SessionSeed>,
+    ) -> Result<Arc<Mutex<SessionRecord>>, AppError> {
+        let seed = match seed {
+            Some(seed) => {
+                // HTTP callers can supply resolved state without going through the TOML resolver.
+                let mut ids = HashSet::with_capacity(seed.aircraft.len());
+                for aircraft in &seed.aircraft {
+                    let id = aircraft.aircraft_id.as_str();
+                    if id.trim().is_empty() || !ids.insert(id) {
+                        return Err(AppError::BadRequest(format!(
+                            "invalid or duplicate aircraft_id {id:?}"
+                        )));
+                    }
+                    let physical = &aircraft.physical;
+                    if !is_valid_coordinates(physical.lat_deg, physical.lon_deg)
+                        || !(0.0..=360.0).contains(&physical.heading_deg)
+                    {
+                        return Err(AppError::BadRequest(format!(
+                            "invalid position or heading for aircraft {id:?}"
+                        )));
+                    }
+                    if [
+                        physical.squawk_code.as_deref(),
+                        aircraft.student.assigned_squawk.as_deref(),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .any(|code| !is_valid_squawk(code))
+                    {
+                        return Err(AppError::BadRequest(format!(
+                            "invalid squawk for aircraft {id:?}"
+                        )));
+                    }
+                }
+                Some(seed)
+            }
+            None => cfg
+                .builtin_scenario_toml
+                .as_deref()
+                .map(|toml| {
+                    let scenario = ScenarioFile::from_toml_str(toml)
+                        .map_err(|e| AppError::Internal(format!("scenario parse: {e}")))?;
+                    let resolved = resolve_standalone_scenario(&scenario)
+                        .map_err(|e| AppError::Internal(format!("scenario validation: {e}")))?;
+                    Ok(SessionSeed {
+                        airport_icao: Some(resolved.airport_icao),
+                        aircraft: resolved.aircraft,
+                        active_runway: resolved.initial_active_runway,
+                        metar: resolved.metar,
+                    })
+                })
+                .transpose()?,
+        };
+        let SessionSeed {
+            airport_icao,
+            mut aircraft,
+            active_runway,
+            metar,
+        } = seed.unwrap_or_else(|| SessionSeed {
+            airport_icao: None,
+            aircraft: Vec::new(),
+            active_runway: "18".into(),
+            metar: String::new(),
+        });
+        for entry in &mut aircraft {
+            entry.physical.heading_deg = entry.physical.heading_deg.rem_euclid(360.0);
+            entry.active_path = None;
+            entry.path_run_id = 0;
+            entry.revision = 1;
+        }
+
         let session_id = SessionId::new(format!("sess_{}", rand_suffix(8)));
         let session_hash = SessionHash::new(format!("join-{}", rand_suffix(6).to_uppercase()));
 
         let (broadcaster, _) = broadcast::channel(BROADCAST_CAPACITY);
         let log = SessionLog::new(session_id.clone(), cfg.log_dir.as_deref())
             .map_err(|e| AppError::Internal(format!("log init: {e}")))?;
-
-        // Load the optional builtin scenario for initial aircraft + metar + runway.
-        let (aircraft, active_runway, metar) = if let Some(toml) = &cfg.builtin_scenario_toml {
-            let scenario = ScenarioFile::from_toml_str(toml)
-                .map_err(|e| AppError::Internal(format!("scenario parse: {e}")))?;
-            (initial_aircraft(&scenario), scenario.initial_active_runway, scenario.metar)
-        } else {
-            (Vec::new(), "18".to_string(), String::new())
-        };
 
         let (sector_id, sector_name) = match sector {
             Some(identity) => (identity.sector_id, identity.name),
@@ -135,6 +220,7 @@ impl SessionRegistry {
             status: SessionStatus::Draft,
             sector_id,
             sector_name,
+            airport_icao,
             student_position: None,
             trainers: vec![TrainerInfo {
                 trainer_id: lead_trainer_id,
@@ -148,7 +234,10 @@ impl SessionRegistry {
             log: Arc::new(log),
         };
         let arc = Arc::new(Mutex::new(record));
-        self.sessions.lock().unwrap().insert(session_id, arc.clone());
+        self.sessions
+            .lock()
+            .unwrap()
+            .insert(session_id, arc.clone());
         Ok(arc)
     }
 
@@ -172,5 +261,8 @@ pub fn rand_suffix(n: usize) -> String {
 }
 
 pub fn initial_hello(role: Role, connection_id: ConnectionId) -> ServerEvent {
-    ServerEvent::Hello(HelloPayload { connection_id, role })
+    ServerEvent::Hello(HelloPayload {
+        connection_id,
+        role,
+    })
 }

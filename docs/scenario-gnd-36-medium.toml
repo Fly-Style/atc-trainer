@@ -1,90 +1,142 @@
-# Medium-complexity sample scenario for v1.
-# Student position: GND
-# Active runway: 36
+# Synthetic standalone scenario with explicit WGS84 positions.
 
 scenario_id = "gnd_medium_36"
 name = "GND Medium RWY36"
+sector = "Training Airport"
+airport = "AAAA"
 student_position_type = "gnd"
 initial_active_runway = "36"
 metar = "AAAA 171200Z 02008KT 9999 FEW030 SCT060 18/11 Q1018"
 
 [[aircraft]]
 aircraft_id = "ac_001"
-template = "vfr_c172"
 callsign = "YL-VFR"
+aircraft_type = "C172"
+wake_turbulence = "L"
+
+[aircraft.flight_plan]
 flight_rules = "vfr"
 departure_airfield = "AAAA"
 destination_airfield = "AAAW"
 route = "VFR WESTBOUND DEPARTURE"
-initial_spawn = "stand_1"
-initial_status = "new"
+
+[aircraft.physical]
+lat = 55.99625
+lon = 23.99418805
+stand = "stand_1"
+heading_deg = 90.0
 squawk_mode = "standby"
 
 [[aircraft]]
 aircraft_id = "ac_002"
-template = "ifr_a320"
 callsign = "BTI201"
+aircraft_type = "A320"
+wake_turbulence = "M"
+
+[aircraft.flight_plan]
 flight_rules = "ifr"
 departure_airfield = "AAAA"
 destination_airfield = "AAAN"
 route = "NORTH1B"
-initial_spawn = "stand_2"
-initial_status = "cleared"
+
+[aircraft.physical]
+lat = 55.997083333
+lon = 23.99418805
+stand = "stand_2"
+heading_deg = 90.0
 squawk_mode = "standby"
+
+[aircraft.student]
+status = "cleared"
 assigned_sid = "north1b"
 assigned_runway = "36"
 assigned_altitude_ft = 5000
 
 [[aircraft]]
 aircraft_id = "ac_003"
-template = "ifr_a320"
 callsign = "FIN874"
+aircraft_type = "A320"
+wake_turbulence = "M"
+
+[aircraft.flight_plan]
 flight_rules = "ifr"
 departure_airfield = "AAAA"
 destination_airfield = "AAAE"
 route = "EAST1B"
-initial_spawn = "stand_3"
-initial_status = "startup"
+
+[aircraft.physical]
+lat = 55.997916667
+lon = 23.99418805
+stand = "stand_3"
+heading_deg = 90.0
 squawk_mode = "standby"
+
+[aircraft.student]
+status = "startup"
 assigned_sid = "east1b"
 assigned_runway = "36"
 assigned_altitude_ft = 6000
 
 [[aircraft]]
 aircraft_id = "ac_004"
-template = "ifr_a320"
 callsign = "DLH432"
+aircraft_type = "A320"
+wake_turbulence = "M"
+
+[aircraft.flight_plan]
 flight_rules = "ifr"
 departure_airfield = "AAAA"
 destination_airfield = "AAAS"
 route = "SOUTH1B"
-initial_spawn = "stand_4"
-initial_status = "push"
+
+[aircraft.physical]
+lat = 55.99875
+lon = 23.99418805
+stand = "stand_4"
+heading_deg = 90.0
 squawk_mode = "standby"
+movement_mode = "pushback"
+
+[aircraft.student]
+status = "pushback"
 assigned_sid = "south1b"
 assigned_runway = "36"
 assigned_altitude_ft = 5000
 
 [[aircraft]]
 aircraft_id = "ac_005"
-template = "ifr_a320"
 callsign = "WZZ915"
+aircraft_type = "A320"
+wake_turbulence = "M"
+
+[aircraft.flight_plan]
 flight_rules = "ifr"
 departure_airfield = "AAAA"
 destination_airfield = "AAAW"
 route = "WEST1B"
-initial_spawn = "stand_5"
-initial_status = "new"
+
+[aircraft.physical]
+lat = 55.999583333
+lon = 23.99418805
+stand = "stand_5"
+heading_deg = 90.0
 squawk_mode = "standby"
 
 [[aircraft]]
 aircraft_id = "ac_006"
-template = "vfr_c172"
 callsign = "LY-ABC"
+aircraft_type = "C172"
+wake_turbulence = "L"
+
+[aircraft.flight_plan]
 flight_rules = "vfr"
 departure_airfield = "AAAA"
 destination_airfield = "AAAW"
 route = "VFR WESTBOUND DEPARTURE"
-initial_spawn = "stand_6"
-initial_status = "new"
+
+[aircraft.physical]
+lat = 56.000416667
+lon = 23.99418805
+stand = "stand_6"
+heading_deg = 90.0
 squawk_mode = "standby"
