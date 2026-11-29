@@ -2,6 +2,7 @@
 
 /// Returns the SID that corresponds to the active runway for the same SID family,
 /// or `None` if the SID is unknown.
+#[must_use]
 pub fn paired_sid_for_runway(sid: &str, target_runway: &str) -> Option<&'static str> {
     match (sid, target_runway) {
         ("north1a", "36") => Some("north1b"),
@@ -18,6 +19,7 @@ pub fn paired_sid_for_runway(sid: &str, target_runway: &str) -> Option<&'static 
 }
 
 /// Maps a SID variant to its displayed directional outer fix.
+#[must_use]
 pub fn sid_outer_fix(sid: &str) -> Option<&'static str> {
     if sid.starts_with("north1") {
         Some("NORTH")
@@ -40,13 +42,26 @@ fn matches_runway(sid: &str, runway: &str) -> bool {
 }
 
 /// Returns true for a valid WGS84 latitude and longitude in degrees.
-pub fn is_valid_coordinates(lat_deg: f64, lon_deg: f64) -> bool {
-    (-90.0..=90.0).contains(&lat_deg) && (-180.0..=180.0).contains(&lon_deg)
+#[must_use]
+pub const fn is_valid_coordinates(lat_deg: f64, lon_deg: f64) -> bool {
+    lat_deg >= -90.0 && lat_deg <= 90.0 && lon_deg >= -180.0 && lon_deg <= 180.0
 }
 
 /// Returns true if a squawk code is four octal digits.
-pub fn is_valid_squawk(code: &str) -> bool {
-    code.len() == 4 && code.bytes().all(|digit| (b'0'..=b'7').contains(&digit))
+#[must_use]
+pub const fn is_valid_squawk(code: &str) -> bool {
+    let bytes = code.as_bytes();
+    if bytes.len() != 4 {
+        return false;
+    }
+    let mut i = 0;
+    while i < 4 {
+        if bytes[i] < b'0' || bytes[i] > b'7' {
+            return false;
+        }
+        i += 1;
+    }
+    true
 }
 
 #[cfg(test)]

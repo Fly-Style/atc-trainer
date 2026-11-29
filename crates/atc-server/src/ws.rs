@@ -1,8 +1,11 @@
-use crate::app::AppState;
-use crate::auth::TokenSubject;
+use std::sync::{Arc, Mutex};
+
 use atc_shared::ids::{ConnectionId, SessionId};
-use atc_shared::protocol::{ClientEvent, HelloPayload, ServerEvent, WsEnvelope};
+use atc_shared::protocol::{
+    ClientEvent, HelloPayload, OutgoingWsEnvelope, ServerEvent, WsEnvelope,
+};
 use atc_shared::role::Role;
+use atc_shared::session::ConnectionState;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
@@ -10,6 +13,11 @@ use axum::response::{IntoResponse, Response};
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use time::OffsetDateTime;
+use tokio::sync::broadcast;
+
+use crate::app::AppState;
+use crate::auth::TokenSubject;
+use crate::sessions::{lock_session, prefixed_id, SessionRecord};
 
 #[derive(Debug, Deserialize)]
 pub struct WsQuery {
@@ -23,18 +31,18 @@ pub async fn ws_handler(
     Query(q): Query<WsQuery>,
 ) -> Response {
     // Validate the token + session before upgrading.
-    let subject = match state.tokens.lookup(&q.token) {
-        Some(s) => s,
-        None => return (StatusCode::UNAUTHORIZED, "unauthorized").into_response(),
+    let Some(subject) = state.tokens.lookup(&q.token) else {
+        return (StatusCode::UNAUTHORIZED, "unauthorized").into_response();
     };
-    let session_id = SessionId::new(q.session_id);
-    let arc = match state.registry.get(&session_id) {
-        Some(a) => a,
-        None => return (StatusCode::NOT_FOUND, "session_not_found").into_response(),
+    let Some(arc) = state.registry.get(q.session_id.as_str()) else {
+        return (StatusCode::NOT_FOUND, "session_not_found").into_response();
     };
     // Student tokens must be bound to this exact session.
-    if let TokenSubject::Student { session_id: bound, .. } = &subject {
-        if bound != &session_id {
+    if let TokenSubject::Student {
+        session_id: bound, ..
+    } = &subject
+    {
+        if bound.as_str() != q.session_id {
             return (StatusCode::FORBIDDEN, "forbidden").into_response();
         }
     }
@@ -43,115 +51,148 @@ pub async fn ws_handler(
         TokenSubject::Student { .. } => Role::Student,
     };
 
-    let receiver = arc.lock().unwrap().broadcaster.subscribe();
-    ws.on_upgrade(move |socket| handle_socket(socket, state, arc, session_id, role, subject, receiver))
+    let Ok((session_id, receiver)) =
+        lock_session(&arc).map(|rec| (rec.session_id.clone(), rec.broadcaster.subscribe()))
+    else {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "internal_error").into_response();
+    };
+    ws.on_upgrade(move |socket| {
+        handle_socket(socket, state, arc, session_id, role, subject, receiver)
+    })
+}
+
+/// Ensures connection state is cleared on normal close, early error return, or task cancellation.
+struct ConnectionGuard {
+    arc: Arc<Mutex<SessionRecord>>,
+    subject: TokenSubject,
+}
+
+impl Drop for ConnectionGuard {
+    fn drop(&mut self) {
+        if let Ok(mut rec) = lock_session(&self.arc) {
+            match &self.subject {
+                TokenSubject::Trainer { trainer_id } => {
+                    if let Some(trainer) = rec
+                        .trainers
+                        .iter_mut()
+                        .find(|trainer| trainer.trainer_id == *trainer_id)
+                    {
+                        trainer.connected = false;
+                    }
+                }
+                TokenSubject::Student { .. } => {
+                    if let Some(position) = rec.student_position.as_mut() {
+                        position.connection_state = ConnectionState::Disconnected;
+                    }
+                }
+            }
+        }
+    }
 }
 
 async fn handle_socket(
     socket: WebSocket,
     state: AppState,
-    arc: std::sync::Arc<std::sync::Mutex<crate::sessions::SessionRecord>>,
+    arc: Arc<Mutex<SessionRecord>>,
     session_id: SessionId,
     role: Role,
     subject: TokenSubject,
-    mut receiver: tokio::sync::broadcast::Receiver<ServerEvent>,
+    mut receiver: broadcast::Receiver<Arc<ServerEvent>>,
 ) {
     let (mut sink, mut stream) = socket.split();
 
-    let connection_id = ConnectionId::new(format!("conn_{}", crate::sessions::rand_suffix(8)));
+    let connection_id = ConnectionId::new(prefixed_id("conn_", 8));
 
     // Send hello.
     let hello = ServerEvent::Hello(HelloPayload {
-        connection_id: connection_id.clone(),
+        connection_id,
         role,
     });
     if send_event(&mut sink, &session_id, &hello).await.is_err() {
         return;
     }
 
-    // Send full session snapshot.
+    // Mark connected and send full session snapshot. Guard guarantees disconnect cleanup.
     let snapshot = {
-        let mut rec = arc.lock().unwrap();
+        let Ok(mut rec) = lock_session(&arc) else {
+            return;
+        };
         match &subject {
             TokenSubject::Trainer { trainer_id } => {
-                if let Some(trainer) = rec.trainers.iter_mut().find(|trainer| trainer.trainer_id == *trainer_id) {
+                if let Some(trainer) = rec
+                    .trainers
+                    .iter_mut()
+                    .find(|trainer| trainer.trainer_id == *trainer_id)
+                {
                     trainer.connected = true;
                 }
             }
             TokenSubject::Student { .. } => {
                 if let Some(position) = rec.student_position.as_mut() {
-                    position.connection_state = atc_shared::session::ConnectionState::Connected;
+                    position.connection_state = ConnectionState::Connected;
                 }
             }
         }
         ServerEvent::SessionState(Box::new(rec.to_state()))
     };
+    let guard = ConnectionGuard { arc, subject };
+
     if send_event(&mut sink, &session_id, &snapshot).await.is_err() {
         return;
     }
 
-    // Pump: forward broadcast events to client, drop inbound client msgs (Phase 1 no commands).
+    // Pump: forward broadcast events to client and dispatch inbound commands.
     loop {
         tokio::select! {
             ev = receiver.recv() => {
                 match ev {
                     Ok(ev) => {
-                        if send_event(&mut sink, &session_id, &ev).await.is_err() { break; }
+                        if send_event(&mut sink, &session_id, &ev).await.is_err() {
+                            break;
+                        }
                     }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                    Err(_) => break,
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => break,
                 }
             }
             msg = stream.next() => {
                 match msg {
-                    Some(Ok(Message::Close(_))) | None => break,
+                    Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
                     Some(Ok(Message::Text(text))) => {
                         if let Ok(env) = serde_json::from_str::<WsEnvelope<ClientEvent>>(&text) {
-                            let _ = crate::commands::handle_client_event(
-                                state.clone(),
-                                session_id.clone(),
-                                subject.clone(),
+                            if let Err(err) = crate::commands::handle_client_event(
+                                &state,
+                                &session_id,
+                                &guard.subject,
                                 env.payload,
-                            ).await;
+                            )
+                            .await
+                            {
+                                tracing::debug!(
+                                    session_id = session_id.as_str(),
+                                    error = %err,
+                                    "rejected client ws command"
+                                );
+                            }
                         }
-                        continue;
                     }
-                    Some(Ok(_)) => continue,
-                    Some(Err(_)) => break,
+                    Some(Ok(_)) => {}
                 }
-            }
-        }
-    }
-
-    let mut rec = arc.lock().unwrap();
-    match subject {
-        TokenSubject::Trainer { trainer_id } => {
-            if let Some(trainer) = rec.trainers.iter_mut().find(|trainer| trainer.trainer_id == trainer_id) {
-                trainer.connected = false;
-            }
-        }
-        TokenSubject::Student { .. } => {
-            if let Some(position) = rec.student_position.as_mut() {
-                position.connection_state = atc_shared::session::ConnectionState::Disconnected;
             }
         }
     }
 }
 
-async fn send_event<S>(
-    sink: &mut S,
-    session_id: &SessionId,
-    ev: &ServerEvent,
-) -> Result<(), ()>
+async fn send_event<S>(sink: &mut S, session_id: &SessionId, ev: &ServerEvent) -> Result<(), ()>
 where
     S: SinkExt<Message> + Unpin,
     <S as futures_util::Sink<Message>>::Error: std::fmt::Debug,
 {
-    let type_name = server_event_type(ev);
-    let envelope = WsEnvelope {
-        type_: type_name.to_string(),
-        message_id: format!("srv_{}", crate::sessions::rand_suffix(10)),
-        session_id: session_id.clone(),
+    let message_id = prefixed_id("srv_", 10);
+    let envelope = OutgoingWsEnvelope {
+        type_: server_event_type(ev),
+        message_id: &message_id,
+        session_id,
         sent_at: OffsetDateTime::now_utc(),
         payload: ev,
     };
@@ -159,7 +200,7 @@ where
     sink.send(Message::Text(text.into())).await.map_err(|_| ())
 }
 
-fn server_event_type(ev: &ServerEvent) -> &'static str {
+const fn server_event_type(ev: &ServerEvent) -> &'static str {
     match ev {
         ServerEvent::Hello(_) => "hello",
         ServerEvent::SessionState(_) => "session_state",

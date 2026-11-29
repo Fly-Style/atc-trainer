@@ -102,14 +102,18 @@ fn reducer_applies_session_updated_partial() {
 #[test]
 fn reducer_handles_aircraft_lifecycle() {
     let mut session = CachedSession::from_snapshot(empty_snapshot());
-    session.apply_event(&ServerEvent::AircraftCreated(AircraftEventPayload {
-        aircraft: sample_aircraft("ac1", 1.0, 2.0),
-    }));
+    session.apply_event(&ServerEvent::AircraftCreated(Box::new(
+        AircraftEventPayload {
+            aircraft: sample_aircraft("ac1", 1.0, 2.0),
+        },
+    )));
     assert_eq!(session.state.aircraft.len(), 1);
 
     let mut updated = sample_aircraft("ac1", 5.0, 6.0);
     updated.revision = 2;
-    session.apply_event(&ServerEvent::AircraftUpdated(AircraftEventPayload { aircraft: updated }));
+    session.apply_event(&ServerEvent::AircraftUpdated(Box::new(
+        AircraftEventPayload { aircraft: updated },
+    )));
     assert_eq!(session.state.aircraft[0].physical.lon_deg, 5.0);
     assert_eq!(session.state.aircraft[0].revision, 2);
 

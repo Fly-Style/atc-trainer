@@ -30,35 +30,32 @@ pub enum AppError {
 }
 
 impl AppError {
-    fn code(&self) -> &'static str {
+    const fn code(&self) -> &'static str {
         match self {
-            AppError::Unauthorized => "unauthorized",
-            AppError::Forbidden => "forbidden",
-            AppError::SessionNotFound => "session_not_found",
-            AppError::InvalidSessionHash => "invalid_session_hash",
-            AppError::StudentPositionMissing => "student_position_missing",
-            AppError::StudentPositionOccupied => "student_position_occupied",
-            AppError::StudentPositionAlreadyExists => "student_position_already_exists",
-            AppError::AircraftNotFound => "aircraft_not_found",
-            AppError::SessionEnded => "session_ended",
-            AppError::BadRequest(_) => "bad_request",
-            AppError::Internal(_) => "internal_error",
+            Self::Unauthorized => "unauthorized",
+            Self::Forbidden => "forbidden",
+            Self::SessionNotFound => "session_not_found",
+            Self::InvalidSessionHash => "invalid_session_hash",
+            Self::StudentPositionMissing => "student_position_missing",
+            Self::StudentPositionOccupied => "student_position_occupied",
+            Self::StudentPositionAlreadyExists => "student_position_already_exists",
+            Self::AircraftNotFound => "aircraft_not_found",
+            Self::SessionEnded => "session_ended",
+            Self::BadRequest(_) => "bad_request",
+            Self::Internal(_) => "internal_error",
         }
     }
 
-    fn status(&self) -> StatusCode {
+    const fn status(&self) -> StatusCode {
         match self {
-            AppError::Unauthorized => StatusCode::UNAUTHORIZED,
-            AppError::Forbidden => StatusCode::FORBIDDEN,
-            AppError::SessionNotFound => StatusCode::NOT_FOUND,
-            AppError::InvalidSessionHash => StatusCode::UNAUTHORIZED,
-            AppError::StudentPositionMissing => StatusCode::BAD_REQUEST,
-            AppError::StudentPositionOccupied => StatusCode::CONFLICT,
-            AppError::StudentPositionAlreadyExists => StatusCode::CONFLICT,
-            AppError::AircraftNotFound => StatusCode::NOT_FOUND,
-            AppError::SessionEnded => StatusCode::CONFLICT,
-            AppError::BadRequest(_) => StatusCode::BAD_REQUEST,
-            AppError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            Self::Unauthorized | Self::InvalidSessionHash => StatusCode::UNAUTHORIZED,
+            Self::Forbidden => StatusCode::FORBIDDEN,
+            Self::SessionNotFound | Self::AircraftNotFound => StatusCode::NOT_FOUND,
+            Self::StudentPositionMissing | Self::BadRequest(_) => StatusCode::BAD_REQUEST,
+            Self::StudentPositionOccupied
+            | Self::StudentPositionAlreadyExists
+            | Self::SessionEnded => StatusCode::CONFLICT,
+            Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
 }

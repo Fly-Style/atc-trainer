@@ -1,5 +1,5 @@
 use crate::aircraft::AircraftState;
-use crate::ids::*;
+use crate::ids::{PositionId, SectorId, SessionHash, SessionId, TrainerId};
 use crate::role::StudentPositionType;
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;

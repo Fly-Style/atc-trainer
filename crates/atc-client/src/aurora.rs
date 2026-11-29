@@ -1,13 +1,16 @@
 //! Local airport linework and static surface polygons from Aurora sector packages.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    borrow::Cow,
+    collections::{btree_map::Entry, BTreeMap, HashMap},
     fmt::Write,
     fs, io,
     path::{Component, Path, PathBuf},
 };
 
-use atc_shared::scenario::{ResolvedScenario, ScenarioFile, StandLookupError};
+use atc_shared::scenario::{
+    ResolvedScenario, ScenarioFile, ScenarioValidationError, StandLookupError,
+};
 use atc_shared::{ids::SectorId, sector::SectorIdentity};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
@@ -15,6 +18,18 @@ use thiserror::Error;
 mod anchors;
 
 pub use anchors::{Anchor, AnchorFileError};
+
+const METRES_PER_DEGREE: f64 = 6_371_000.0 * std::f64::consts::PI / 180.0;
+
+#[derive(Debug, Error)]
+pub enum ScenarioResolveError {
+    #[error("Scenario requires sector {required}, but {open} is open.")]
+    SectorMismatch { required: String, open: String },
+    #[error("Scenario airport {airport} is missing from {sector}.")]
+    MissingAirport { airport: String, sector: String },
+    #[error(transparent)]
+    Validation(#[from] ScenarioValidationError),
+}
 
 #[derive(Debug)]
 pub struct Sector {
@@ -26,24 +41,23 @@ impl Sector {
     pub(crate) fn resolve_scenario(
         &self,
         scenario: &ScenarioFile,
-    ) -> anyhow::Result<(usize, ResolvedScenario)> {
+    ) -> Result<(usize, ResolvedScenario), ScenarioResolveError> {
         let sector = scenario.sector.trim();
         let airport = scenario.airport.trim();
-        anyhow::ensure!(
-            sector.eq_ignore_ascii_case(&self.identity.name),
-            "Scenario requires sector {sector}, but {} is open.",
-            self.identity.name
-        );
+        if !sector.eq_ignore_ascii_case(&self.identity.name) {
+            return Err(ScenarioResolveError::SectorMismatch {
+                required: sector.to_owned(),
+                open: self.identity.name.clone(),
+            });
+        }
         let (index, airport) = self
             .airports
             .iter()
             .enumerate()
             .find(|(_, entry)| entry.id.eq_ignore_ascii_case(airport))
-            .ok_or_else(|| {
-                anyhow::anyhow!(
-                    "Scenario airport {airport} is missing from {}.",
-                    self.identity.name
-                )
+            .ok_or_else(|| ScenarioResolveError::MissingAirport {
+                airport: airport.to_owned(),
+                sector: self.identity.name.clone(),
             })?;
         Ok((
             index,
@@ -56,6 +70,7 @@ impl Sector {
 pub struct Airport {
     pub id: String,
     origin_lon_lat: [f64; 2],
+    scale_x: f64,
     pub lines: Vec<Line>,
     pub fills: Vec<Fill>,
     pub labels: Vec<Label>,
@@ -64,7 +79,7 @@ pub struct Airport {
 
 impl Airport {
     pub(crate) fn project_geo(&self, lat: f64, lon: f64) -> [f64; 2] {
-        project_position(self.origin_lon_lat, [lon, lat])
+        project_position(self.origin_lon_lat, self.scale_x, [lon, lat])
     }
 
     fn resolve_stand(&self, stand: &str) -> Result<(f64, f64), StandLookupError> {
@@ -150,7 +165,7 @@ enum Geometry {
 }
 
 pub fn load(path: &Path) -> Result<Sector, AuroraError> {
-    let (manifest, manifest_bytes) = read_file(path)?;
+    let manifest = read_utf8(path)?;
     let package = canonicalize(
         path.parent()
             .filter(|p| !p.as_os_str().is_empty())
@@ -158,7 +173,6 @@ pub fn load(path: &Path) -> Result<Sector, AuroraError> {
     )?;
     let mut files = PackageFiles {
         package: package.clone(),
-        manifest: manifest_bytes,
         entries: BTreeMap::new(),
     };
     let include = package.join("Include");
@@ -232,7 +246,7 @@ pub fn load(path: &Path) -> Result<Sector, AuroraError> {
         .filter(|(kind, _)| *kind == Geometry::Linework)
     {
         let source = resolve_include(&package, &roots, reference, false, path)?;
-        let lines = parse_lines(&source, &files.read(&source)?)?;
+        let lines = parse_lines(&source, files.read(&source)?)?;
         if lines.is_empty() {
             continue;
         }
@@ -240,11 +254,14 @@ pub fn load(path: &Path) -> Result<Sector, AuroraError> {
         if let Some(airport) = airports.iter_mut().find(|airport| airport.id == id) {
             airport.lines.extend(lines);
         } else {
+            let origin_lon_lat = lines[0].start;
+            let scale_x = METRES_PER_DEGREE * origin_lon_lat[1].to_radians().cos();
             // Anchor files belong to the instructor and stay outside the Aurora identity.
             airports.push(Airport {
                 anchors: anchors::load(&package.join("anchors").join(format!("{id}.toml"))),
                 id,
-                origin_lon_lat: lines[0].start,
+                origin_lon_lat,
+                scale_x,
                 lines,
                 fills: Vec::new(),
                 labels: Vec::new(),
@@ -265,12 +282,18 @@ pub fn load(path: &Path) -> Result<Sector, AuroraError> {
             let source = resolve_include(&package, &roots, reference, true, path)?;
             airport
                 .fills
-                .extend(parse_fills(&source, &files.read(&source)?, &colors)?);
+                .extend(parse_fills(&source, files.read(&source)?, &colors)?);
         }
     }
     load_labels(&mut files, &roots, path, label_records, &mut airports)?;
     for airport in &mut airports {
         project(airport);
+        airport.lines.shrink_to_fit();
+        airport.fills.shrink_to_fit();
+        for fill in &mut airport.fills {
+            fill.vertices.shrink_to_fit();
+        }
+        airport.labels.shrink_to_fit();
     }
     let name = path
         .file_stem()
@@ -278,7 +301,7 @@ pub fn load(path: &Path) -> Result<Sector, AuroraError> {
         .to_string_lossy()
         .into_owned();
     Ok(Sector {
-        identity: files.identity(name),
+        identity: files.identity(manifest.as_bytes(), name),
         airports,
     })
 }
@@ -300,7 +323,7 @@ fn load_labels(
             if let Some(source) = optional_label_file(&files.package, roots, &reference, manifest)?
             {
                 if let Ok(contents) = files.read(&source) {
-                    for (_, row) in records(&contents) {
+                    for (_, row) in records(contents) {
                         attach_labels(airports, kind, row);
                     }
                 }
@@ -311,21 +334,26 @@ fn load_labels(
     }
 
     // Aurora discovers ICAO.gts in the include roots even without a GATES entry.
+    let mut candidate = String::new();
     for airport in airports {
         let icao = &airport.id;
-        let lowercase = icao.to_ascii_lowercase();
-        let names = [
-            format!("{lowercase}.gts"),
-            format!("{icao}.gts"),
-            format!("{icao}.GTS"),
-            format!("{lowercase}.GTS"),
-        ];
-        for name in names {
+        for (lowercase_stem, ext) in [
+            (true, ".gts"),
+            (false, ".gts"),
+            (false, ".GTS"),
+            (true, ".GTS"),
+        ] {
+            candidate.clear();
+            candidate.push_str(icao);
+            if lowercase_stem {
+                candidate.make_ascii_lowercase();
+            }
+            candidate.push_str(ext);
             if let Some(source) =
-                optional_label_file(&files.package, roots, Path::new(&name), manifest)?
+                optional_label_file(&files.package, roots, Path::new(&candidate), manifest)?
             {
                 if let Ok(contents) = files.read(&source) {
-                    for (_, row) in records(&contents) {
+                    for (_, row) in records(contents) {
                         attach_labels(std::slice::from_mut(airport), LabelKind::Stand, row);
                     }
                 }
@@ -350,20 +378,39 @@ fn optional_label_file(
 }
 
 fn attach_labels(airports: &mut [Airport], kind: LabelKind, record: &str) {
-    let fields: Vec<_> = record.split(';').map(str::trim).collect();
-    match (kind, fields.as_slice()) {
-        (LabelKind::Runway, [icao, first, second, _, _, _, _, lat1, lon1, lat2, lon2, ..]) => {
+    let mut fields = record.split(';').map(str::trim);
+    match kind {
+        LabelKind::Runway => {
+            let (Some(icao), Some(first), Some(second)) =
+                (fields.next(), fields.next(), fields.next())
+            else {
+                return;
+            };
+            let (Some(lat1), Some(lon1), Some(lat2), Some(lon2)) =
+                (fields.nth(4), fields.next(), fields.next(), fields.next())
+            else {
+                return;
+            };
             for airport in airports
                 .iter_mut()
                 .filter(|airport| matches_icao(airport, icao))
             {
-                for (name, lat, lon) in [(first, lat1, lon1), (second, lat2, lon2)] {
-                    let name = name.split_ascii_whitespace().collect::<String>();
+                for (raw_name, lat, lon) in [(first, lat1, lon1), (second, lat2, lon2)] {
+                    let name: Cow<'_, str> = if raw_name.bytes().any(|b| b.is_ascii_whitespace()) {
+                        Cow::Owned(raw_name.split_ascii_whitespace().collect())
+                    } else {
+                        Cow::Borrowed(raw_name)
+                    };
                     push_label(airport, kind, &name, lat, lon);
                 }
             }
         }
-        (LabelKind::Stand, [name, icao, lat, lon, ..]) => {
+        LabelKind::Stand => {
+            let (Some(name), Some(icao), Some(lat), Some(lon)) =
+                (fields.next(), fields.next(), fields.next(), fields.next())
+            else {
+                return;
+            };
             for airport in airports
                 .iter_mut()
                 .filter(|airport| matches_icao(airport, icao))
@@ -371,7 +418,6 @@ fn attach_labels(airports: &mut [Airport], kind: LabelKind, record: &str) {
                 push_label(airport, kind, name, lat, lon);
             }
         }
-        _ => {}
     }
 }
 
@@ -391,14 +437,16 @@ fn push_label(airport: &mut Airport, kind: LabelKind, name: &str, lat: &str, lon
     let Some(position) = coordinates(lat, lon).filter(|_| !name.is_empty()) else {
         return;
     };
-    let label = Label {
-        text: name.to_owned(),
-        position,
-        kind,
-        lon_lat: position,
-    };
-    if !airport.labels.contains(&label) {
-        airport.labels.push(label);
+    let exists = airport.labels.iter().any(|existing| {
+        existing.kind == kind && existing.position == position && existing.text == name
+    });
+    if !exists {
+        airport.labels.push(Label {
+            text: name.to_owned(),
+            position,
+            kind,
+            lon_lat: position,
+        });
     }
 }
 
@@ -422,7 +470,7 @@ fn load_colors(
         if label.eq_ignore_ascii_case("F") {
             let reference = relative_path(value, manifest, line)?;
             let source = resolve_include(&files.package, roots, &reference, false, manifest)?;
-            for (line, record) in records(&files.read(&source)?) {
+            for (line, record) in records(files.read(&source)?) {
                 let (label, value) = color_definition(&source, line, record)?;
                 let color = rgb(value).ok_or_else(|| malformed(&source, line, "DEFINE color"))?;
                 colors.insert(label.to_ascii_uppercase(), color);
@@ -447,59 +495,63 @@ fn color_definition<'a>(
         .ok_or_else(|| malformed(path, line, "DEFINE record"))
 }
 
-/// Raw bytes of every package file read during load, keyed by package-relative
+/// UTF-8 contents of every package file read during load, keyed by package-relative
 /// path so the identity depends on content alone, not location or load order.
 struct PackageFiles {
     package: PathBuf,
-    manifest: Vec<u8>,
-    entries: BTreeMap<PathBuf, Vec<u8>>,
+    entries: BTreeMap<PathBuf, String>,
 }
 
 impl PackageFiles {
-    fn read(&mut self, path: &Path) -> Result<String, AuroraError> {
-        let (contents, bytes) = read_file(path)?;
-        if let Ok(relative) = path.strip_prefix(&self.package) {
-            self.entries.entry(relative.to_owned()).or_insert(bytes);
+    fn read(&mut self, path: &Path) -> Result<&str, AuroraError> {
+        let relative =
+            path.strip_prefix(&self.package)
+                .map_err(|_| AuroraError::OutsidePackage {
+                    path: path.to_owned(),
+                })?;
+        match self.entries.entry(relative.to_owned()) {
+            Entry::Occupied(entry) => Ok(entry.into_mut().as_str()),
+            Entry::Vacant(entry) => {
+                let contents = read_utf8(path)?;
+                Ok(entry.insert(contents).as_str())
+            }
         }
-        Ok(contents)
     }
 
-    fn identity(&self, name: String) -> SectorIdentity {
+    fn identity(&self, manifest_bytes: &[u8], name: String) -> SectorIdentity {
         let mut hasher = Sha256::new();
-        hasher.update(&self.manifest);
-        for (relative, bytes) in &self.entries {
+        hasher.update(manifest_bytes);
+        for (relative, contents) in &self.entries {
             hasher.update(relative.as_os_str().as_encoded_bytes());
             hasher.update([0]);
-            hasher.update(bytes);
+            hasher.update(contents.as_bytes());
             hasher.update([0]);
         }
         let digest = hasher.finalize();
-        let mut hex = String::with_capacity(digest.len() * 2);
-        for byte in digest {
-            let _ = write!(hex, "{byte:02x}");
+        let mut sector_id = String::with_capacity("aurora-".len() + 16);
+        sector_id.push_str("aurora-");
+        for byte in &digest[..8] {
+            let _ = write!(sector_id, "{byte:02x}");
         }
         SectorIdentity {
-            sector_id: SectorId::new(format!("aurora-{}", &hex[..16])),
+            sector_id: SectorId::new(sector_id),
             name,
         }
     }
 }
 
-fn read_file(path: &Path) -> Result<(String, Vec<u8>), AuroraError> {
+fn read_utf8(path: &Path) -> Result<String, AuroraError> {
     let bytes = fs::read(path).map_err(|source| AuroraError::Read {
         path: path.to_owned(),
         source,
     })?;
-    let contents = std::str::from_utf8(&bytes)
-        .map_err(|_| AuroraError::Read {
-            path: path.to_owned(),
-            source: io::Error::new(
-                io::ErrorKind::InvalidData,
-                "stream did not contain valid UTF-8",
-            ),
-        })?
-        .to_owned();
-    Ok((contents, bytes))
+    String::from_utf8(bytes).map_err(|_| AuroraError::Read {
+        path: path.to_owned(),
+        source: io::Error::new(
+            io::ErrorKind::InvalidData,
+            "stream did not contain valid UTF-8",
+        ),
+    })
 }
 
 fn canonicalize(path: &Path) -> Result<PathBuf, AuroraError> {
@@ -530,7 +582,11 @@ fn malformed(path: &Path, line: usize, record: &'static str) -> AuroraError {
 
 fn relative_path(value: &str, manifest: &Path, line: usize) -> Result<PathBuf, AuroraError> {
     // A leading slash in an Aurora reference denotes the include root.
-    let normalized = value.replace('\\', "/");
+    let normalized: Cow<'_, str> = if value.contains('\\') {
+        Cow::Owned(value.replace('\\', "/"))
+    } else {
+        Cow::Borrowed(value)
+    };
     let relative = Path::new(normalized.trim_start_matches('/'));
     if relative.as_os_str().is_empty()
         || normalized.contains([':', '\0'])
@@ -578,20 +634,41 @@ fn resolve_include(
     })
 }
 
+fn classify_geo_line(class: &str) -> Option<(u32, bool)> {
+    if class.eq_ignore_ascii_case("RUNWAY") {
+        Some((0x00e8_e9e5, true))
+    } else if class.eq_ignore_ascii_case("TAXIWAY") {
+        Some((0x0087_8581, false))
+    } else if class.eq_ignore_ascii_case("TAXI_CENTER") {
+        Some((0x0065_634b, false))
+    } else if class.eq_ignore_ascii_case("APRON")
+        || class.eq_ignore_ascii_case("BUILDING")
+        || class.eq_ignore_ascii_case("PIER")
+        || class.eq_ignore_ascii_case("PARKING")
+    {
+        Some((0x0074_7674, false))
+    } else if class.eq_ignore_ascii_case("STOPBAR") || class.eq_ignore_ascii_case("STOPLINE") {
+        Some((0x00d0_be59, false))
+    } else {
+        None
+    }
+}
+
 fn parse_lines(path: &Path, contents: &str) -> Result<Vec<Line>, AuroraError> {
     let mut lines = Vec::new();
     for (number, record) in records(contents) {
-        let fields: Vec<_> = record.split(';').map(str::trim).collect();
-        let [lat1, lon1, lat2, lon2, class, ..] = fields.as_slice() else {
+        let mut fields = record.split(';').map(str::trim);
+        let (Some(lat1), Some(lon1), Some(lat2), Some(lon2), Some(class)) = (
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+        ) else {
             return Err(malformed(path, number, "GEO line"));
         };
-        let (color, runway) = match class.to_ascii_uppercase().as_str() {
-            "RUNWAY" => (0xe8e9e5, true),
-            "TAXIWAY" => (0x878581, false),
-            "TAXI_CENTER" => (0x65634b, false),
-            "APRON" | "BUILDING" | "PIER" | "PARKING" => (0x747674, false),
-            "STOPBAR" | "STOPLINE" => (0xd0be59, false),
-            _ => continue,
+        let Some((color, runway)) = classify_geo_line(class) else {
+            continue;
         };
         let error = || malformed(path, number, "GEO coordinate");
         lines.push(Line {
@@ -602,6 +679,19 @@ fn parse_lines(path: &Path, contents: &str) -> Result<Vec<Line>, AuroraError> {
         });
     }
     Ok(lines)
+}
+
+fn lookup_color(colors: &HashMap<String, u32>, name: &str) -> Option<u32> {
+    if name.is_ascii() && name.len() <= 64 {
+        let mut buf = [0u8; 64];
+        let slice = &mut buf[..name.len()];
+        slice.copy_from_slice(name.as_bytes());
+        slice.make_ascii_uppercase();
+        let key = std::str::from_utf8(slice).ok()?;
+        colors.get(key).copied()
+    } else {
+        colors.get(&name.to_ascii_uppercase()).copied()
+    }
 }
 
 fn parse_fills(
@@ -626,13 +716,13 @@ fn parse_fills(
     };
 
     for (number, record) in records(contents) {
-        let fields: Vec<_> = record
-            .trim_end_matches(';')
-            .split(';')
-            .map(str::trim)
-            .collect();
-        match fields.as_slice() {
-            [lat, lon] => {
+        let mut fields = record.trim_end_matches(';').split(';').map(str::trim);
+        let f0 = fields.next();
+        let f1 = fields.next();
+        let f2 = fields.next();
+        let f3 = fields.next();
+        match (f0, f1, f2, f3) {
+            (Some(lat), Some(lon), None, None) => {
                 if let Some((_, fill)) = &mut current {
                     fill.vertices.push(
                         coordinates(lat, lon)
@@ -642,14 +732,16 @@ fn parse_fills(
                     return Err(malformed(path, number, "TFL vertex without a polygon"));
                 }
             }
-            [kind, color, _width, _stroke, ..] if kind.eq_ignore_ascii_case("STATIC") => {
+            (Some(kind), Some(color), Some(_width), Some(_stroke))
+                if kind.eq_ignore_ascii_case("STATIC") =>
+            {
                 finish(current.take(), &mut fills)?;
                 current = Some((
                     number,
                     Fill {
                         vertices: Vec::new(),
                         color: rgb(color)
-                            .or_else(|| colors.get(&color.to_ascii_uppercase()).copied())
+                            .or_else(|| lookup_color(colors, color))
                             .ok_or_else(|| malformed(path, number, "TFL fill color"))?,
                     },
                 ));
@@ -666,7 +758,7 @@ fn rgb(value: &str) -> Option<u32> {
         if !matches!(digits.len(), 6 | 8) || !digits.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return None;
         }
-        return Some(u32::from_str_radix(digits, 16).ok()? & 0xFFFFFF);
+        return Some(u32::from_str_radix(digits, 16).ok()? & 0x00FF_FFFF);
     }
     let mut channels = match value.strip_prefix('%') {
         Some(value) => value.split(':'),
@@ -697,7 +789,7 @@ fn angle(value: &str, positive: u8, negative: u8, limit: f64) -> Option<f64> {
                 (
                     digits[..3].parse::<u32>().ok()?,
                     digits[3..5].parse::<u32>().ok()?,
-                    digits[5..].parse::<u32>().ok()? as f64 / 1000.0,
+                    f64::from(digits[5..].parse::<u32>().ok()?) / 1000.0,
                 )
             } else {
                 let mut parts = digits.splitn(3, '.');
@@ -722,19 +814,16 @@ fn angle(value: &str, positive: u8, negative: u8, limit: f64) -> Option<f64> {
     (-limit..=limit).contains(&degrees).then_some(degrees)
 }
 
-fn project_position([lon, lat]: [f64; 2], [x, y]: [f64; 2]) -> [f64; 2] {
+fn project_position([lon, lat]: [f64; 2], scale_x: f64, [x, y]: [f64; 2]) -> [f64; 2] {
     // shortcut: local metric projection at airport scale, use a regional projection for wider charts.
-    let metres_per_degree = 6_371_000.0 * std::f64::consts::PI / 180.0;
     let longitude_delta = (x - lon + 180.0).rem_euclid(360.0) - 180.0;
-    [
-        longitude_delta * (metres_per_degree * lat.to_radians().cos()),
-        (y - lat) * metres_per_degree,
-    ]
+    [longitude_delta * scale_x, (y - lat) * METRES_PER_DEGREE]
 }
 
 fn project(airport: &mut Airport) {
     let origin = airport.origin_lon_lat;
-    let project = |position| project_position(origin, position);
+    let scale_x = airport.scale_x;
+    let project = |position| project_position(origin, scale_x, position);
     for line in &mut airport.lines {
         line.start = project(line.start);
         line.end = project(line.end);
@@ -1199,5 +1288,100 @@ mod tests {
         let first = load(&first_manifest).unwrap();
         let other = load(&second_manifest).unwrap();
         assert_ne!(first.identity.sector_id, other.identity.sector_id);
+    }
+
+    #[test]
+    fn loads_arbitrary_sector_with_multiple_roots_long_and_unicode_colors_and_duplicate_includes() {
+        let directory = tempfile::tempdir().unwrap();
+        let root_a = directory.path().join("Include/Pacific/Airports");
+        let root_b = directory.path().join("Include/Shared");
+        fs::create_dir_all(&root_a).unwrap();
+        fs::create_dir_all(&root_b).unwrap();
+
+        let long_color = "VERY_LONG_CUSTOM_SURFACE_COLOR_NAME_EXCEEDING_SIXTY_FOUR_ASCII_BYTES_1234";
+        assert!(long_color.len() > 64);
+
+        let manifest = directory.path().join("nzzz.isc");
+        fs::write(
+            &manifest,
+            format!(
+                concat!(
+                    "[INFO]\n",
+                    "S037.00.00.000\n",
+                    "E174.47.00.000\n",
+                    "60\n",
+                    "40\n",
+                    "0.0\n",
+                    "Pacific;Shared\n",
+                    "7.0\n\n",
+                    "[DEFINE]\n",
+                    "{long_color};12,34,56;\n",
+                    "GRÜN;%65:66:67;\n",
+                    "[GEO]\n",
+                    "F;/Airports/nzaa.geo\n",
+                    "F;/Airports/nzaa.geo\n",
+                    "[FILLCOLOR]\n",
+                    "F;/nzaa.tfl\n",
+                    "[RUNWAY]\n",
+                    "NZAA;05 R;23 L;0;0;050;230;-37.008;174.791;-37.001;174.812;extra_col;\n",
+                    "[GATES]\n",
+                    "A1;NZAA;-37.005;174.795;extra_col;\n",
+                ),
+                long_color = long_color,
+            ),
+        )
+        .unwrap();
+        fs::write(
+            root_a.join("nzaa.geo"),
+            concat!(
+                "-37.008;174.791;-37.001;174.812;runway;trailing;\n",
+                "-37.007;174.792;-37.006;174.793;Stopbar;\n",
+                "-37.007;174.792;-37.006;174.793;UNKNOWN_CLASS;\n",
+            ),
+        )
+        .unwrap();
+        fs::write(
+            root_b.join("nzaa.tfl"),
+            format!(
+                concat!(
+                    "static;{long_color_lower};1;#000000;extra_field;\n",
+                    "-37.008;174.791;\n",
+                    "-37.001;174.812;\n",
+                    "-37.005;174.800;\n",
+                    "STATIC;GRÜN;1;#000000;\n",
+                    "-37.008;174.791;\n",
+                    "-37.005;174.795;\n",
+                    "-37.004;174.800;\n",
+                ),
+                long_color_lower = long_color.to_ascii_lowercase(),
+            ),
+        )
+        .unwrap();
+
+        let sector = load(&manifest).unwrap();
+        assert_eq!(sector.identity.name, "nzzz");
+        assert!(sector.identity.sector_id.as_str().starts_with("aurora-"));
+        assert_eq!(sector.identity.sector_id.as_str().len(), "aurora-".len() + 16);
+        assert_eq!(sector.airports.len(), 1);
+
+        let nzaa = &sector.airports[0];
+        assert_eq!(nzaa.id, "NZAA");
+        // Included twice, both parsed via PackageFiles cache without re-reading disk.
+        assert_eq!(nzaa.lines.len(), 4);
+        assert_eq!(nzaa.fills.len(), 2);
+        assert_eq!(nzaa.fills[0].color, 0x000c_2238);
+        assert_eq!(nzaa.fills[1].color, 0x0041_4243);
+        assert!(nzaa
+            .labels
+            .iter()
+            .any(|l| l.kind == LabelKind::Runway && l.text == "05R"));
+        assert!(nzaa
+            .labels
+            .iter()
+            .any(|l| l.kind == LabelKind::Runway && l.text == "23L"));
+        assert!(nzaa
+            .labels
+            .iter()
+            .any(|l| l.kind == LabelKind::Stand && l.text == "A1"));
     }
 }

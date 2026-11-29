@@ -1,4 +1,8 @@
-use atc_shared::protocol::*;
+use atc_shared::protocol::{
+    CreateSessionRequest, CreateSessionResponse, CreateStudentPositionRequest,
+    CreateStudentPositionResponse, JoinStudentRequest, JoinStudentResponse, StartSessionRequest,
+    StartSessionResponse, TrainerLoginRequest, TrainerLoginResponse,
+};
 use futures_util::StreamExt;
 use reqwest::StatusCode;
 use tokio_tungstenite::tungstenite::protocol::Message as WsMessage;
@@ -30,16 +34,13 @@ impl TestClient {
         let resp = self
             .http
             .post(url)
-            .json(&TrainerLoginRequest { trainer_hash: hash.to_string() })
+            .json(&TrainerLoginRequest {
+                trainer_hash: hash.to_owned(),
+            })
             .send()
             .await?;
-        let status = resp.status();
-        let bytes = resp.bytes().await?;
-        if !status.is_success() {
-            return Err(HttpError::Status { status, body: String::from_utf8_lossy(&bytes).into_owned() });
-        }
-        let parsed: TrainerLoginResponse = serde_json::from_slice(&bytes)?;
-        self.trainer_token = Some(parsed.trainer_token.as_str().to_string());
+        let parsed: TrainerLoginResponse = parse_json(resp).await?;
+        self.trainer_token = Some(parsed.trainer_token.as_str().to_owned());
         Ok(parsed)
     }
 

@@ -16,6 +16,7 @@ pub struct ServerProfile {
 }
 
 impl ServerProfile {
+    #[must_use]
     pub fn local_dev() -> Self {
         Self {
             label: "local".into(),
@@ -36,18 +37,20 @@ pub enum AuthState {
 }
 
 impl AuthState {
+    #[must_use]
     pub fn token(&self) -> Option<&str> {
         match self {
-            AuthState::Trainer { token, .. } | AuthState::Student { token, .. } => Some(token.as_str()),
-            AuthState::Anonymous => None,
+            Self::Trainer { token, .. } | Self::Student { token, .. } => Some(token.as_str()),
+            Self::Anonymous => None,
         }
     }
 
-    pub fn role(&self) -> Option<Role> {
+    #[must_use]
+    pub const fn role(&self) -> Option<Role> {
         match self {
-            AuthState::Trainer { .. } => Some(Role::Trainer),
-            AuthState::Student { .. } => Some(Role::Student),
-            AuthState::Anonymous => None,
+            Self::Trainer { .. } => Some(Role::Trainer),
+            Self::Student { .. } => Some(Role::Student),
+            Self::Anonymous => None,
         }
     }
 }
@@ -62,7 +65,8 @@ pub struct CachedSession {
 }
 
 impl CachedSession {
-    pub fn from_snapshot(state: SessionState) -> Self {
+    #[must_use]
+    pub const fn from_snapshot(state: SessionState) -> Self {
         Self { state }
     }
 
@@ -70,9 +74,11 @@ impl CachedSession {
     /// was meaningfully updated.
     pub fn apply_event(&mut self, event: &ServerEvent) -> bool {
         match event {
-            ServerEvent::Hello(_) => false,
+            ServerEvent::Hello(_)
+            | ServerEvent::CommandRejected(_)
+            | ServerEvent::SystemNotice(_) => false,
             ServerEvent::SessionState(snap) => {
-                self.state = (**snap).clone();
+                self.state.clone_from(snap);
                 true
             }
             ServerEvent::SessionUpdated(p) => {
@@ -80,7 +86,7 @@ impl CachedSession {
                     self.state.status = s;
                 }
                 if let Some(rwy) = &p.active_runway {
-                    self.state.active_runway = rwy.clone();
+                    self.state.active_runway.clone_from(rwy);
                 }
                 self.state.revision = p.revision;
                 true
@@ -96,12 +102,11 @@ impl CachedSession {
                     .iter_mut()
                     .find(|a| a.aircraft_id == p.aircraft.aircraft_id)
                 {
-                    *slot = p.aircraft.clone();
-                    true
+                    slot.clone_from(&p.aircraft);
                 } else {
                     self.state.aircraft.push(p.aircraft.clone());
-                    true
                 }
+                true
             }
             ServerEvent::AircraftRemoved(p) => {
                 let before = self.state.aircraft.len();
@@ -109,7 +114,6 @@ impl CachedSession {
                 self.state.revision = p.revision;
                 self.state.aircraft.len() != before
             }
-            ServerEvent::CommandRejected(_) | ServerEvent::SystemNotice(_) => false,
         }
     }
 }

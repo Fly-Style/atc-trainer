@@ -22,7 +22,7 @@ pub(super) struct TextInput {
 }
 
 impl TextInput {
-    pub(super) fn new(placeholder: &'static str, cx: &mut Context<Self>) -> Self {
+    pub(super) fn new(placeholder: &'static str, cx: &Context<Self>) -> Self {
         Self {
             focus: cx.focus_handle().tab_stop(true),
             placeholder,
