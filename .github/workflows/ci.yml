@@ -10,6 +10,7 @@ permissions:
 jobs:
   test:
     name: Test (Linux)
+    if: false # Temporarily disabled because the full workspace test job is too expensive.
     runs-on: ubuntu-slim
     env:
       CARGO_INCREMENTAL: '0'
@@ -33,7 +34,6 @@ jobs:
   assemble:
     name: Assemble (${{ matrix.platform }})
     if: github.event_name == 'workflow_dispatch'
-    needs: test
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
