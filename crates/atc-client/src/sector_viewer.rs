@@ -1,5 +1,6 @@
 use std::{cell::Cell, collections::BTreeMap, path::PathBuf, rc::Rc, sync::Arc};
 
+use atc_shared::aircraft::{AircraftState, LabelControlState};
 use atc_shared::protocol::JoinStudentResponse;
 use atc_shared::scenario::{ResolvedScenario, ScenarioFile};
 use gpui::{
@@ -124,7 +125,7 @@ struct SectorViewer {
     drag_from: Option<Point<Pixels>>,
     busy: bool,
     error: Option<String>,
-    scenario: Option<ResolvedScenario>,
+    scenario: Option<Arc<ResolvedScenario>>,
     hosting: bool,
     host: Option<HostInfo>,
     student: Option<StudentMode>,
@@ -249,7 +250,7 @@ impl SectorViewer {
                 viewer.busy = false;
                 match result {
                     Ok((airport, scenario)) => {
-                        viewer.scenario = Some(scenario);
+                        viewer.scenario = Some(Arc::new(scenario));
                         viewer.select(airport, cx);
                     }
                     Err(error) => {
@@ -274,7 +275,7 @@ impl SectorViewer {
         self.error = None;
         cx.notify();
 
-        let ready = match host::spawn(identity, self.scenario.clone()) {
+        let ready = match host::spawn(identity, self.scenario.as_deref().cloned()) {
             Ok(ready) => ready,
             Err(error) => {
                 self.hosting = false;
@@ -699,19 +700,23 @@ impl Render for SectorViewer {
         let map_bounds = self.airport_bounds;
         let canvas_bounds = Rc::clone(&self.canvas_bounds);
         let camera = self.camera;
+        let scenario = self.scenario.clone().filter(|_| self.student.is_none());
         let map = canvas(
             move |bounds, _, _| canvas_bounds.set(bounds),
             move |bounds, _, window, cx| {
                 if let (Some(sector), Some(map_bounds)) = (&sector, map_bounds) {
-                    paint_airport(
-                        &sector.airports[selected],
-                        anchors_visible,
-                        camera,
-                        map_bounds,
-                        bounds,
-                        window,
-                        cx,
-                    );
+                    let airport = &sector.airports[selected];
+                    let transform = camera.layout(map_bounds, viewport(bounds));
+                    let project = |position| {
+                        let [x, y] = transform.project(position);
+                        bounds.origin + point(px(x as f32), px(y as f32))
+                    };
+                    paint_airport(airport, anchors_visible, project, bounds, window, cx);
+                    if let Some(scenario) =
+                        scenario.as_ref().filter(|s| s.airport_icao == airport.id)
+                    {
+                        paint_aircraft(airport, &scenario.aircraft, project, bounds, window, cx);
+                    }
                 }
             },
         )
@@ -966,18 +971,11 @@ fn viewport(bounds: Bounds<Pixels>) -> [f64; 2] {
 fn paint_airport(
     airport: &Airport,
     anchors_visible: bool,
-    camera: SectorCamera,
-    map_bounds: MapBounds,
+    project: impl Fn([f64; 2]) -> Point<Pixels> + Copy,
     bounds: Bounds<Pixels>,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let transform = camera.layout(map_bounds, viewport(bounds));
-    let project = |position| {
-        let [x, y] = transform.project(position);
-        bounds.origin + point(px(x as f32), px(y as f32))
-    };
-
     // Fills share the same transform as the linework and are painted beneath it.
     for fill in &airport.fills {
         if let Some((first, rest)) = fill.vertices.split_first() {
@@ -1015,6 +1013,100 @@ fn paint_airport(
     paint_labels(airport, anchors, project, bounds, window, cx);
     if !anchors.is_empty() {
         paint_anchors(anchors, project, bounds, window, cx);
+    }
+}
+
+fn paint_aircraft(
+    airport: &Airport,
+    aircraft: &[AircraftState],
+    project: impl Fn([f64; 2]) -> Point<Pixels>,
+    bounds: Bounds<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let visible: Vec<_> = aircraft
+        .iter()
+        .filter_map(|aircraft| {
+            let physical = &aircraft.physical;
+            let position = project(airport.project_geo(physical.lat_deg, physical.lon_deg));
+            bounds.contains(&position).then_some((aircraft, position))
+        })
+        .collect();
+    let marker_radius = px(4.0);
+    let mut occupied: Vec<_> = visible
+        .iter()
+        .map(|(_, position)| dot_bounds(*position, marker_radius))
+        .collect();
+    for (aircraft, position) in visible {
+        let color = rgb(match aircraft.student.label_control {
+            LabelControlState::Free => 0xe0e4e1,
+            LabelControlState::Assumed => 0x71daa1,
+            LabelControlState::Transferred => 0x67cde8,
+        });
+        window.paint_quad(
+            fill(dot_bounds(position, marker_radius), color)
+                .border_widths(px(1.0))
+                .border_color(rgb(MAP)),
+        );
+
+        let first_line = format!(
+            "{} {}/{}",
+            aircraft.callsign,
+            aircraft.aircraft_type,
+            aircraft.wake_turbulence.as_code()
+        );
+        let plan = &aircraft.flight_plan;
+        let endpoint = if plan.destination_airfield.eq_ignore_ascii_case(&airport.id) {
+            &plan.departure_airfield
+        } else {
+            &plan.destination_airfield
+        };
+        let mut second_line = endpoint.clone();
+        if let Some(stand) = &aircraft.physical.stand_label {
+            second_line.push_str(" · STAND ");
+            second_line.push_str(stand);
+        }
+        if let Some(status) = aircraft.student.status.short_label() {
+            second_line.push_str(" · ");
+            second_line.push_str(status);
+        }
+        let shape = |text: String, font_size, text_color: gpui::Rgba| {
+            let run = TextRun {
+                len: text.len(),
+                font: window.text_style().font(),
+                color: text_color.into(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            window
+                .text_system()
+                .shape_line(text.into(), font_size, &[run], None)
+        };
+        let top = shape(first_line, px(11.0), color);
+        let bottom = shape(second_line, px(10.0), rgb(TEXT));
+        let line_height = px(12.0);
+        let dimensions = size(
+            top.width.max(bottom.width) + px(8.0),
+            line_height * 2.0 + px(4.0),
+        );
+        let Some(label) = label_placement(position, dimensions, px(7.0), bounds, &occupied) else {
+            continue;
+        };
+        occupied.push(label);
+        window.paint_quad(
+            fill(label, gpui::rgba(0x101617f5))
+                .border_widths(px(1.0))
+                .border_color(rgb(BORDER)),
+        );
+        let text_origin = label.origin + point(px(4.0), px(2.0));
+        let _ = top.paint(text_origin, line_height, window, cx);
+        let _ = bottom.paint(
+            text_origin + point(px(0.0), line_height),
+            line_height,
+            window,
+            cx,
+        );
     }
 }
 

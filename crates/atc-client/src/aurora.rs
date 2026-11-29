@@ -55,6 +55,7 @@ impl Sector {
 #[derive(Debug)]
 pub struct Airport {
     pub id: String,
+    origin_lon_lat: [f64; 2],
     pub lines: Vec<Line>,
     pub fills: Vec<Fill>,
     pub labels: Vec<Label>,
@@ -62,6 +63,10 @@ pub struct Airport {
 }
 
 impl Airport {
+    pub(crate) fn project_geo(&self, lat: f64, lon: f64) -> [f64; 2] {
+        project_position(self.origin_lon_lat, [lon, lat])
+    }
+
     fn resolve_stand(&self, stand: &str) -> Result<(f64, f64), StandLookupError> {
         let mut matches = self.labels.iter().filter(|label| {
             label.kind == LabelKind::Stand && label.text.eq_ignore_ascii_case(stand)
@@ -239,6 +244,7 @@ pub fn load(path: &Path) -> Result<Sector, AuroraError> {
             airports.push(Airport {
                 anchors: anchors::load(&package.join("anchors").join(format!("{id}.toml"))),
                 id,
+                origin_lon_lat: lines[0].start,
                 lines,
                 fills: Vec::new(),
                 labels: Vec::new(),
@@ -716,18 +722,19 @@ fn angle(value: &str, positive: u8, negative: u8, limit: f64) -> Option<f64> {
     (-limit..=limit).contains(&degrees).then_some(degrees)
 }
 
-fn project(airport: &mut Airport) {
-    let [lon, lat] = airport.lines[0].start;
+fn project_position([lon, lat]: [f64; 2], [x, y]: [f64; 2]) -> [f64; 2] {
     // shortcut: local metric projection at airport scale, use a regional projection for wider charts.
     let metres_per_degree = 6_371_000.0 * std::f64::consts::PI / 180.0;
-    let metres_per_longitude = metres_per_degree * lat.to_radians().cos();
-    let project = |[x, y]: [f64; 2]| {
-        let longitude_delta = (x - lon + 180.0).rem_euclid(360.0) - 180.0;
-        [
-            longitude_delta * metres_per_longitude,
-            (y - lat) * metres_per_degree,
-        ]
-    };
+    let longitude_delta = (x - lon + 180.0).rem_euclid(360.0) - 180.0;
+    [
+        longitude_delta * (metres_per_degree * lat.to_radians().cos()),
+        (y - lat) * metres_per_degree,
+    ]
+}
+
+fn project(airport: &mut Airport) {
+    let origin = airport.origin_lon_lat;
+    let project = |position| project_position(origin, position);
     for line in &mut airport.lines {
         line.start = project(line.start);
         line.end = project(line.end);
@@ -800,6 +807,17 @@ mod tests {
         assert_eq!(sector.airports[index].id, "ZZXY");
         assert_eq!(resolved.aircraft[0].physical.lat_deg, -33.0);
         assert_eq!(resolved.aircraft[0].physical.lon_deg, -71.0);
+        let physical = &resolved.aircraft[0].physical;
+        let airport = &sector.airports[index];
+        let stand = airport
+            .labels
+            .iter()
+            .find(|label| label.text == "Stand A")
+            .unwrap();
+        assert_eq!(
+            airport.project_geo(physical.lat_deg, physical.lon_deg),
+            stand.position
+        );
 
         scenario.aircraft[0].physical.stand = Some("Stand B".into());
         assert!(sector
