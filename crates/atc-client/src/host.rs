@@ -207,7 +207,7 @@ mod tests {
         session_id: &SessionId,
     ) -> Box<SessionState> {
         timeout(Duration::from_secs(3), async {
-            let ws_base = address.replacen("http://", "ws://", 1);
+            let ws_base = crate::core::ws_base_from_http(address).unwrap();
             let mut connection = ws::open(&ws_base, token, session_id).await.unwrap();
             assert!(matches!(
                 connection.events.recv().await,

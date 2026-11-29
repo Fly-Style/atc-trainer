@@ -720,8 +720,9 @@ impl Render for SectorViewer {
                         bounds.origin + point(px(x as f32), px(y as f32))
                     };
                     paint_airport(airport, anchors_visible, project, bounds, window, cx);
-                    if let Some(scenario) =
-                        scenario.as_ref().filter(|s| s.airport_icao == airport.id)
+                    if let Some(scenario) = scenario
+                        .as_ref()
+                        .filter(|s| aurora::matches_icao(airport, &s.airport_icao))
                     {
                         paint_aircraft(airport, &scenario.aircraft, project, bounds, window, cx);
                     }

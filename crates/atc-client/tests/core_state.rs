@@ -345,3 +345,27 @@ fn decode_envelope_round_trips_session_updated() {
         other => panic!("expected SessionUpdated, got {other:?}"),
     }
 }
+
+#[test]
+fn ws_base_from_http_converts_http_and_https_schemes() {
+    assert_eq!(
+        ws_base_from_http("http://127.0.0.1:8080"),
+        Ok("ws://127.0.0.1:8080".into())
+    );
+    assert_eq!(
+        ws_base_from_http("https://atc.example.com"),
+        Ok("wss://atc.example.com".into())
+    );
+    assert_eq!(
+        ws_base_from_http("  HTTP://127.0.0.1:8080/  "),
+        Ok("ws://127.0.0.1:8080".into())
+    );
+    assert_eq!(
+        ws_base_from_http("HTTPS://atc.example.com/sub/"),
+        Ok("wss://atc.example.com/sub".into())
+    );
+    assert!(ws_base_from_http("ftp://127.0.0.1:8080").is_err());
+    assert!(ws_base_from_http("127.0.0.1:8080").is_err());
+    assert!(ws_base_from_http("http://").is_err());
+    assert!(ws_base_from_http("https:///").is_err());
+}

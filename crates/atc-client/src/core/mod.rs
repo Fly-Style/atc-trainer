@@ -10,4 +10,6 @@ pub mod http;
 pub mod ws;
 
 pub use command::{process, AppCommand, HttpCorrelation, HttpRequestSpec, SideEffect};
-pub use state::{AuthState, CachedSession, ClientState, ServerProfile, ViewState};
+pub use state::{
+    ws_base_from_http, AuthState, CachedSession, ClientState, ServerProfile, ViewState,
+};
