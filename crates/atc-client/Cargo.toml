@@ -30,6 +30,11 @@ gpui = { version = "0.2.2", features = ["runtime_shaders"] }
 axum = { workspace = true }
 sha2 = { workspace = true }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# xattr 0.2.3 (pulled in by gpui 0.2.2 -> zed-async-tar) references libc::ENOATTR,
+# which libc 0.2.190+ removed on Linux.
+libc = ">=0.2, <=0.2.189"
+
 [dev-dependencies]
 atc-test-support = { path = "../atc-test-support" }
 tempfile = { workspace = true }
