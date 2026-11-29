@@ -38,27 +38,49 @@ pub struct Sector {
 }
 
 impl Sector {
-    pub(crate) fn resolve_scenario(
+    /// Locate an airport by ICAO code, preferring an exact ID match over layout-suffixed variants.
+    #[must_use]
+    pub fn find_airport(&self, icao: &str) -> Option<(usize, &Airport)> {
+        let icao = icao.trim();
+        if icao.is_empty() {
+            return None;
+        }
+        self.airports
+            .iter()
+            .enumerate()
+            .find(|(_, entry)| entry.id.eq_ignore_ascii_case(icao))
+            .or_else(|| {
+                self.airports
+                    .iter()
+                    .enumerate()
+                    .find(|(_, entry)| matches_icao(entry, icao))
+            })
+    }
+
+    pub fn resolve_scenario(
         &self,
         scenario: &ScenarioFile,
     ) -> Result<(usize, ResolvedScenario), ScenarioResolveError> {
         let sector = scenario.sector.trim();
+        if sector.is_empty() {
+            return Err(ScenarioValidationError::EmptySector.into());
+        }
         let airport = scenario.airport.trim();
+        if airport.is_empty() {
+            return Err(ScenarioValidationError::EmptyAirport.into());
+        }
         if !sector.eq_ignore_ascii_case(&self.identity.name) {
             return Err(ScenarioResolveError::SectorMismatch {
                 required: sector.to_owned(),
                 open: self.identity.name.clone(),
             });
         }
-        let (index, airport) = self
-            .airports
-            .iter()
-            .enumerate()
-            .find(|(_, entry)| entry.id.eq_ignore_ascii_case(airport))
-            .ok_or_else(|| ScenarioResolveError::MissingAirport {
-                airport: airport.to_owned(),
-                sector: self.identity.name.clone(),
-            })?;
+        let (index, airport) =
+            self.find_airport(airport)
+                .ok_or_else(|| ScenarioResolveError::MissingAirport {
+                    airport: airport.to_ascii_uppercase(),
+                    sector: self.identity.name.clone(),
+                })?;
         Ok((
             index,
             scenario.resolve(|stand| airport.resolve_stand(stand))?,
@@ -69,36 +91,54 @@ impl Sector {
 #[derive(Debug)]
 pub struct Airport {
     pub id: String,
-    origin_lon_lat: [f64; 2],
+    /// Projection reference `[lon_deg, lat_deg]` from the airport's first line segment.
+    pub origin_lon_lat: [f64; 2],
     scale_x: f64,
     pub lines: Vec<Line>,
     pub fills: Vec<Fill>,
     pub labels: Vec<Label>,
+    pub stands: Vec<Stand>,
     pub anchors: Result<Vec<Anchor>, AnchorFileError>,
 }
 
 impl Airport {
-    pub(crate) fn project_geo(&self, lat: f64, lon: f64) -> [f64; 2] {
-        project_position(self.origin_lon_lat, self.scale_x, [lon, lat])
+    #[must_use]
+    pub fn project_geo(&self, lat_deg: f64, lon_deg: f64) -> [f64; 2] {
+        project_position(self.origin_lon_lat, self.scale_x, [lon_deg, lat_deg])
     }
 
-    fn resolve_stand(&self, stand: &str) -> Result<(f64, f64), StandLookupError> {
-        let mut matches = self.labels.iter().filter(|label| {
-            label.kind == LabelKind::Stand && label.text.eq_ignore_ascii_case(stand)
-        });
+    pub fn resolve_stand(&self, name: &str) -> Result<(f64, f64), StandLookupError> {
+        let wanted = name.trim();
+        if wanted.is_empty() {
+            return Err(StandLookupError::NotFound {
+                stand: String::new(),
+            });
+        }
+        let mut matches = self
+            .stands
+            .iter()
+            .filter(|entry| entry.name.eq_ignore_ascii_case(wanted));
         let first = matches.next().ok_or_else(|| StandLookupError::NotFound {
-            stand: stand.to_owned(),
+            stand: wanted.to_owned(),
         })?;
         let remaining = matches.count();
         if remaining != 0 {
             return Err(StandLookupError::Ambiguous {
-                stand: stand.to_owned(),
+                stand: wanted.to_owned(),
                 count: remaining + 1,
             });
         }
-        let [lon, lat] = first.lon_lat;
-        Ok((lat, lon))
+        Ok((first.lat_deg, first.lon_deg))
     }
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Stand {
+    pub name: String,
+    pub lat_deg: f64,
+    pub lon_deg: f64,
+    /// East and north offsets in metres, relative to the airport origin.
+    pub position: [f64; 2],
 }
 
 #[derive(Debug, PartialEq)]
@@ -107,7 +147,6 @@ pub struct Label {
     /// East and north offsets in metres, relative to the airport origin.
     pub position: [f64; 2],
     pub kind: LabelKind,
-    lon_lat: [f64; 2],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -265,6 +304,7 @@ pub fn load(path: &Path) -> Result<Sector, AuroraError> {
                 lines,
                 fills: Vec::new(),
                 labels: Vec::new(),
+                stands: Vec::new(),
             });
         }
     }
@@ -294,6 +334,7 @@ pub fn load(path: &Path) -> Result<Sector, AuroraError> {
             fill.vertices.shrink_to_fit();
         }
         airport.labels.shrink_to_fit();
+        airport.stands.shrink_to_fit();
     }
     let name = path
         .file_stem()
@@ -421,7 +462,8 @@ fn attach_labels(airports: &mut [Airport], kind: LabelKind, record: &str) {
     }
 }
 
-fn matches_icao(airport: &Airport, icao: &str) -> bool {
+#[must_use]
+pub fn matches_icao(airport: &Airport, icao: &str) -> bool {
     if airport.id.eq_ignore_ascii_case(icao) {
         return true;
     }
@@ -445,8 +487,15 @@ fn push_label(airport: &mut Airport, kind: LabelKind, name: &str, lat: &str, lon
             text: name.to_owned(),
             position,
             kind,
-            lon_lat: position,
         });
+        if kind == LabelKind::Stand {
+            airport.stands.push(Stand {
+                name: name.to_owned(),
+                lat_deg: position[1],
+                lon_deg: position[0],
+                position,
+            });
+        }
     }
 }
 
@@ -836,6 +885,9 @@ fn project(airport: &mut Airport) {
     for label in &mut airport.labels {
         label.position = project(label.position);
     }
+    for stand in &mut airport.stands {
+        stand.position = project(stand.position);
+    }
     if let Ok(anchors) = &mut airport.anchors {
         for anchor in anchors {
             anchor.position = project(anchor.position);
@@ -873,6 +925,205 @@ mod tests {
         )
         .unwrap();
         (directory, manifest)
+    }
+
+    #[test]
+    fn project_geo_matches_projected_linework_fills_and_stand_coordinates() {
+        let (directory, manifest) = fixture();
+        fs::write(
+            directory.path().join("Include/Fixture/zzxy.gts"),
+            "100;ZZXY;-32.9995;-70.9995;\n",
+        )
+        .unwrap();
+        let sector = load(&manifest).unwrap();
+        let airport = &sector.airports[0];
+
+        assert_eq!(airport.origin_lon_lat, [-71.0, -33.0]);
+        assert_eq!(airport.project_geo(-33.0, -71.0), airport.lines[0].start);
+        assert_eq!(airport.project_geo(-32.999, -71.0), airport.lines[0].end);
+        assert_eq!(
+            airport.project_geo(-33.0, -70.999),
+            airport.fills[0].vertices[4]
+        );
+        let [stand] = airport.stands.as_slice() else {
+            panic!("expected one stand: {:?}", airport.stands);
+        };
+        assert_eq!(
+            stand,
+            &Stand {
+                name: "100".into(),
+                lat_deg: -32.9995,
+                lon_deg: -70.9995,
+                position: airport.project_geo(-32.9995, -70.9995),
+            }
+        );
+        let stand_label = airport
+            .labels
+            .iter()
+            .find(|label| label.kind == LabelKind::Stand && label.text == "100")
+            .unwrap();
+        assert_eq!(stand.position, stand_label.position);
+    }
+
+    #[test]
+    fn resolve_stand_handles_unique_missing_and_ambiguous_stands() {
+        let (directory, manifest) = fixture();
+        fs::write(
+            directory.path().join("Include/Fixture/zzxy.gts"),
+            concat!(
+                "100;ZZXY;-33.0;-71.0;\n",
+                "A1;ZZXY;-32.9995;-70.9995;\n",
+                "3;ZZXY;-33.0;-71.0;\n",
+                "3;ZZXY;-32.999;-71.0;\n",
+            ),
+        )
+        .unwrap();
+        let sector = load(&manifest).unwrap();
+        let airport = &sector.airports[0];
+
+        assert_eq!(airport.resolve_stand("100"), Ok((-33.0, -71.0)));
+        assert_eq!(airport.resolve_stand(" 100 "), Ok((-33.0, -71.0)));
+        assert_eq!(airport.resolve_stand("a1"), Ok((-32.9995, -70.9995)));
+        assert_eq!(
+            airport.resolve_stand("3"),
+            Err(StandLookupError::Ambiguous {
+                stand: "3".into(),
+                count: 2,
+            })
+        );
+        assert_eq!(
+            airport.resolve_stand("999"),
+            Err(StandLookupError::NotFound {
+                stand: "999".into(),
+            })
+        );
+        assert_eq!(
+            airport.resolve_stand("   "),
+            Err(StandLookupError::NotFound {
+                stand: String::new(),
+            })
+        );
+    }
+
+    #[test]
+    fn find_airport_and_resolve_scenario_support_mixed_locations_and_layout_variants() {
+        let (directory, manifest) = fixture();
+        let include = directory.path().join("Include/Fixture");
+        let airport_dir = include.join("Airports");
+        let data = fs::read_to_string(&manifest)
+            .unwrap()
+            .replace("zzxy.", "zzxy_layout.");
+        for extension in ["geo", "tfl"] {
+            fs::rename(
+                airport_dir.join(format!("zzxy.{extension}")),
+                airport_dir.join(format!("zzxy_layout.{extension}")),
+            )
+            .unwrap();
+        }
+        fs::write(&manifest, data).unwrap();
+        fs::write(
+            include.join("zzxy_layout.gts"),
+            concat!(
+                "100;ZZXY;-33.0;-71.0;\n",
+                "3;ZZXY;-33.0;-71.0;\n",
+                "3;ZZXY;-32.999;-71.0;\n",
+            ),
+        )
+        .unwrap();
+
+        let sector = load(&manifest).unwrap();
+        let (idx, found) = sector.find_airport("  zzxy  ").unwrap();
+        assert_eq!(idx, 0);
+        assert_eq!(found.id, "ZZXY_LAYOUT");
+        assert!(sector.find_airport("UKBB").is_none());
+        assert!(sector.find_airport("   ").is_none());
+
+        let mut scenario = atc_shared::scenario::ScenarioFile::from_toml_str(include_str!(
+            "../../../docs/scenarios/ukbb-ground-sample.toml"
+        ))
+        .unwrap();
+        scenario.sector = "coast".into();
+        scenario.airport = "zzxy".into();
+        // Keep ac_001 (stand-only "100") and ac_004 (explicit lat/lon + duplicate stand "3").
+        let mut explicit = scenario.aircraft[3].clone();
+        explicit.physical.lat = Some(-32.9995);
+        explicit.physical.lon = Some(-70.9995);
+        explicit.physical.stand = Some("3".into());
+        scenario.aircraft = vec![scenario.aircraft[0].clone(), explicit];
+
+        let (resolved_idx, resolved) = sector.resolve_scenario(&scenario).unwrap();
+        assert_eq!(resolved_idx, 0);
+        assert_eq!(resolved.airport_icao, "ZZXY");
+        assert_eq!(resolved.aircraft.len(), 2);
+        assert_eq!(resolved.aircraft[0].physical.lat_deg, -33.0);
+        assert_eq!(resolved.aircraft[0].physical.lon_deg, -71.0);
+        assert_eq!(
+            resolved.aircraft[0].physical.stand_label.as_deref(),
+            Some("100")
+        );
+        assert_eq!(resolved.aircraft[1].physical.lat_deg, -32.9995);
+        assert_eq!(resolved.aircraft[1].physical.lon_deg, -70.9995);
+        assert_eq!(
+            resolved.aircraft[1].physical.stand_label.as_deref(),
+            Some("3")
+        );
+        let stand_100 = found.stands.iter().find(|s| s.name == "100").unwrap();
+        assert_eq!(
+            found.project_geo(
+                resolved.aircraft[0].physical.lat_deg,
+                resolved.aircraft[0].physical.lon_deg
+            ),
+            stand_100.position
+        );
+
+        let mut empty_sector = scenario.clone();
+        empty_sector.sector = "  ".into();
+        assert!(matches!(
+            sector.resolve_scenario(&empty_sector),
+            Err(ScenarioResolveError::Validation(
+                ScenarioValidationError::EmptySector
+            ))
+        ));
+
+        let mut empty_airport = scenario.clone();
+        empty_airport.airport = "  ".into();
+        assert!(matches!(
+            sector.resolve_scenario(&empty_airport),
+            Err(ScenarioResolveError::Validation(
+                ScenarioValidationError::EmptyAirport
+            ))
+        ));
+
+        let mut missing_airport = scenario;
+        missing_airport.airport = "ukbb".into();
+        assert!(matches!(
+            sector.resolve_scenario(&missing_airport),
+            Err(ScenarioResolveError::MissingAirport { ref airport, .. }) if airport == "UKBB"
+        ));
+    }
+
+    #[test]
+    fn find_airport_prefers_exact_icao_over_layout_variant() {
+        let (directory, manifest) = fixture();
+        let include = directory.path().join("Include/Fixture");
+        let airport_dir = include.join("Airports");
+        fs::copy(
+            airport_dir.join("zzxy.geo"),
+            airport_dir.join("zzxy_layout.geo"),
+        )
+        .unwrap();
+        let data = fs::read_to_string(&manifest).unwrap().replace(
+            "F;\\Airports\\zzxy.geo",
+            "F;\\Airports\\zzxy_layout.geo\r\nF;\\Airports\\zzxy.geo",
+        );
+        fs::write(&manifest, data).unwrap();
+
+        let sector = load(&manifest).unwrap();
+        assert_eq!(sector.airports[0].id, "ZZXY_LAYOUT");
+        assert_eq!(sector.airports[1].id, "ZZXY");
+        let (idx, found) = sector.find_airport("zzxy").unwrap();
+        assert_eq!(idx, 1);
+        assert_eq!(found.id, "ZZXY");
     }
 
     #[test]

@@ -26,6 +26,29 @@ impl ServerProfile {
     }
 }
 
+/// Convert an `http://` or `https://` base URL into the matching `ws://` or `wss://` base URL.
+pub fn ws_base_from_http(http_base: &str) -> Result<String, &'static str> {
+    let trimmed = http_base.trim().trim_end_matches('/');
+    let (scheme, rest) = trimmed
+        .split_once("://")
+        .ok_or("server address must start with http:// or https://")?;
+    let ws_scheme = if scheme.eq_ignore_ascii_case("http") {
+        "ws://"
+    } else if scheme.eq_ignore_ascii_case("https") {
+        "wss://"
+    } else {
+        return Err("server address must start with http:// or https://");
+    };
+    let host = rest.split('/').next().unwrap_or_default();
+    if host.is_empty() || host.bytes().any(|byte| byte.is_ascii_whitespace()) {
+        return Err("server address must include a host");
+    }
+    let mut ws = String::with_capacity(ws_scheme.len() + rest.len());
+    ws.push_str(ws_scheme);
+    ws.push_str(rest);
+    Ok(ws)
+}
+
 /// Authentication context. Trainers and students hold different tokens; the
 /// session_id is bound to student tokens at login and to whichever session a
 /// trainer most recently created.
