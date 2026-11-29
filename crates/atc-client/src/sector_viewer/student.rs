@@ -105,7 +105,7 @@ mod tests {
             name: expected.name.clone(),
             sector_id: SectorId::new("aurora-other"),
         };
-        let host = host::prepare("127.0.0.1:0", &expected).unwrap();
+        let host = host::prepare("127.0.0.1:0", &expected, None).unwrap();
         let listener = tokio::net::TcpListener::from_std(host.listener).unwrap();
         let server = tokio::spawn(async move { axum::serve(listener, host.router).await });
         let address = host.info.address;

@@ -1,6 +1,8 @@
 use std::{cell::Cell, collections::BTreeMap, path::PathBuf, rc::Rc, sync::Arc};
 
+use atc_shared::aircraft::{AircraftState, LabelControlState};
 use atc_shared::protocol::JoinStudentResponse;
+use atc_shared::scenario::{ResolvedScenario, ScenarioFile};
 use gpui::{
     actions, canvas, div, fill, point, prelude::*, px, rgb, size, App, Application, Bounds,
     Context, Entity, FocusHandle, Focusable, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent,
@@ -91,6 +93,7 @@ pub fn run(path: Option<PathBuf>) {
                         drag_from: None,
                         busy: false,
                         error: None,
+                        scenario: None,
                         hosting: false,
                         host: None,
                         student: None,
@@ -122,6 +125,7 @@ struct SectorViewer {
     drag_from: Option<Point<Pixels>>,
     busy: bool,
     error: Option<String>,
+    scenario: Option<Arc<ResolvedScenario>>,
     hosting: bool,
     host: Option<HostInfo>,
     student: Option<StudentMode>,
@@ -146,6 +150,15 @@ impl SectorViewer {
     }
 
     fn open(&mut self, cx: &mut Context<Self>) {
+        self.choose_file("Open Aurora sector (.isc)", Self::load, cx);
+    }
+
+    fn choose_file(
+        &mut self,
+        prompt: &'static str,
+        on_select: fn(&mut Self, PathBuf, &mut Context<Self>),
+        cx: &mut Context<Self>,
+    ) {
         if !self.can_open() {
             return;
         }
@@ -156,7 +169,7 @@ impl SectorViewer {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Open Aurora sector (.isc)".into()),
+            prompt: Some(prompt.into()),
         });
         cx.spawn(async move |this, cx| {
             let selection = picker.await;
@@ -165,7 +178,7 @@ impl SectorViewer {
                 match selection {
                     Ok(Ok(Some(paths))) => {
                         if let Some(path) = paths.into_iter().next() {
-                            viewer.load(path, cx);
+                            on_select(viewer, path, cx);
                         }
                     }
                     Ok(Ok(None)) => {}
@@ -204,6 +217,7 @@ impl SectorViewer {
                 match result {
                     Ok(sector) => {
                         viewer.sector = Some((file_name, Arc::new(sector)));
+                        viewer.scenario = None;
                         viewer.select(0, cx);
                         // Evidence hook: host immediately after load for screenshots.
                         if std::env::var_os("ATC_AUTO_HOST").is_some_and(|value| value == "1") {
@@ -211,6 +225,37 @@ impl SectorViewer {
                         }
                     }
                     Err(error) => viewer.error = Some(format!("Could not open sector. {error:#}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn load_scenario(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let Some((_, sector)) = self.sector.as_ref() else {
+            return;
+        };
+        let sector = Arc::clone(sector);
+        self.busy = true;
+        self.error = None;
+        cx.notify();
+        let load = cx.background_executor().spawn(async move {
+            let file = ScenarioFile::from_path(path)?;
+            sector.resolve_scenario(&file)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = load.await;
+            let _ = this.update(cx, |viewer, cx| {
+                viewer.busy = false;
+                match result {
+                    Ok((airport, scenario)) => {
+                        viewer.scenario = Some(Arc::new(scenario));
+                        viewer.select(airport, cx);
+                    }
+                    Err(error) => {
+                        viewer.error = Some(format!("Could not load scenario. {error:#}"))
+                    }
                 }
                 cx.notify();
             });
@@ -230,7 +275,7 @@ impl SectorViewer {
         self.error = None;
         cx.notify();
 
-        let ready = match host::spawn(identity) {
+        let ready = match host::spawn(identity, self.scenario.as_deref().cloned()) {
             Ok(ready) => ready,
             Err(error) => {
                 self.hosting = false;
@@ -257,6 +302,50 @@ impl SectorViewer {
             });
         })
         .detach();
+    }
+
+    fn render_scenario_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .px_3()
+            .py_2()
+            .flex_shrink_0()
+            .bg(rgb(PANEL))
+            .border_b_1()
+            .border_color(rgb(BORDER))
+            .when(self.host.is_none() && !self.hosting, |row| {
+                row.child(toolbar_button("load-scenario", "Load Scenario…").when(
+                    self.can_open(),
+                    |button| {
+                        button.on_click(cx.listener(|viewer, _, _, cx| {
+                            viewer.choose_file(
+                                "Load training scenario (.toml)",
+                                Self::load_scenario,
+                                cx,
+                            );
+                        }))
+                    },
+                ))
+            })
+            .when_some(self.scenario.as_ref(), |row, scenario| {
+                row.child(div().flex_1().min_w_0().truncate().child(format!(
+                    "{} · {} · {} aircraft",
+                    scenario.name,
+                    scenario.airport_icao,
+                    scenario.aircraft.len()
+                )))
+                .when(self.can_open(), |row| {
+                    row.child(toolbar_button("clear-scenario", "Clear Scenario").on_click(
+                        cx.listener(|viewer, _, _, cx| {
+                            viewer.scenario = None;
+                            viewer.error = None;
+                            cx.notify();
+                        }),
+                    ))
+                })
+            })
     }
 
     fn show_join_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -611,19 +700,23 @@ impl Render for SectorViewer {
         let map_bounds = self.airport_bounds;
         let canvas_bounds = Rc::clone(&self.canvas_bounds);
         let camera = self.camera;
+        let scenario = self.scenario.clone().filter(|_| self.student.is_none());
         let map = canvas(
             move |bounds, _, _| canvas_bounds.set(bounds),
             move |bounds, _, window, cx| {
                 if let (Some(sector), Some(map_bounds)) = (&sector, map_bounds) {
-                    paint_airport(
-                        &sector.airports[selected],
-                        anchors_visible,
-                        camera,
-                        map_bounds,
-                        bounds,
-                        window,
-                        cx,
-                    );
+                    let airport = &sector.airports[selected];
+                    let transform = camera.layout(map_bounds, viewport(bounds));
+                    let project = |position| {
+                        let [x, y] = transform.project(position);
+                        bounds.origin + point(px(x as f32), px(y as f32))
+                    };
+                    paint_airport(airport, anchors_visible, project, bounds, window, cx);
+                    if let Some(scenario) =
+                        scenario.as_ref().filter(|s| s.airport_icao == airport.id)
+                    {
+                        paint_aircraft(airport, &scenario.aircraft, project, bounds, window, cx);
+                    }
                 }
             },
         )
@@ -685,17 +778,11 @@ impl Render for SectorViewer {
                 self.student.is_none() && self.host.is_none() && !self.hosting,
                 |toolbar| {
                     toolbar.child(
-                        toolbar_button(
-                            "open-sector",
-                            if self.busy {
-                                "Opening…"
-                            } else {
-                                "Open Sector…"
-                            },
-                        )
-                        .when(self.can_open(), |button| {
-                            button.on_click(cx.listener(|viewer, _, _, cx| viewer.open(cx)))
-                        }),
+                        toolbar_button("open-sector", "Open Sector…")
+                            .when(!self.can_open(), |button| button.text_color(rgb(MUTED)))
+                            .when(self.can_open(), |button| {
+                                button.on_click(cx.listener(|viewer, _, _, cx| viewer.open(cx)))
+                            }),
                     )
                 },
             )
@@ -742,6 +829,12 @@ impl Render for SectorViewer {
 
         root
             .child(toolbar)
+            .when(
+                self.sector.is_some()
+                    && self.student.is_none()
+                    && (self.scenario.is_some() || (self.host.is_none() && !self.hosting)),
+                |root| root.child(self.render_scenario_row(cx)),
+            )
             .when_some(self.host.as_ref(), |root, info| {
                 let address = info.address.clone();
                 let join_string = info.join_string.clone();
@@ -878,18 +971,11 @@ fn viewport(bounds: Bounds<Pixels>) -> [f64; 2] {
 fn paint_airport(
     airport: &Airport,
     anchors_visible: bool,
-    camera: SectorCamera,
-    map_bounds: MapBounds,
+    project: impl Fn([f64; 2]) -> Point<Pixels> + Copy,
     bounds: Bounds<Pixels>,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let transform = camera.layout(map_bounds, viewport(bounds));
-    let project = |position| {
-        let [x, y] = transform.project(position);
-        bounds.origin + point(px(x as f32), px(y as f32))
-    };
-
     // Fills share the same transform as the linework and are painted beneath it.
     for fill in &airport.fills {
         if let Some((first, rest)) = fill.vertices.split_first() {
@@ -927,6 +1013,100 @@ fn paint_airport(
     paint_labels(airport, anchors, project, bounds, window, cx);
     if !anchors.is_empty() {
         paint_anchors(anchors, project, bounds, window, cx);
+    }
+}
+
+fn paint_aircraft(
+    airport: &Airport,
+    aircraft: &[AircraftState],
+    project: impl Fn([f64; 2]) -> Point<Pixels>,
+    bounds: Bounds<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let visible: Vec<_> = aircraft
+        .iter()
+        .filter_map(|aircraft| {
+            let physical = &aircraft.physical;
+            let position = project(airport.project_geo(physical.lat_deg, physical.lon_deg));
+            bounds.contains(&position).then_some((aircraft, position))
+        })
+        .collect();
+    let marker_radius = px(4.0);
+    let mut occupied: Vec<_> = visible
+        .iter()
+        .map(|(_, position)| dot_bounds(*position, marker_radius))
+        .collect();
+    for (aircraft, position) in visible {
+        let color = rgb(match aircraft.student.label_control {
+            LabelControlState::Free => 0xe0e4e1,
+            LabelControlState::Assumed => 0x71daa1,
+            LabelControlState::Transferred => 0x67cde8,
+        });
+        window.paint_quad(
+            fill(dot_bounds(position, marker_radius), color)
+                .border_widths(px(1.0))
+                .border_color(rgb(MAP)),
+        );
+
+        let first_line = format!(
+            "{} {}/{}",
+            aircraft.callsign,
+            aircraft.aircraft_type,
+            aircraft.wake_turbulence.as_code()
+        );
+        let plan = &aircraft.flight_plan;
+        let endpoint = if plan.destination_airfield.eq_ignore_ascii_case(&airport.id) {
+            &plan.departure_airfield
+        } else {
+            &plan.destination_airfield
+        };
+        let mut second_line = endpoint.clone();
+        if let Some(stand) = &aircraft.physical.stand_label {
+            second_line.push_str(" · STAND ");
+            second_line.push_str(stand);
+        }
+        if let Some(status) = aircraft.student.status.short_label() {
+            second_line.push_str(" · ");
+            second_line.push_str(status);
+        }
+        let shape = |text: String, font_size, text_color: gpui::Rgba| {
+            let run = TextRun {
+                len: text.len(),
+                font: window.text_style().font(),
+                color: text_color.into(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            window
+                .text_system()
+                .shape_line(text.into(), font_size, &[run], None)
+        };
+        let top = shape(first_line, px(11.0), color);
+        let bottom = shape(second_line, px(10.0), rgb(TEXT));
+        let line_height = px(12.0);
+        let dimensions = size(
+            top.width.max(bottom.width) + px(8.0),
+            line_height * 2.0 + px(4.0),
+        );
+        let Some(label) = label_placement(position, dimensions, px(7.0), bounds, &occupied) else {
+            continue;
+        };
+        occupied.push(label);
+        window.paint_quad(
+            fill(label, gpui::rgba(0x101617f5))
+                .border_widths(px(1.0))
+                .border_color(rgb(BORDER)),
+        );
+        let text_origin = label.origin + point(px(4.0), px(2.0));
+        let _ = top.paint(text_origin, line_height, window, cx);
+        let _ = bottom.paint(
+            text_origin + point(px(0.0), line_height),
+            line_height,
+            window,
+            cx,
+        );
     }
 }
 

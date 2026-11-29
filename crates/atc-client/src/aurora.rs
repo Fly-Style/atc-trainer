@@ -7,6 +7,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+use atc_shared::scenario::{ResolvedScenario, ScenarioFile, StandLookupError};
 use atc_shared::{ids::SectorId, sector::SectorIdentity};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
@@ -21,13 +22,68 @@ pub struct Sector {
     pub airports: Vec<Airport>,
 }
 
+impl Sector {
+    pub(crate) fn resolve_scenario(
+        &self,
+        scenario: &ScenarioFile,
+    ) -> anyhow::Result<(usize, ResolvedScenario)> {
+        let sector = scenario.sector.trim();
+        let airport = scenario.airport.trim();
+        anyhow::ensure!(
+            sector.eq_ignore_ascii_case(&self.identity.name),
+            "Scenario requires sector {sector}, but {} is open.",
+            self.identity.name
+        );
+        let (index, airport) = self
+            .airports
+            .iter()
+            .enumerate()
+            .find(|(_, entry)| entry.id.eq_ignore_ascii_case(airport))
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "Scenario airport {airport} is missing from {}.",
+                    self.identity.name
+                )
+            })?;
+        Ok((
+            index,
+            scenario.resolve(|stand| airport.resolve_stand(stand))?,
+        ))
+    }
+}
+
 #[derive(Debug)]
 pub struct Airport {
     pub id: String,
+    origin_lon_lat: [f64; 2],
     pub lines: Vec<Line>,
     pub fills: Vec<Fill>,
     pub labels: Vec<Label>,
     pub anchors: Result<Vec<Anchor>, AnchorFileError>,
+}
+
+impl Airport {
+    pub(crate) fn project_geo(&self, lat: f64, lon: f64) -> [f64; 2] {
+        project_position(self.origin_lon_lat, [lon, lat])
+    }
+
+    fn resolve_stand(&self, stand: &str) -> Result<(f64, f64), StandLookupError> {
+        let mut matches = self.labels.iter().filter(|label| {
+            label.kind == LabelKind::Stand && label.text.eq_ignore_ascii_case(stand)
+        });
+        let first = matches.next().ok_or_else(|| StandLookupError::NotFound {
+            stand: stand.to_owned(),
+        })?;
+        let remaining = matches.count();
+        if remaining != 0 {
+            return Err(StandLookupError::Ambiguous {
+                stand: stand.to_owned(),
+                count: remaining + 1,
+            });
+        }
+        let [lon, lat] = first.lon_lat;
+        Ok((lat, lon))
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -36,6 +92,7 @@ pub struct Label {
     /// East and north offsets in metres, relative to the airport origin.
     pub position: [f64; 2],
     pub kind: LabelKind,
+    lon_lat: [f64; 2],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -187,6 +244,7 @@ pub fn load(path: &Path) -> Result<Sector, AuroraError> {
             airports.push(Airport {
                 anchors: anchors::load(&package.join("anchors").join(format!("{id}.toml"))),
                 id,
+                origin_lon_lat: lines[0].start,
                 lines,
                 fills: Vec::new(),
                 labels: Vec::new(),
@@ -337,6 +395,7 @@ fn push_label(airport: &mut Airport, kind: LabelKind, name: &str, lat: &str, lon
         text: name.to_owned(),
         position,
         kind,
+        lon_lat: position,
     };
     if !airport.labels.contains(&label) {
         airport.labels.push(label);
@@ -663,18 +722,19 @@ fn angle(value: &str, positive: u8, negative: u8, limit: f64) -> Option<f64> {
     (-limit..=limit).contains(&degrees).then_some(degrees)
 }
 
-fn project(airport: &mut Airport) {
-    let [lon, lat] = airport.lines[0].start;
+fn project_position([lon, lat]: [f64; 2], [x, y]: [f64; 2]) -> [f64; 2] {
     // shortcut: local metric projection at airport scale, use a regional projection for wider charts.
     let metres_per_degree = 6_371_000.0 * std::f64::consts::PI / 180.0;
-    let metres_per_longitude = metres_per_degree * lat.to_radians().cos();
-    let project = |[x, y]: [f64; 2]| {
-        let longitude_delta = (x - lon + 180.0).rem_euclid(360.0) - 180.0;
-        [
-            longitude_delta * metres_per_longitude,
-            (y - lat) * metres_per_degree,
-        ]
-    };
+    let longitude_delta = (x - lon + 180.0).rem_euclid(360.0) - 180.0;
+    [
+        longitude_delta * (metres_per_degree * lat.to_radians().cos()),
+        (y - lat) * metres_per_degree,
+    ]
+}
+
+fn project(airport: &mut Airport) {
+    let origin = airport.origin_lon_lat;
+    let project = |position| project_position(origin, position);
     for line in &mut airport.lines {
         line.start = project(line.start);
         line.end = project(line.end);
@@ -724,6 +784,65 @@ mod tests {
         )
         .unwrap();
         (directory, manifest)
+    }
+
+    #[test]
+    fn scenario_resolves_only_unique_stands_in_the_matching_airport() {
+        let (directory, manifest) = fixture();
+        fs::write(
+            directory.path().join("Include/Fixture/zzxy.gts"),
+            "Stand A;ZZXY;-33.0;-71.0;\nStand B;ZZXY;-33.0;-71.0;\nStand B;ZZXY;-33.0;-71.01;\n",
+        )
+        .unwrap();
+        let sector = load(&manifest).unwrap();
+        let mut scenario = atc_shared::scenario::ScenarioFile::from_toml_str(include_str!(
+            "../../../docs/scenarios/ukbb-ground-sample.toml"
+        ))
+        .unwrap();
+        scenario.sector = "COAST".into();
+        scenario.airport = "zzxy".into();
+        scenario.aircraft.truncate(1);
+        scenario.aircraft[0].physical.stand = Some("stand a".into());
+        let (index, resolved) = sector.resolve_scenario(&scenario).unwrap();
+        assert_eq!(sector.airports[index].id, "ZZXY");
+        assert_eq!(resolved.aircraft[0].physical.lat_deg, -33.0);
+        assert_eq!(resolved.aircraft[0].physical.lon_deg, -71.0);
+        let physical = &resolved.aircraft[0].physical;
+        let airport = &sector.airports[index];
+        let stand = airport
+            .labels
+            .iter()
+            .find(|label| label.text == "Stand A")
+            .unwrap();
+        assert_eq!(
+            airport.project_geo(physical.lat_deg, physical.lon_deg),
+            stand.position
+        );
+
+        scenario.aircraft[0].physical.stand = Some("Stand B".into());
+        assert!(sector
+            .resolve_scenario(&scenario)
+            .unwrap_err()
+            .to_string()
+            .contains("ambiguous"));
+        scenario.aircraft[0].physical.stand = Some("Unknown".into());
+        assert!(sector
+            .resolve_scenario(&scenario)
+            .unwrap_err()
+            .to_string()
+            .contains("was not found"));
+        scenario.airport = "UKBB".into();
+        assert!(sector
+            .resolve_scenario(&scenario)
+            .unwrap_err()
+            .to_string()
+            .contains("airport UKBB"));
+        scenario.sector = "UKBU".into();
+        assert!(sector
+            .resolve_scenario(&scenario)
+            .unwrap_err()
+            .to_string()
+            .contains("requires sector UKBU"));
     }
 
     #[test]

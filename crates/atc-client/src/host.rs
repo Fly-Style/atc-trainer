@@ -1,25 +1,36 @@
 //! In-process session hosting for the instructor app: the Axum router runs on
 //! a dedicated thread inside the desktop process, no separate server binary.
 
-use std::io;
 use std::net::TcpListener;
+use std::{fmt, io};
 
 use atc_server::error::AppError;
 use atc_server::sessions::rand_suffix;
 use atc_server::{build_router, ServerConfig};
-use atc_shared::ids::{PositionId, TrainerId};
+use atc_shared::ids::{PositionId, SessionId, TrainerId, TrainerToken};
 use atc_shared::role::StudentPositionType;
+use atc_shared::scenario::ResolvedScenario;
 use atc_shared::sector::SectorIdentity;
 use atc_shared::session::{ConnectionState, SessionStatus, StudentPosition};
 use axum::Router;
 use thiserror::Error;
 use tokio::sync::oneshot;
 
-/// Connection details shown to the instructor once hosting is up.
-#[derive(Debug)]
+/// The invitation and trainer connection details for a running in-app session.
 pub struct HostInfo {
     pub address: String,
     pub join_string: String,
+    pub session_id: SessionId,
+    pub trainer_token: TrainerToken,
+}
+
+impl fmt::Debug for HostInfo {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HostInfo")
+            .field("address", &self.address)
+            .field("session_id", &self.session_id)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Error)]
@@ -45,7 +56,11 @@ pub struct HostStartup {
 
 /// Bind the listener and create the session in-process so any failure is
 /// reported before an invitation is shown.
-pub fn prepare(bind_address: &str, identity: &SectorIdentity) -> Result<HostStartup, HostError> {
+pub fn prepare(
+    bind_address: &str,
+    identity: &SectorIdentity,
+    scenario: Option<ResolvedScenario>,
+) -> Result<HostStartup, HostError> {
     let listener = TcpListener::bind(bind_address).map_err(|source| HostError::Bind {
         address: bind_address.to_owned(),
         source,
@@ -63,30 +78,40 @@ pub fn prepare(bind_address: &str, identity: &SectorIdentity) -> Result<HostStar
     };
     let (router, state) = build_router(config);
     let trainer_id = TrainerId::new(format!("tr_{}", rand_suffix(6)));
-    state.tokens.issue_trainer(trainer_id.clone());
-    let session = state.registry.create(
+    let trainer_token = state.tokens.issue_trainer(trainer_id.clone());
+    let (name, position_type) = scenario.as_ref().map_or_else(
+        || (identity.name.clone(), StudentPositionType::Gnd),
+        |scenario| (scenario.name.clone(), scenario.student_position_type),
+    );
+    let session = state.registry.create_with_scenario(
         &state.config,
-        identity.name.clone(),
+        name,
         trainer_id,
-        Some(identity.clone()),
+        identity.clone(),
+        scenario,
     )?;
-    let join_string = {
+    let (session_id, join_string) = {
         let mut record = session.lock().unwrap();
         // Mirrors http::create_student_position without a self-HTTP round trip.
         record.student_position = Some(StudentPosition {
             position_id: PositionId::new(format!("pos_{}", rand_suffix(6))),
-            position_type: StudentPositionType::Gnd,
+            position_type,
             occupied: false,
             connection_state: ConnectionState::Disconnected,
         });
         record.status = SessionStatus::WaitingForStudent;
         record.revision += 1;
-        record.session_hash.as_str().to_owned()
+        (
+            record.session_id.clone(),
+            record.session_hash.as_str().to_owned(),
+        )
     };
     Ok(HostStartup {
         info: HostInfo {
             address: format!("http://{addr}"),
             join_string,
+            session_id,
+            trainer_token,
         },
         listener,
         router,
@@ -97,6 +122,7 @@ pub fn prepare(bind_address: &str, identity: &SectorIdentity) -> Result<HostStar
 /// outcome is reported through the returned receiver before accepting traffic.
 pub fn spawn(
     identity: SectorIdentity,
+    scenario: Option<ResolvedScenario>,
 ) -> Result<oneshot::Receiver<Result<HostInfo, HostError>>, HostError> {
     let (ready, receiver) = oneshot::channel();
     std::thread::Builder::new()
@@ -113,7 +139,7 @@ pub fn spawn(
                 }
             };
             runtime.block_on(async move {
-                let startup = match prepare("127.0.0.1:0", &identity) {
+                let startup = match prepare("127.0.0.1:0", &identity, scenario) {
                     Ok(startup) => startup,
                     Err(error) => {
                         let _ = ready.send(Err(error));
@@ -138,9 +164,12 @@ pub fn spawn(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::ws;
     use atc_shared::ids::{SectorId, SessionHash};
-    use atc_shared::protocol::{JoinStudentRequest, JoinStudentResponse};
+    use atc_shared::protocol::{JoinStudentRequest, JoinStudentResponse, ServerEvent};
+    use atc_shared::scenario::ScenarioFile;
     use atc_shared::session::SessionState;
+    use tokio::time::{timeout, Duration};
 
     fn identity() -> SectorIdentity {
         SectorIdentity {
@@ -150,7 +179,7 @@ mod tests {
     }
 
     async fn start_hosted() -> HostInfo {
-        spawn(identity()).unwrap().await.unwrap().unwrap()
+        spawn(identity(), None).unwrap().await.unwrap().unwrap()
     }
 
     async fn join_student(info: &HostInfo) -> JoinStudentResponse {
@@ -162,21 +191,44 @@ mod tests {
             .send()
             .await
             .unwrap()
+            .error_for_status()
+            .unwrap()
             .json()
             .await
             .unwrap()
     }
 
+    async fn initial_snapshot(
+        address: &str,
+        token: &str,
+        session_id: &SessionId,
+    ) -> Box<SessionState> {
+        timeout(Duration::from_secs(3), async {
+            let ws_base = address.replacen("http://", "ws://", 1);
+            let mut connection = ws::open(&ws_base, token, session_id).await.unwrap();
+            assert!(matches!(
+                connection.events.recv().await,
+                Some(ServerEvent::Hello(_))
+            ));
+            let Some(ServerEvent::SessionState(snapshot)) = connection.events.recv().await else {
+                panic!("expected the initial session snapshot");
+            };
+            snapshot
+        })
+        .await
+        .expect("timed out waiting for the initial session snapshot")
+    }
+
     #[test]
     fn startup_fails_when_the_bind_address_is_invalid() {
-        let error = prepare("not-an-address", &identity()).unwrap_err();
+        let error = prepare("not-an-address", &identity(), None).unwrap_err();
         assert!(matches!(error, HostError::Bind { .. }), "{error}");
         assert!(error.to_string().contains("not-an-address"), "{error}");
     }
 
     #[test]
     fn startup_reports_a_loopback_address_and_join_string() {
-        let startup = prepare("127.0.0.1:0", &identity()).unwrap();
+        let startup = prepare("127.0.0.1:0", &identity(), None).unwrap();
         assert!(
             startup.info.address.starts_with("http://127.0.0.1:"),
             "{}",
@@ -190,10 +242,55 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn hosted_session_accepts_a_student_join_over_http() {
+    async fn empty_hosted_session_admits_a_student_and_sends_an_empty_snapshot() {
         let info = start_hosted().await;
         let joined = join_student(&info).await;
         assert_eq!(joined.position_type, StudentPositionType::Gnd);
+        assert_eq!(joined.airport_icao, None);
+        let snapshot = initial_snapshot(
+            &info.address,
+            joined.student_token.as_str(),
+            &joined.session_id,
+        )
+        .await;
+        assert_eq!(snapshot.airport_icao, None);
+        assert!(snapshot.aircraft.is_empty());
+    }
+
+    #[tokio::test]
+    async fn host_and_student_receive_the_same_canonical_ukbb_traffic() {
+        let mut file =
+            ScenarioFile::from_toml_str(include_str!("../../../docs/scenario-ukbb-gnd-36r.toml"))
+                .unwrap();
+        file.student_position_type = StudentPositionType::Twr;
+        let scenario = file
+            .resolve(|_| panic!("this UKBB exercise uses explicit coordinates"))
+            .unwrap();
+        let info = spawn(identity(), Some(scenario.clone()))
+            .unwrap()
+            .await
+            .unwrap()
+            .unwrap();
+        let joined = join_student(&info).await;
+        assert_eq!(joined.session_id, info.session_id);
+        assert_eq!(joined.airport_icao.as_deref(), Some("UKBB"));
+        assert_eq!(joined.position_type, StudentPositionType::Twr);
+
+        let (host, student) = tokio::join!(
+            initial_snapshot(&info.address, info.trainer_token.as_str(), &info.session_id),
+            initial_snapshot(
+                &info.address,
+                joined.student_token.as_str(),
+                &joined.session_id
+            ),
+        );
+        for snapshot in [host, student] {
+            assert_eq!(snapshot.airport_icao.as_deref(), Some("UKBB"));
+            assert_eq!(snapshot.name, scenario.name);
+            assert_eq!(snapshot.active_runway, scenario.initial_active_runway);
+            assert_eq!(snapshot.metar, scenario.metar);
+            assert_eq!(snapshot.aircraft, scenario.aircraft);
+        }
     }
 
     #[tokio::test]
