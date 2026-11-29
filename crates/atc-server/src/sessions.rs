@@ -6,7 +6,7 @@ use atc_shared::aircraft::AircraftState;
 use atc_shared::ids::*;
 use atc_shared::protocol::{HelloPayload, ServerEvent, SessionUpdatedPayload};
 use atc_shared::role::Role;
-use atc_shared::scenario::ScenarioFile;
+use atc_shared::scenario::{ResolvedScenario, ScenarioFile};
 use atc_shared::sector::{builtin_sector, SectorIdentity};
 use atc_shared::session::*;
 use atc_shared::validation::{is_valid_coordinates, is_valid_squawk};
@@ -122,6 +122,24 @@ impl SessionRegistry {
         sector: Option<SectorIdentity>,
     ) -> Result<Arc<Mutex<SessionRecord>>, AppError> {
         self.create_seeded(cfg, name, lead_trainer_id, sector, None)
+    }
+
+    /// Create an in-app session, optionally seeded by a scenario resolved against its local sector.
+    pub fn create_with_scenario(
+        &self,
+        cfg: &ServerConfig,
+        name: String,
+        lead_trainer_id: TrainerId,
+        sector: SectorIdentity,
+        scenario: Option<ResolvedScenario>,
+    ) -> Result<Arc<Mutex<SessionRecord>>, AppError> {
+        let seed = scenario.map(|scenario| SessionSeed {
+            airport_icao: Some(scenario.airport_icao),
+            aircraft: scenario.aircraft,
+            active_runway: scenario.initial_active_runway,
+            metar: scenario.metar,
+        });
+        self.create_seeded(cfg, name, lead_trainer_id, Some(sector), seed)
     }
 
     pub(crate) fn create_seeded(
