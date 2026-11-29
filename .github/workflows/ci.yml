@@ -1,40 +1,70 @@
 name: CI and release builds
 
 on:
+  push:
+    branches: [master]
   pull_request:
   workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_TERM_COLOR: always
+
 jobs:
   test:
     name: Test (Linux)
-    if: false # Temporarily disabled because the full workspace test job is too expensive.
-    runs-on: ubuntu-slim
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     env:
-      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_PROFILE_TEST_DEBUG: '0'
+      RUSTFLAGS: '-C link-arg=-fuse-ld=mold'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install GPUI system dependencies
+      - name: Install GPUI system dependencies and mold linker
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y libfontconfig1-dev libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev pkg-config
-      - name: Install Rust
-        shell: bash
+          sudo apt-get install --no-install-recommends -y \
+            libfontconfig1-dev \
+            libwayland-dev \
+            libx11-xcb-dev \
+            libxkbcommon-x11-dev \
+            mold \
+            pkg-config
+      - name: Ensure pinned Rust toolchain is installed
         run: |
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.100.0
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          rustup show active-toolchain
+          rustc --version
+          cargo --version
+          cargo clippy --version
+      - name: Cache Rust dependencies and build artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: test-linux
+          env-vars: RUSTFLAGS CARGO_PROFILE_DEV_DEBUG CARGO_PROFILE_TEST_DEBUG
+          cache-on-failure: 'true'
+      - name: Run Clippy checks
+        run: |
+          cargo clippy --workspace --all-targets --all-features --locked -- -D warnings -D clippy::perf
+          cargo clippy --workspace --lib --bins --all-features --locked -- -D clippy::unwrap_used -D clippy::redundant_clone -D clippy::needless_collect -D clippy::large_enum_variant
       - name: Run all workspace tests
         run: cargo test --workspace --all-features --locked --no-fail-fast
 
   assemble:
     name: Assemble (${{ matrix.platform }})
     if: github.event_name == 'workflow_dispatch'
+    needs: test
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -49,6 +79,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Ensure pinned Rust toolchain is installed
+        run: rustup show active-toolchain
+      - name: Cache Rust dependencies and build artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: release-${{ matrix.platform }}
+          cache-on-failure: 'true'
       - name: Build Windows binaries
         if: runner.os == 'Windows'
         env:
