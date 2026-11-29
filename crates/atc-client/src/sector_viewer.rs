@@ -1,6 +1,5 @@
 use std::{cell::Cell, path::PathBuf, rc::Rc, sync::Arc};
 
-use atc_shared::aircraft::{AircraftState, LabelControlState};
 use atc_shared::protocol::JoinStudentResponse;
 use atc_shared::scenario::{ResolvedScenario, ScenarioFile};
 use gpui::{
@@ -18,6 +17,7 @@ use crate::{
 
 mod student;
 mod text_input;
+mod traffic;
 
 use text_input::TextInput;
 
@@ -720,11 +720,13 @@ impl Render for SectorViewer {
                         bounds.origin + point(px(x as f32), px(y as f32))
                     };
                     paint_airport(airport, anchors_visible, project, bounds, window, cx);
-                    if let Some(scenario) = scenario
-                        .as_ref()
-                        .filter(|s| aurora::matches_icao(airport, &s.airport_icao))
-                    {
-                        paint_aircraft(airport, &scenario.aircraft, project, bounds, window, cx);
+                    if let Some(scenario) = &scenario {
+                        let traffic = traffic::build_render_items(
+                            Some(&scenario.airport_icao),
+                            airport,
+                            &scenario.aircraft,
+                        );
+                        paint_aircraft(traffic, project, bounds, window, cx);
                     }
                 }
             },
@@ -1047,22 +1049,22 @@ fn paint_airport(
     }
 }
 
-fn paint_aircraft(
-    airport: &Airport,
-    aircraft: &[AircraftState],
+fn paint_aircraft<'a>(
+    traffic: impl Iterator<Item = traffic::TrafficRenderItem<'a>>,
     project: impl Fn([f64; 2]) -> Point<Pixels>,
     bounds: Bounds<Pixels>,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let visible: Vec<_> = aircraft
-        .iter()
-        .filter_map(|aircraft| {
-            let physical = &aircraft.physical;
-            let position = project(airport.project_geo(physical.lat_deg, physical.lon_deg));
-            bounds.contains(&position).then_some((aircraft, position))
+    let visible: Vec<_> = traffic
+        .filter_map(|item| {
+            let position = project(item.position_m);
+            bounds.contains(&position).then_some((item, position))
         })
         .collect();
+    if visible.is_empty() {
+        return;
+    }
     let marker_radius = px(4.0);
     let mut occupied = Vec::with_capacity(visible.len() * 2);
     occupied.extend(
@@ -1071,45 +1073,15 @@ fn paint_aircraft(
             .map(|(_, position)| dot_bounds(*position, marker_radius)),
     );
     let font = window.text_style().font();
-    for (aircraft, position) in visible {
-        let color = rgb(match aircraft.student.label_control {
-            LabelControlState::Free => 0x00e0_e4e1,
-            LabelControlState::Assumed => 0x0071_daa1,
-            LabelControlState::Transferred => 0x0067_cde8,
-        });
+    for (item, position) in visible {
+        let color = rgb(item.accent_rgb);
         window.paint_quad(
             fill(dot_bounds(position, marker_radius), color)
                 .border_widths(px(1.0))
                 .border_color(rgb(MAP)),
         );
 
-        let first_line = format!(
-            "{} {}/{}",
-            aircraft.callsign,
-            aircraft.aircraft_type,
-            aircraft.wake_turbulence.as_code()
-        );
-        let plan = &aircraft.flight_plan;
-        let endpoint = if plan.destination_airfield.eq_ignore_ascii_case(&airport.id) {
-            &plan.departure_airfield
-        } else {
-            &plan.destination_airfield
-        };
-        let stand = aircraft.physical.stand_label.as_deref();
-        let status = aircraft.student.status.short_label();
-        let cap = endpoint.len()
-            + stand.map_or(0, |s| " · STAND ".len() + s.len())
-            + status.map_or(0, |s| " · ".len() + s.len());
-        let mut second_line = String::with_capacity(cap);
-        second_line.push_str(endpoint);
-        if let Some(stand) = stand {
-            second_line.push_str(" · STAND ");
-            second_line.push_str(stand);
-        }
-        if let Some(status) = status {
-            second_line.push_str(" · ");
-            second_line.push_str(status);
-        }
+        let (first_line, second_line) = item.label_lines();
         let shape = |text: String, font_size, text_color: gpui::Rgba| {
             let run = TextRun {
                 len: text.len(),
