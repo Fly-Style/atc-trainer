@@ -60,8 +60,6 @@ pub async fn open(
     let session_id = session_id.clone();
     tokio::spawn(async move {
         let (mut sink, mut s) = stream.split();
-        let mut id_buf = [0u8; 20];
-        id_buf[..4].copy_from_slice(b"cli_");
         loop {
             tokio::select! {
                 _ = &mut close_rx => {
@@ -70,11 +68,10 @@ pub async fn open(
                 }
                 outbound = cmd_rx.recv() => {
                     let Some(outbound) = outbound else { break };
-                    atc_server::sessions::fill_random_alphanumeric(&mut id_buf[4..]);
-                    let message_id = std::str::from_utf8(&id_buf).unwrap_or("cli_");
+                    let message_id = atc_server::sessions::prefixed_id("cli_", 16);
                     let envelope = OutgoingWsEnvelope {
                         type_: client_event_type(&outbound),
-                        message_id,
+                        message_id: &message_id,
                         session_id: &session_id,
                         sent_at: time::OffsetDateTime::now_utc(),
                         payload: &outbound,

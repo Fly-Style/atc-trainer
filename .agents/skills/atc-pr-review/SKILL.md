@@ -25,7 +25,7 @@ Run this review on every branch before creating a PR. Apply every rule to all ch
 - Cap worker threads explicitly on embedded Tokio runtimes (`host.rs`, `sector_viewer.rs`).
 
 ### 2. Dynamic Allocations & Hot Paths
-- Use borrowed serialization envelopes (`OutgoingWsEnvelope`) and stack buffers for outbound WebSocket `message_id` formatting; build prefixed IDs in one allocation (`prefixed_id`, `String::with_capacity`).
+- Use borrowed serialization envelopes (`OutgoingWsEnvelope`) and single-allocation prefixed IDs (`prefixed_id`, `String::with_capacity`) on outbound WebSocket paths.
 - Reuse heap buffers with `.clone_from(...)` in state reducers and mutation hooks; cache static immutable fixtures (`OnceLock`) instead of rebuilding them per request.
 - In `aurora.rs`, parse linework/fills/labels via iterators (`next`/`nth`), `eq_ignore_ascii_case`, `Cow<'_, str>`, stack ASCII lookup buffers, and single-copy `String::from_utf8`; shrink loaded geometry `Vec`s with `.shrink_to_fit()`.
 - In GPUI render/paint paths (`sector_viewer.rs`), hoist invariants (`font`, viewport bounds) out of loops, pre-size `Vec`/`String` buffers, prefer small linear-scanned `Vec` over `BTreeMap` for tiny style sets, cull off-screen geometry, and store UI strings as `SharedString`.

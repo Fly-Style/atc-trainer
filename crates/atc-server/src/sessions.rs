@@ -13,7 +13,7 @@ use atc_shared::session::{
     ConnectionState, SessionState, SessionStatus, SessionSummary, StudentPosition, TrainerInfo,
 };
 use atc_shared::validation::{is_valid_coordinates, is_valid_squawk};
-use rand::distr::{Alphanumeric, Distribution, SampleString};
+use rand::distr::{Alphanumeric, SampleString};
 use time::OffsetDateTime;
 use tokio::sync::broadcast;
 
@@ -344,13 +344,6 @@ pub fn prefixed_upper_id(prefix: &str, random_len: usize) -> String {
     let mut out = prefixed_id(prefix, random_len);
     out[prefix.len()..].make_ascii_uppercase();
     out
-}
-
-pub fn fill_random_alphanumeric(dst: &mut [u8]) {
-    let mut rng = rand::rng();
-    for byte in dst {
-        *byte = Alphanumeric.sample(&mut rng);
-    }
 }
 
 #[must_use]

@@ -17,7 +17,7 @@ use tokio::sync::broadcast;
 
 use crate::app::AppState;
 use crate::auth::TokenSubject;
-use crate::sessions::{fill_random_alphanumeric, lock_session, prefixed_id, SessionRecord};
+use crate::sessions::{lock_session, prefixed_id, SessionRecord};
 
 #[derive(Debug, Deserialize)]
 pub struct WsQuery {
@@ -188,14 +188,10 @@ where
     S: SinkExt<Message> + Unpin,
     <S as futures_util::Sink<Message>>::Error: std::fmt::Debug,
 {
-    let mut id_buf = [0u8; 14];
-    id_buf[..4].copy_from_slice(b"srv_");
-    fill_random_alphanumeric(&mut id_buf[4..]);
-    let message_id = std::str::from_utf8(&id_buf).unwrap_or("srv_0000000000");
-
+    let message_id = prefixed_id("srv_", 10);
     let envelope = OutgoingWsEnvelope {
         type_: server_event_type(ev),
-        message_id,
+        message_id: &message_id,
         session_id,
         sent_at: OffsetDateTime::now_utc(),
         payload: ev,
