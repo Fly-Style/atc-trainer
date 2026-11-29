@@ -1,4 +1,4 @@
-use std::{cell::Cell, collections::BTreeMap, path::PathBuf, rc::Rc, sync::Arc};
+use std::{cell::Cell, path::PathBuf, rc::Rc, sync::Arc};
 
 use atc_shared::aircraft::{AircraftState, LabelControlState};
 use atc_shared::protocol::JoinStudentResponse;
@@ -7,7 +7,7 @@ use gpui::{
     actions, canvas, div, fill, point, prelude::*, px, rgb, size, App, Application, Bounds,
     Context, Entity, FocusHandle, Focusable, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent,
     MouseMoveEvent, PathBuilder, PathPromptOptions, Pixels, Point, ScrollHandle, ScrollWheelEvent,
-    Size, TextRun, TitlebarOptions, Window, WindowBounds, WindowOptions,
+    SharedString, Size, TextRun, TitlebarOptions, Window, WindowBounds, WindowOptions,
 };
 
 use crate::{
@@ -116,7 +116,7 @@ pub fn run(path: Option<PathBuf>) {
 
 struct SectorViewer {
     focus: FocusHandle,
-    sector: Option<(String, Arc<Sector>)>,
+    sector: Option<(SharedString, Arc<Sector>)>,
     selected: usize,
     airport_scroll: ScrollHandle,
     airport_bounds: Option<MapBounds>,
@@ -196,22 +196,28 @@ impl SectorViewer {
         self.error = None;
         cx.notify();
 
-        let file_name = path.file_name().map_or_else(
-            || path.display().to_string(),
-            |name| name.to_string_lossy().into_owned(),
-        );
+        let file_name: SharedString = path
+            .file_name()
+            .map_or_else(
+                || path.display().to_string(),
+                |name| name.to_string_lossy().into_owned(),
+            )
+            .into();
         let load = cx.background_executor().spawn(async move {
-            anyhow::ensure!(
-                path.extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("isc")),
-                "Choose an Aurora .isc file (selected {}).",
-                path.display()
-            );
-            Ok(aurora::load(&path)?)
+            if !path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("isc"))
+            {
+                return Err(format!(
+                    "Choose an Aurora .isc file (selected {}).",
+                    path.display()
+                ));
+            }
+            aurora::load(&path).map_err(|error| error.to_string())
         });
 
         cx.spawn(async move |this, cx| {
-            let result: anyhow::Result<Sector> = load.await;
+            let result: Result<Sector, String> = load.await;
             let _ = this.update(cx, |viewer, cx| {
                 viewer.busy = false;
                 match result {
@@ -224,7 +230,7 @@ impl SectorViewer {
                             viewer.host_session(cx);
                         }
                     }
-                    Err(error) => viewer.error = Some(format!("Could not open sector. {error:#}")),
+                    Err(error) => viewer.error = Some(format!("Could not open sector. {error}")),
                 }
                 cx.notify();
             });
@@ -241,8 +247,10 @@ impl SectorViewer {
         self.error = None;
         cx.notify();
         let load = cx.background_executor().spawn(async move {
-            let file = ScenarioFile::from_path(path)?;
-            sector.resolve_scenario(&file)
+            let file = ScenarioFile::from_path(path).map_err(|error| error.to_string())?;
+            sector
+                .resolve_scenario(&file)
+                .map_err(|error| error.to_string())
         });
         cx.spawn(async move |this, cx| {
             let result = load.await;
@@ -254,7 +262,7 @@ impl SectorViewer {
                         viewer.select(airport, cx);
                     }
                     Err(error) => {
-                        viewer.error = Some(format!("Could not load scenario. {error:#}"))
+                        viewer.error = Some(format!("Could not load scenario. {error}"));
                     }
                 }
                 cx.notify();
@@ -304,7 +312,7 @@ impl SectorViewer {
         .detach();
     }
 
-    fn render_scenario_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_scenario_row(&self, cx: &Context<Self>) -> impl IntoElement {
         div()
             .flex()
             .items_center()
@@ -372,7 +380,7 @@ impl SectorViewer {
         }
     }
 
-    fn join_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn join_session(&mut self, window: &Window, cx: &mut Context<Self>) {
         if self.busy {
             return;
         }
@@ -437,7 +445,7 @@ impl SectorViewer {
         student::matches_sector(admission, local).then_some(admission)
     }
 
-    fn render_join_screen(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    fn render_join_screen(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
         let mut card = div()
             .flex()
             .flex_col()
@@ -700,7 +708,7 @@ impl Render for SectorViewer {
         let map_bounds = self.airport_bounds;
         let canvas_bounds = Rc::clone(&self.canvas_bounds);
         let camera = self.camera;
-        let scenario = self.scenario.clone().filter(|_| self.student.is_none());
+        let scenario = self.student.is_none().then(|| self.scenario.clone()).flatten();
         let map = canvas(
             move |bounds, _, _| canvas_bounds.set(bounds),
             move |bounds, _, window, cx| {
@@ -907,17 +915,17 @@ impl Render for SectorViewer {
                         })
                         .on_scroll_wheel(cx.listener(Self::zoom))
                         .child(map)
-                        .when_some(
-                            self.sector.as_ref().and_then(|(_, sector)| sector.airports.get(selected)),
-                            |map, airport| {
-                                map.child(
-                                    div().absolute().top_3().left_4().child(airport.id.clone()),
-                                )
+                        .when_some(airport, |map, airport| {
+                            map.child(div().absolute().top_3().left_4().child(airport.id.clone()))
                                 .child(
-                                    div().absolute().top_3().right_4().text_color(rgb(MUTED)).child("↑ N"),
+                                    div()
+                                        .absolute()
+                                        .top_3()
+                                        .right_4()
+                                        .text_color(rgb(MUTED))
+                                        .child("↑ N"),
                                 )
-                            },
-                        )
+                        })
                         .when(self.sector.is_none(), |map| {
                             map.child(
                                 div().absolute().inset_0().flex().items_center().justify_center()
@@ -991,15 +999,37 @@ fn paint_airport(
         }
     }
 
-    // Batch equal styles, with runway outlines drawn last.
-    let mut paths = BTreeMap::new();
+    // Batch equal styles without heap-heavy BTreeMap nodes (there are at most 5 styles),
+    // culling lines whose bounding boxes lie completely outside the viewport.
+    let left = bounds.left();
+    let right = bounds.right();
+    let top = bounds.top();
+    let bottom = bounds.bottom();
+    let mut paths: Vec<((bool, u32), PathBuilder)> = Vec::with_capacity(6);
     for line in &airport.lines {
-        let path = paths
-            .entry((line.runway, line.color))
-            .or_insert_with(|| PathBuilder::stroke(px(if line.runway { 1.35 } else { 0.9 })));
-        path.move_to(project(line.start));
-        path.line_to(project(line.end));
+        let start = project(line.start);
+        let end = project(line.end);
+        if (start.x < left && end.x < left)
+            || (start.x > right && end.x > right)
+            || (start.y < top && end.y < top)
+            || (start.y > bottom && end.y > bottom)
+        {
+            continue;
+        }
+        let key = (line.runway, line.color);
+        let index = paths.iter().position(|(k, _)| *k == key).unwrap_or_else(|| {
+            let index = paths.len();
+            paths.push((
+                key,
+                PathBuilder::stroke(px(if line.runway { 1.35 } else { 0.9 })),
+            ));
+            index
+        });
+        let path = &mut paths[index].1;
+        path.move_to(start);
+        path.line_to(end);
     }
+    paths.sort_unstable_by_key(|(key, _)| *key);
     for ((_, color), path) in paths {
         if let Ok(path) = path.build() {
             window.paint_path(path, rgb(color));
@@ -1033,15 +1063,18 @@ fn paint_aircraft(
         })
         .collect();
     let marker_radius = px(4.0);
-    let mut occupied: Vec<_> = visible
-        .iter()
-        .map(|(_, position)| dot_bounds(*position, marker_radius))
-        .collect();
+    let mut occupied = Vec::with_capacity(visible.len() * 2);
+    occupied.extend(
+        visible
+            .iter()
+            .map(|(_, position)| dot_bounds(*position, marker_radius)),
+    );
+    let font = window.text_style().font();
     for (aircraft, position) in visible {
         let color = rgb(match aircraft.student.label_control {
-            LabelControlState::Free => 0xe0e4e1,
-            LabelControlState::Assumed => 0x71daa1,
-            LabelControlState::Transferred => 0x67cde8,
+            LabelControlState::Free => 0x00e0_e4e1,
+            LabelControlState::Assumed => 0x0071_daa1,
+            LabelControlState::Transferred => 0x0067_cde8,
         });
         window.paint_quad(
             fill(dot_bounds(position, marker_radius), color)
@@ -1061,19 +1094,25 @@ fn paint_aircraft(
         } else {
             &plan.destination_airfield
         };
-        let mut second_line = endpoint.clone();
-        if let Some(stand) = &aircraft.physical.stand_label {
+        let stand = aircraft.physical.stand_label.as_deref();
+        let status = aircraft.student.status.short_label();
+        let cap = endpoint.len()
+            + stand.map_or(0, |s| " · STAND ".len() + s.len())
+            + status.map_or(0, |s| " · ".len() + s.len());
+        let mut second_line = String::with_capacity(cap);
+        second_line.push_str(endpoint);
+        if let Some(stand) = stand {
             second_line.push_str(" · STAND ");
             second_line.push_str(stand);
         }
-        if let Some(status) = aircraft.student.status.short_label() {
+        if let Some(status) = status {
             second_line.push_str(" · ");
             second_line.push_str(status);
         }
         let shape = |text: String, font_size, text_color: gpui::Rgba| {
             let run = TextRun {
                 len: text.len(),
-                font: window.text_style().font(),
+                font: font.clone(),
                 color: text_color.into(),
                 background_color: None,
                 underline: None,

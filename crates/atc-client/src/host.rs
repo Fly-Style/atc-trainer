@@ -5,7 +5,7 @@ use std::net::TcpListener;
 use std::{fmt, io};
 
 use atc_server::error::AppError;
-use atc_server::sessions::rand_suffix;
+use atc_server::sessions::prefixed_id;
 use atc_server::{build_router, ServerConfig};
 use atc_shared::ids::{PositionId, SessionId, TrainerId, TrainerToken};
 use atc_shared::role::StudentPositionType;
@@ -77,7 +77,7 @@ pub fn prepare(
         builtin_scenario_toml: None,
     };
     let (router, state) = build_router(config);
-    let trainer_id = TrainerId::new(format!("tr_{}", rand_suffix(6)));
+    let trainer_id = TrainerId::new(prefixed_id("tr_", 6));
     let trainer_token = state.tokens.issue_trainer(trainer_id.clone());
     let (name, position_type) = scenario.as_ref().map_or_else(
         || (identity.name.clone(), StudentPositionType::Gnd),
@@ -91,16 +91,18 @@ pub fn prepare(
         scenario,
     )?;
     let (session_id, join_string) = {
-        let mut record = session.lock().unwrap();
+        let mut record = session
+            .lock()
+            .map_err(|_| AppError::Internal("session state poisoned".into()))?;
         // Mirrors http::create_student_position without a self-HTTP round trip.
         record.student_position = Some(StudentPosition {
-            position_id: PositionId::new(format!("pos_{}", rand_suffix(6))),
+            position_id: PositionId::new(prefixed_id("pos_", 6)),
             position_type,
             occupied: false,
             connection_state: ConnectionState::Disconnected,
         });
         record.status = SessionStatus::WaitingForStudent;
-        record.revision += 1;
+        record.revision = record.revision.saturating_add(1);
         (
             record.session_id.clone(),
             record.session_hash.as_str().to_owned(),
@@ -129,6 +131,7 @@ pub fn spawn(
         .name("atc-host".into())
         .spawn(move || {
             let runtime = match tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
                 .enable_all()
                 .build()
             {

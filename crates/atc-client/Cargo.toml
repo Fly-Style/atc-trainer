@@ -17,14 +17,12 @@ atc-shared = { path = "../atc-shared" }
 atc-server = { path = "../atc-server" }
 serde = { workspace = true }
 serde_json = { workspace = true }
-anyhow = { workspace = true }
 thiserror = { workspace = true }
 toml = { workspace = true }
 reqwest = { workspace = true }
 tokio = { workspace = true }
 tokio-tungstenite = { workspace = true }
 futures-util = { workspace = true }
-uuid = { workspace = true }
 time = { workspace = true }
 gpui = { version = "0.2.2", features = ["runtime_shaders"] }
 axum = { workspace = true }
@@ -36,6 +34,4 @@ sha2 = { workspace = true }
 libc = ">=0.2, <=0.2.189"
 
 [dev-dependencies]
-atc-test-support = { path = "../atc-test-support" }
 tempfile = { workspace = true }
-time = { workspace = true }

@@ -1,4 +1,4 @@
-use crate::ids::*;
+use crate::ids::AircraftId;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -14,7 +14,8 @@ pub enum WakeTurbulenceCategory {
 }
 
 impl WakeTurbulenceCategory {
-    pub fn as_code(self) -> &'static str {
+    #[must_use]
+    pub const fn as_code(self) -> &'static str {
         match self {
             Self::Light => "L",
             Self::Medium => "M",
@@ -57,7 +58,8 @@ pub enum StudentStatus {
 }
 
 impl StudentStatus {
-    pub fn short_label(self) -> Option<&'static str> {
+    #[must_use]
+    pub const fn short_label(self) -> Option<&'static str> {
         match self {
             Self::None => None,
             Self::Cleared => Some("CLR"),
@@ -152,7 +154,7 @@ pub struct StudentAircraftState {
     pub assigned_altitude_ft: Option<i32>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
 pub struct PathPoint {
     pub seq: u32,
     pub lat_deg: f64,
@@ -161,7 +163,7 @@ pub struct PathPoint {
     pub target_altitude: TargetAltitude,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "mode", rename_all = "snake_case")]
 pub enum TargetAltitude {
     Gnd,

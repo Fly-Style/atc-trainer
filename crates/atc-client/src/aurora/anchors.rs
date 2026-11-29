@@ -60,7 +60,7 @@ pub(super) fn load(path: &Path) -> Result<Vec<Anchor>, AnchorFileError> {
         path: path.to_owned(),
         source,
     })?;
-    let mut ids = HashSet::new();
+    let mut ids = HashSet::with_capacity(file.anchors.len());
     file.anchors
         .into_iter()
         .map(|anchor| {
@@ -76,7 +76,7 @@ pub(super) fn load(path: &Path) -> Result<Vec<Anchor>, AnchorFileError> {
             if !ids.insert(id.to_ascii_uppercase()) {
                 return Err(invalid("use a unique ID within the airfield"));
             }
-            if !(-90.0..=90.0).contains(&anchor.lat) || !(-180.0..=180.0).contains(&anchor.lon) {
+            if !atc_shared::validation::is_valid_coordinates(anchor.lat, anchor.lon) {
                 return Err(invalid("use valid WGS84 latitude and longitude in degrees"));
             }
             Ok(Anchor {

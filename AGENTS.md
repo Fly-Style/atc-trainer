@@ -32,13 +32,15 @@ Use Rust's `#[test]` for synchronous cases and `#[tokio::test]` for async integr
 
 ## Commits and Pull Requests
 
+Before creating a PR, you MUST load and run **`atc-pr-review`** (`.agents/skills/atc-pr-review/SKILL.md`) on the branch diff and pass its full verification gate.
+
 Use short, action-led subjects such as “Add GPUI Aurora sector viewer.” Recent squash commits include the PR number. Explain the behavior change, link the related issue, and list the checks you ran. Show UI changes with screenshots or a short demo video. Keep demo media on a separate branch and link it from the PR.
 
 ## Agent skills
 
 ### Workflow skills
 
-This repository uses **Matt Pocock skills** (`mattpocock/skills`) and **Superpowers skills** (`obra/superpowers`) extensively across design, planning, domain modeling, ticket slicing, debugging, TDD, and code review. Install them in your agent environment if they are not already available globally; only the core coding/behavior skills (`karpathy-guidelines`, `rust-best-practices`, and `rust-async-patterns`) are vendored directly in `.agents/skills/`.
+This repository uses **Matt Pocock skills** (`mattpocock/skills`) and **Superpowers skills** (`obra/superpowers`) extensively across design, planning, domain modeling, ticket slicing, debugging, TDD, and code review. Install them in your agent environment if they are not already available globally; the core coding/behavior and project review skills (`karpathy-guidelines`, `rust-best-practices`, `rust-async-patterns`, and `atc-pr-review`) are vendored directly in `.agents/skills/`.
 
 ### Session start
 

@@ -2,7 +2,10 @@ use crate::aircraft::{
     AircraftState, FlightPath, FlightPlan, LabelControlState, MovementMode, SquawkMode,
     StudentStatus, WakeTurbulenceCategory,
 };
-use crate::ids::*;
+use crate::ids::{
+    AircraftId, ConnectionId, PositionId, SectorId, SessionHash, SessionId, StudentToken,
+    TrainerId, TrainerToken,
+};
 use crate::role::{Role, StudentPositionType};
 use crate::session::{SessionState, SessionStatus, SessionSummary};
 use serde::{Deserialize, Serialize};
@@ -105,14 +108,26 @@ pub struct WsEnvelope<T> {
     pub payload: T,
 }
 
+/// Borrowed WebSocket envelope for zero-allocation outbound serialization.
+#[derive(Debug, Serialize)]
+pub struct OutgoingWsEnvelope<'a, T: Serialize> {
+    #[serde(rename = "type")]
+    pub type_: &'static str,
+    pub message_id: &'a str,
+    pub session_id: &'a SessionId,
+    #[serde(with = "time::serde::rfc3339")]
+    pub sent_at: OffsetDateTime,
+    pub payload: &'a T,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerEvent {
     Hello(HelloPayload),
     SessionState(Box<SessionState>),
     SessionUpdated(SessionUpdatedPayload),
-    AircraftCreated(AircraftEventPayload),
-    AircraftUpdated(AircraftEventPayload),
+    AircraftCreated(Box<AircraftEventPayload>),
+    AircraftUpdated(Box<AircraftEventPayload>),
     AircraftRemoved(AircraftRemovedPayload),
     CommandRejected(CommandRejectedPayload),
     SystemNotice(SystemNoticePayload),
@@ -169,20 +184,23 @@ pub struct TrainerCommandEnvelope {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SpawnAircraftPayload {
+    pub callsign: String,
+    pub aircraft_type: String,
+    pub wake_turbulence: WakeTurbulenceCategory,
+    pub flight_plan: FlightPlan,
+    pub lat_deg: f64,
+    pub lon_deg: f64,
+    pub heading_deg: f32,
+    pub movement_mode: MovementMode,
+    pub squawk_mode: SquawkMode,
+    pub initial_path: Option<FlightPath>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum TrainerCommand {
-    SpawnAircraft {
-        callsign: String,
-        aircraft_type: String,
-        wake_turbulence: WakeTurbulenceCategory,
-        flight_plan: FlightPlan,
-        lat_deg: f64,
-        lon_deg: f64,
-        heading_deg: f32,
-        movement_mode: MovementMode,
-        squawk_mode: SquawkMode,
-        initial_path: Option<FlightPath>,
-    },
+    SpawnAircraft(Box<SpawnAircraftPayload>),
     RemoveAircraft {
         aircraft_id: AircraftId,
     },
@@ -267,6 +285,10 @@ pub struct StudentAircraftChanges {
 }
 
 // A missing field leaves the value alone. A present null clears it.
+#[expect(
+    clippy::option_option,
+    reason = "JSON patch distinguishes omitted fields (None) from explicit nulls (Some(None))"
+)]
 fn present_value<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -278,6 +300,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::aircraft::FlightRuleType;
 
     #[test]
     fn student_changes_distinguish_clearing_from_leaving_a_field_alone() {
@@ -292,5 +315,34 @@ mod tests {
         let wire = serde_json::to_value(changes).unwrap();
         assert_eq!(wire.get("assigned_runway"), Some(&serde_json::Value::Null));
         assert_eq!(wire.get("assigned_sid"), None);
+    }
+
+    #[test]
+    fn boxed_spawn_aircraft_preserves_flat_internally_tagged_wire_format() {
+        let cmd = TrainerCommand::SpawnAircraft(Box::new(SpawnAircraftPayload {
+            callsign: "AUI101".into(),
+            aircraft_type: "A320".into(),
+            wake_turbulence: WakeTurbulenceCategory::Medium,
+            flight_plan: FlightPlan {
+                flight_rules: FlightRuleType::Ifr,
+                departure_airfield: "UKBB".into(),
+                destination_airfield: "EGLL".into(),
+                alternate_airfield: None,
+                cruise_altitude_ft: None,
+                route: String::new(),
+                remarks: String::new(),
+            },
+            lat_deg: 50.34,
+            lon_deg: 30.89,
+            heading_deg: 180.0,
+            movement_mode: MovementMode::Parked,
+            squawk_mode: SquawkMode::Standby,
+            initial_path: None,
+        }));
+        let value = serde_json::to_value(&cmd).unwrap();
+        assert_eq!(value["kind"], "spawn_aircraft");
+        assert_eq!(value["callsign"], "AUI101");
+        let roundtrip: TrainerCommand = serde_json::from_value(value).unwrap();
+        assert!(matches!(roundtrip, TrainerCommand::SpawnAircraft(p) if p.callsign == "AUI101"));
     }
 }

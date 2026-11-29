@@ -64,10 +64,14 @@ pub struct SectorMetadata {
     pub spawn_points: Vec<NamedPoint>,
 }
 
+pub const BUILTIN_SECTOR_ID: &str = "airport_v1";
+pub const BUILTIN_SECTOR_NAME: &str = "Training Airport";
+
+#[must_use]
 pub fn builtin_sector() -> SectorMetadata {
     SectorMetadata {
-        sector_id: SectorId::new("airport_v1"),
-        airport_name: "Training Airport".into(),
+        sector_id: SectorId::new(BUILTIN_SECTOR_ID),
+        airport_name: BUILTIN_SECTOR_NAME.into(),
         airport_reference_point: WorldPoint { x_nm: 0.0, y_nm: 0.0 },
         ctr: CtrShape::Square { half_extent_nm: 10.0 },
         active_runway: "18".into(),

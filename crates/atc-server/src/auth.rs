@@ -1,73 +1,71 @@
-use crate::error::AppError;
-use atc_shared::ids::{SessionId, StudentToken, TrainerId, TrainerToken};
+use std::collections::HashMap;
+use std::sync::{Arc, PoisonError, RwLock};
+
+use atc_shared::ids::{PositionId, SessionId, StudentToken, TrainerId, TrainerToken};
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
-use rand::distr::{Alphanumeric, SampleString};
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+
+use crate::error::AppError;
+use crate::sessions::prefixed_id;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TokenSubject {
-    Trainer { trainer_id: TrainerId },
-    Student { session_id: SessionId, position_id: atc_shared::ids::PositionId },
+    Trainer {
+        trainer_id: TrainerId,
+    },
+    Student {
+        session_id: SessionId,
+        position_id: PositionId,
+    },
 }
 
 #[derive(Debug, Default)]
 pub struct TokenStore {
-    inner: Mutex<TokenStoreInner>,
-}
-
-#[derive(Debug, Default)]
-struct TokenStoreInner {
-    trainer_tokens: HashMap<String, TrainerId>,
-    student_tokens: HashMap<String, (SessionId, atc_shared::ids::PositionId)>,
+    tokens: RwLock<HashMap<Box<str>, TokenSubject>>,
 }
 
 impl TokenStore {
+    #[must_use]
     pub fn new() -> Arc<Self> {
         Arc::new(Self::default())
     }
 
+    #[must_use]
     pub fn issue_trainer(&self, trainer_id: TrainerId) -> TrainerToken {
-        let token = random_token("tok_trainer_");
-        self.inner
-            .lock()
-            .unwrap()
-            .trainer_tokens
-            .insert(token.clone(), trainer_id);
+        let token = prefixed_id("tok_trainer_", 20);
+        let key: Box<str> = token.as_str().into();
+        self.tokens
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(key, TokenSubject::Trainer { trainer_id });
         TrainerToken::new(token)
     }
 
-    pub fn issue_student(
-        &self,
-        session_id: SessionId,
-        position_id: atc_shared::ids::PositionId,
-    ) -> StudentToken {
-        let token = random_token("tok_student_");
-        self.inner
-            .lock()
-            .unwrap()
-            .student_tokens
-            .insert(token.clone(), (session_id, position_id));
+    #[must_use]
+    pub fn issue_student(&self, session_id: SessionId, position_id: PositionId) -> StudentToken {
+        let token = prefixed_id("tok_student_", 20);
+        let key: Box<str> = token.as_str().into();
+        self.tokens
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(
+                key,
+                TokenSubject::Student {
+                    session_id,
+                    position_id,
+                },
+            );
         StudentToken::new(token)
     }
 
+    #[must_use]
     pub fn lookup(&self, token: &str) -> Option<TokenSubject> {
-        let g = self.inner.lock().unwrap();
-        if let Some(tid) = g.trainer_tokens.get(token) {
-            return Some(TokenSubject::Trainer { trainer_id: tid.clone() });
-        }
-        if let Some((sid, pid)) = g.student_tokens.get(token) {
-            return Some(TokenSubject::Student { session_id: sid.clone(), position_id: pid.clone() });
-        }
-        None
+        self.tokens
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(token)
+            .cloned()
     }
-}
-
-fn random_token(prefix: &str) -> String {
-    let mut rng = rand::rng();
-    let tail = Alphanumeric.sample_string(&mut rng, 20);
-    format!("{prefix}{tail}")
 }
 
 /// Bearer token extractor. Returns `Unauthorized` when the header is missing or invalid.
@@ -83,6 +81,6 @@ impl<S: Send + Sync> FromRequestParts<S> for BearerToken {
             .and_then(|v| v.to_str().ok())
             .ok_or(AppError::Unauthorized)?;
         let token = auth.strip_prefix("Bearer ").ok_or(AppError::Unauthorized)?;
-        Ok(BearerToken(token.to_string()))
+        Ok(Self(token.to_owned()))
     }
 }

@@ -1,7 +1,10 @@
 //! Desktop client HTTP adapter for API requests and command processor descriptors.
 
 use crate::core::command::{HttpCorrelation, HttpRequestSpec};
-use atc_shared::protocol::*;
+use atc_shared::protocol::{
+    CreateSessionResponse, CreateStudentPositionResponse, JoinStudentResponse,
+    StartSessionResponse, TrainerLoginResponse,
+};
 use atc_shared::sector::SectorMetadata;
 use serde::de::DeserializeOwned;
 use thiserror::Error;
@@ -9,23 +12,11 @@ use thiserror::Error;
 #[derive(Debug, Error)]
 pub enum HttpError {
     #[error("transport: {0}")]
-    Transport(String),
+    Transport(#[from] reqwest::Error),
     #[error("status {status}: {body}")]
     Status { status: u16, body: String },
     #[error("parse: {0}")]
-    Parse(String),
-}
-
-impl From<reqwest::Error> for HttpError {
-    fn from(value: reqwest::Error) -> Self {
-        HttpError::Transport(value.to_string())
-    }
-}
-
-impl From<serde_json::Error> for HttpError {
-    fn from(value: serde_json::Error) -> Self {
-        HttpError::Parse(value.to_string())
-    }
+    Parse(#[from] serde_json::Error),
 }
 
 /// Outcome of an HTTP request, paired back to the originating UI command via

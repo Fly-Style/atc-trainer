@@ -7,13 +7,11 @@
 //! effects without performing any real I/O.
 
 use crate::core::state::{AuthState, ClientState};
-use atc_shared::aircraft::{
-    FlightPath, FlightPlan, MovementMode, SquawkMode, WakeTurbulenceCategory,
-};
+use atc_shared::aircraft::FlightPath;
 use atc_shared::ids::{AircraftId, SectorId, SessionId};
 use atc_shared::protocol::{
-    ClientEvent, StudentAircraftChanges, StudentCommand, StudentCommandEnvelope, TrainerCommand,
-    TrainerCommandEnvelope,
+    ClientEvent, SpawnAircraftPayload, StudentAircraftChanges, StudentCommand,
+    StudentCommandEnvelope, TrainerCommand, TrainerCommandEnvelope,
 };
 use atc_shared::role::StudentPositionType;
 
@@ -48,18 +46,7 @@ pub enum AppCommand {
     HandoffAircraft { aircraft_id: AircraftId },
 
     // Trainer operational workflow.
-    SpawnAircraft {
-        callsign: String,
-        aircraft_type: String,
-        wake_turbulence: WakeTurbulenceCategory,
-        flight_plan: FlightPlan,
-        lat_deg: f64,
-        lon_deg: f64,
-        heading_deg: f32,
-        movement_mode: MovementMode,
-        squawk_mode: SquawkMode,
-        initial_path: Option<FlightPath>,
-    },
+    SpawnAircraft(Box<SpawnAircraftPayload>),
     RemoveAircraft { aircraft_id: AircraftId },
     SetActiveRunway { runway: String },
     SetSpeed { aircraft_id: AircraftId, target_speed_kt: f32 },
@@ -182,123 +169,75 @@ pub fn process(state: &mut ClientState, command: AppCommand) -> Vec<SideEffect> 
             state.view.focused_aircraft = None;
             vec![]
         }
-        AppCommand::AssumeAircraft { aircraft_id } => vec![SideEffect::SendWs(ClientEvent::StudentCommand(
-            StudentCommandEnvelope {
-                correlation_id: correlation_id(),
-                command: StudentCommand::AssumeAircraft { aircraft_id },
-            },
-        ))],
-        AppCommand::UpdateAircraft { aircraft_id, changes } => vec![SideEffect::SendWs(
-            ClientEvent::StudentCommand(StudentCommandEnvelope {
-                correlation_id: correlation_id(),
-                command: StudentCommand::UpdateAircraft { aircraft_id, changes },
-            }),
-        )],
-        AppCommand::HandoffAircraft { aircraft_id } => vec![SideEffect::SendWs(
-            ClientEvent::StudentCommand(StudentCommandEnvelope {
-                correlation_id: correlation_id(),
-                command: StudentCommand::HandoffAircraft { aircraft_id },
-            }),
-        )],
-        AppCommand::SpawnAircraft {
-            callsign,
-            aircraft_type,
-            wake_turbulence,
-            flight_plan,
-            lat_deg,
-            lon_deg,
-            heading_deg,
-            movement_mode,
-            squawk_mode,
-            initial_path,
-        } => vec![SideEffect::SendWs(ClientEvent::TrainerCommand(
-            TrainerCommandEnvelope {
-                correlation_id: correlation_id(),
-                command: TrainerCommand::SpawnAircraft {
-                    callsign,
-                    aircraft_type,
-                    wake_turbulence,
-                    flight_plan,
-                    lat_deg,
-                    lon_deg,
-                    heading_deg,
-                    movement_mode,
-                    squawk_mode,
-                    initial_path,
-                },
-            },
-        ))],
-        AppCommand::RemoveAircraft { aircraft_id } => vec![SideEffect::SendWs(
-            ClientEvent::TrainerCommand(TrainerCommandEnvelope {
-                correlation_id: correlation_id(),
-                command: TrainerCommand::RemoveAircraft { aircraft_id },
-            }),
-        )],
-        AppCommand::SetActiveRunway { runway } => vec![SideEffect::SendWs(
-            ClientEvent::TrainerCommand(TrainerCommandEnvelope {
-                correlation_id: correlation_id(),
-                command: TrainerCommand::SetActiveRunway { runway },
-            }),
-        )],
+        AppCommand::AssumeAircraft { aircraft_id } => {
+            student_ws(StudentCommand::AssumeAircraft { aircraft_id })
+        }
+        AppCommand::UpdateAircraft {
+            aircraft_id,
+            changes,
+        } => student_ws(StudentCommand::UpdateAircraft {
+            aircraft_id,
+            changes,
+        }),
+        AppCommand::HandoffAircraft { aircraft_id } => {
+            student_ws(StudentCommand::HandoffAircraft { aircraft_id })
+        }
+        AppCommand::SpawnAircraft(payload) => trainer_ws(TrainerCommand::SpawnAircraft(payload)),
+        AppCommand::RemoveAircraft { aircraft_id } => {
+            trainer_ws(TrainerCommand::RemoveAircraft { aircraft_id })
+        }
+        AppCommand::SetActiveRunway { runway } => {
+            trainer_ws(TrainerCommand::SetActiveRunway { runway })
+        }
         AppCommand::SetSpeed {
             aircraft_id,
             target_speed_kt,
-        } => vec![SideEffect::SendWs(ClientEvent::TrainerCommand(TrainerCommandEnvelope {
-            correlation_id: correlation_id(),
-            command: TrainerCommand::SetSpeed {
-                aircraft_id,
-                target_speed_kt,
-            },
-        }))],
-        AppCommand::SetPath { aircraft_id, path } => vec![SideEffect::SendWs(
-            ClientEvent::TrainerCommand(TrainerCommandEnvelope {
-                correlation_id: correlation_id(),
-                command: TrainerCommand::SetPath { aircraft_id, path },
-            }),
-        )],
-        AppCommand::LaunchPath { aircraft_id } => vec![SideEffect::SendWs(
-            ClientEvent::TrainerCommand(TrainerCommandEnvelope {
-                correlation_id: correlation_id(),
-                command: TrainerCommand::LaunchPath { aircraft_id },
-            }),
-        )],
-        AppCommand::StopGroundAircraft { aircraft_id } => vec![SideEffect::SendWs(
-            ClientEvent::TrainerCommand(TrainerCommandEnvelope {
-                correlation_id: correlation_id(),
-                command: TrainerCommand::StopGroundAircraft { aircraft_id },
-            }),
-        )],
-        AppCommand::TriggerGoAround { aircraft_id } => vec![SideEffect::SendWs(
-            ClientEvent::TrainerCommand(TrainerCommandEnvelope {
-                correlation_id: correlation_id(),
-                command: TrainerCommand::TriggerGoAround { aircraft_id },
-            }),
-        )],
-        AppCommand::TriggerRejectedTakeoff { aircraft_id } => vec![SideEffect::SendWs(
-            ClientEvent::TrainerCommand(TrainerCommandEnvelope {
-                correlation_id: correlation_id(),
-                command: TrainerCommand::TriggerRejectedTakeoff { aircraft_id },
-            }),
-        )],
-        AppCommand::PauseSession => vec![SideEffect::SendWs(ClientEvent::TrainerCommand(
-            TrainerCommandEnvelope {
-                correlation_id: correlation_id(),
-                command: TrainerCommand::PauseSession,
-            },
-        ))],
-        AppCommand::ResumeSession => vec![SideEffect::SendWs(ClientEvent::TrainerCommand(
-            TrainerCommandEnvelope {
-                correlation_id: correlation_id(),
-                command: TrainerCommand::ResumeSession,
-            },
-        ))],
+        } => trainer_ws(TrainerCommand::SetSpeed {
+            aircraft_id,
+            target_speed_kt,
+        }),
+        AppCommand::SetPath { aircraft_id, path } => {
+            trainer_ws(TrainerCommand::SetPath { aircraft_id, path })
+        }
+        AppCommand::LaunchPath { aircraft_id } => {
+            trainer_ws(TrainerCommand::LaunchPath { aircraft_id })
+        }
+        AppCommand::StopGroundAircraft { aircraft_id } => {
+            trainer_ws(TrainerCommand::StopGroundAircraft { aircraft_id })
+        }
+        AppCommand::TriggerGoAround { aircraft_id } => {
+            trainer_ws(TrainerCommand::TriggerGoAround { aircraft_id })
+        }
+        AppCommand::TriggerRejectedTakeoff { aircraft_id } => {
+            trainer_ws(TrainerCommand::TriggerRejectedTakeoff { aircraft_id })
+        }
+        AppCommand::PauseSession => trainer_ws(TrainerCommand::PauseSession),
+        AppCommand::ResumeSession => trainer_ws(TrainerCommand::ResumeSession),
         AppCommand::ClearError => {
             state.last_error = None;
-            vec![]
+            Vec::new()
         }
     }
 }
 
+fn student_ws(command: StudentCommand) -> Vec<SideEffect> {
+    vec![SideEffect::SendWs(ClientEvent::StudentCommand(
+        StudentCommandEnvelope {
+            correlation_id: correlation_id(),
+            command,
+        },
+    ))]
+}
+
+fn trainer_ws(command: TrainerCommand) -> Vec<SideEffect> {
+    vec![SideEffect::SendWs(ClientEvent::TrainerCommand(
+        TrainerCommandEnvelope {
+            correlation_id: correlation_id(),
+            command,
+        },
+    ))]
+}
+
 fn correlation_id() -> String {
-    format!("cli_{}", uuid::Uuid::new_v4().simple())
+    atc_server::sessions::prefixed_id("cli_", 16)
 }
