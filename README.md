@@ -9,6 +9,7 @@ The student display is modeled on IVAO Aurora workflows, while main and co-instr
 - **Design Specification**: [docs/superpowers/specs/design-doc.md](docs/superpowers/specs/design-doc.md) — product boundaries, architecture, data formats, delivery stages, and implementation phases.
 - **Repository & Agent Guidelines**: [AGENTS.md](AGENTS.md) (`CLAUDE.md` symlinks here) — build commands, coding standards, testing conventions, and workflow.
 - **Issue Tracker**: [GitHub Issues](https://github.com/Fly-Style/atc-trainer/issues) ([Epic → Story → Task guide](docs/agents/issue-tracker.md) | [triage labels](docs/agents/triage-labels.md) | [domain docs](docs/agents/domain.md)).
+- **Sample Scenarios**: [docs/scenarios/](docs/scenarios/) — ground exercise TOML examples (`ukbb-ground-sample.toml`, `umms-ground-sample.toml`).
 - **Screenshots**: [docs/screenshots/](docs/screenshots/) — current GPUI sector viewer and host/student admission captures.
 
 ## Implementation Phases
@@ -18,8 +19,8 @@ Each phase maps to a GitHub **Epic** and builds incrementally through the five c
 | Phase | Name | Status | Summary |
 | --- | --- | --- | --- |
 | **Phase 1** | Core app & session bootstrap | **Completed** | GPUI desktop app renders local IVAO Aurora sector packs, hosts an in-app HTTP server, verifies local sector identity, and admits a student. |
-| **Phase 2** | Scenarios & traffic rendering | **Next** | Per-exercise scenario format referencing a specific FIR sector file (initial aircraft, flight plans, separate physical vs. student states), host-to-client state sync, and aircraft/label rendering. |
-| **Phase 3** | Ground anchors & instructor ground movement | Planned | Per-airport extended sector format for ground anchors (`TAXI`, `PUSHBACK_FACING_XXX`, `15 kt`/`30 kt` taxi speeds), visible instructor anchor-route selection, `move`/`stop` commands, finite accel/decel, and occupied-anchor auto-stop. |
+| **Phase 2** | Scenarios & traffic rendering | **Completed** | Per-exercise scenario format referencing a specific FIR sector file (initial aircraft, flight plans, separate physical vs. student states), host-to-client WebSocket state sync, airport auto-selection, and aircraft marker/label rendering. |
+| **Phase 3** | Ground anchors & instructor ground movement | **Next** | Per-airport extended sector format for ground anchors (`TAXI`, `PUSHBACK_FACING_XXX`, `15 kt`/`30 kt` taxi speeds), visible instructor anchor-route selection, `move`/`stop` commands, finite accel/decel, and occupied-anchor auto-stop. |
 | **Phase 4** | Student ground workflow & transfers | Planned | Decoupled student informational marks, right-click label control (`free`/`assumed`/`transferred`), Aurora-style departure/arrival lists, instructor read-only mark visibility, and artificial-neighbor transfers. |
 | **Phase 5** | Multi-instructor & direct-IP session hardening | Planned | Co-instructor join strings and permissions, server last-write-wins conflict handling, disconnect and slot takeover, and direct-IP remote hosting readiness. *(Completes live Stage 1 — Ground.)* |
 | **Phase 6** | Tower operations & core airborne simulation | Planned | `.lnmperf` performance engine (embedded A320, B737, C172 + local import + wake-turbulence fallback; `GS = TAS`), runway ops, airborne heading/altitude/speed commands, and VFR traffic patterns. *(Stage 2 — Tower.)* |
@@ -44,9 +45,10 @@ Requires the Rust toolchain pinned in [rust-toolchain.toml](rust-toolchain.toml)
 # Build the workspace
 cargo build --workspace --locked
 
-# Launch the GPUI desktop app (optionally pass a local Aurora .isc sector file)
+# Launch the GPUI desktop app (optionally pass a local Aurora .isc sector and scenario TOML)
 cargo run --locked -p atc-client
 cargo run --locked -p atc-client -- ukbu-aurora/UKBU.isc
+cargo run --locked -p atc-client -- ukbu-aurora/UKBU.isc --scenario docs/scenarios/ukbb-ground-sample.toml
 
 # Run tests and lints
 cargo test --workspace --locked

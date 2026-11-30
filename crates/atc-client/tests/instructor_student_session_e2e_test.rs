@@ -1,0 +1,460 @@
+use std::fs;
+use std::path::Path;
+use std::time::Duration;
+
+use atc_client::aurora::{self, ScenarioResolveError};
+use atc_client::core::CachedSession;
+use atc_client::host;
+use atc_client::sector_viewer::{student, traffic};
+use atc_shared::aircraft::{LabelControlState, MovementMode, StudentStatus};
+use atc_shared::protocol::ServerEvent;
+use atc_shared::role::Role;
+use atc_shared::scenario::{ScenarioFile, ScenarioValidationError, StandLookupError};
+use atc_shared::session::SessionState;
+
+fn write_synthetic_coast_sector(root: &Path) -> std::path::PathBuf {
+    let manifest = root.join("COAST.isc");
+    let include = root.join("Include");
+    fs::create_dir_all(&include).unwrap();
+    fs::write(&manifest, "[GEO]\nF;zzab.geo\nF;zzxy.geo\n").unwrap();
+    fs::write(
+        include.join("zzab.geo"),
+        "-34.000;-72.000;-33.990;-71.990;RUNWAY;\n",
+    )
+    .unwrap();
+    fs::write(
+        include.join("zzxy.geo"),
+        "-33.000;-71.000;-32.990;-70.990;RUNWAY;\n",
+    )
+    .unwrap();
+    // Stands 100 and 102 are unique; stand 3 appears on two aprons to test disambiguation.
+    fs::write(
+        include.join("zzxy.gts"),
+        concat!(
+            "100;ZZXY;-32.996;-70.995;\n",
+            "102;ZZXY;-32.996;-70.993;\n",
+            "3;ZZXY;-32.994;-70.996;\n",
+            "3;ZZXY;-32.993;-70.994;\n",
+        ),
+    )
+    .unwrap();
+    manifest
+}
+
+fn write_other_sector(root: &Path) -> std::path::PathBuf {
+    let manifest = root.join("OTHER.isc");
+    let include = root.join("Include");
+    fs::create_dir_all(&include).unwrap();
+    fs::write(&manifest, "[GEO]\nF;zzop.geo\n").unwrap();
+    fs::write(
+        include.join("zzop.geo"),
+        "40.000;-3.000;40.010;-2.990;RUNWAY;\n",
+    )
+    .unwrap();
+    manifest
+}
+
+const SYNTHETIC_SCENARIO_TOML: &str = r#"
+scenario_id = "coast_zzxy_gnd"
+name = "Coast Ground"
+sector = "COAST"
+airport = "ZZXY"
+student_position_type = "gnd"
+initial_active_runway = "18"
+metar = "ZZXY 171200Z 18008KT 9999 FEW025 20/12 Q1015"
+
+[[aircraft]]
+aircraft_id = "ac_001"
+callsign = "CST101"
+aircraft_type = "B738"
+wake_turbulence = "M"
+
+[aircraft.flight_plan]
+flight_rules = "ifr"
+departure_airfield = "ZZXY"
+destination_airfield = "ZZAB"
+cruise_altitude_ft = 34000
+route = "DCT"
+
+[aircraft.physical]
+stand = "100"
+heading_deg = 180.0
+movement_mode = "parked"
+squawk_mode = "standby"
+
+[aircraft.student]
+label_control = "assumed"
+status = "cleared"
+assigned_runway = "18"
+
+[[aircraft]]
+aircraft_id = "ac_002"
+callsign = "CST202"
+aircraft_type = "A320"
+wake_turbulence = "M"
+
+[aircraft.flight_plan]
+flight_rules = "ifr"
+departure_airfield = "ZZXY"
+destination_airfield = "ZZCD"
+
+[aircraft.physical]
+stand = "102"
+heading_deg = 180.0
+movement_mode = "parked"
+squawk_mode = "standby"
+
+[aircraft.student]
+label_control = "free"
+status = "none"
+
+[[aircraft]]
+aircraft_id = "ac_003"
+callsign = "CST303"
+aircraft_type = "C172"
+wake_turbulence = "L"
+
+[aircraft.flight_plan]
+flight_rules = "vfr"
+departure_airfield = "ZZXY"
+destination_airfield = "ZZEF"
+
+[aircraft.physical]
+lat = -32.994
+lon = -70.996
+stand = "3"
+heading_deg = 90.0
+movement_mode = "parked"
+squawk_mode = "standby"
+
+[aircraft.student]
+label_control = "transferred"
+status = "pushback"
+assigned_runway = "18"
+"#;
+
+async fn recv_initial_session(
+    ws: &mut atc_client::core::ws::WsSession,
+    expected_role: Role,
+) -> CachedSession {
+    let hello = tokio::time::timeout(Duration::from_secs(3), ws.events.recv())
+        .await
+        .expect("timed out waiting for Hello");
+    match hello {
+        Some(ServerEvent::Hello(payload)) => assert_eq!(payload.role, expected_role),
+        other => panic!("expected Hello for {expected_role:?}, got {other:?}"),
+    }
+
+    let snapshot = tokio::time::timeout(Duration::from_secs(3), ws.events.recv())
+        .await
+        .expect("timed out waiting for initial SessionState");
+    let Some(ServerEvent::SessionState(state)) = snapshot else {
+        panic!("expected initial SessionState snapshot, got {snapshot:?}");
+    };
+    CachedSession::from_snapshot(*state)
+}
+
+#[tokio::test]
+async fn instructor_and_student_sync_synthetic_scenario_and_render_matching_traffic() {
+    // Instructor has a local Aurora sector and a TOML scenario file.
+    let instructor_dir = tempfile::tempdir().unwrap();
+    let instructor_manifest = write_synthetic_coast_sector(instructor_dir.path());
+    let scenario_path = instructor_dir.path().join("coast-zzxy.toml");
+    fs::write(&scenario_path, SYNTHETIC_SCENARIO_TOML).unwrap();
+
+    // Student has an independent local copy of the same Aurora sector and NO scenario file.
+    let student_dir = tempfile::tempdir().unwrap();
+    let student_manifest = write_synthetic_coast_sector(student_dir.path());
+
+    // 1. Instructor loads sector, parses & resolves scenario (unique stands + explicit lat/lon).
+    let instructor_sector = aurora::load(&instructor_manifest).unwrap();
+    let scenario = ScenarioFile::from_path(&scenario_path).unwrap();
+    let (instructor_airport_idx, resolved) = instructor_sector.resolve_scenario(&scenario).unwrap();
+    assert_eq!(instructor_airport_idx, 1);
+    assert_eq!(
+        instructor_sector.airports[instructor_airport_idx].id,
+        "ZZXY"
+    );
+    assert_eq!(resolved.airport_icao, "ZZXY");
+    assert_eq!(resolved.aircraft.len(), 3);
+    assert_eq!(resolved.aircraft[0].physical.lat_deg, -32.996);
+    assert_eq!(resolved.aircraft[0].physical.lon_deg, -70.995);
+    assert_eq!(
+        resolved.aircraft[0].physical.stand_label.as_deref(),
+        Some("100")
+    );
+    assert_eq!(resolved.aircraft[2].physical.lat_deg, -32.994);
+    assert_eq!(resolved.aircraft[2].physical.lon_deg, -70.996);
+    assert_eq!(
+        resolved.aircraft[2].physical.stand_label.as_deref(),
+        Some("3")
+    );
+    assert_eq!(
+        resolved.aircraft[0].physical.movement_mode,
+        MovementMode::Parked
+    );
+    assert_eq!(resolved.aircraft[0].student.status, StudentStatus::Cleared);
+    assert_eq!(
+        resolved.aircraft[0].student.label_control,
+        LabelControlState::Assumed
+    );
+
+    // 2. Instructor starts in-app host and connects to the live WebSocket stream.
+    let info = host::spawn(instructor_sector.identity.clone(), Some(resolved.clone()))
+        .unwrap()
+        .await
+        .unwrap()
+        .unwrap();
+
+    let mut instructor_ws = student::connect_ws(
+        info.address.clone(),
+        info.trainer_token.as_str().to_owned(),
+        info.session_id.clone(),
+    )
+    .await
+    .unwrap();
+    let instructor_session = recv_initial_session(&mut instructor_ws, Role::Trainer).await;
+
+    // 3. Student joins over HTTP, verifies local sector identity, and connects over WebSocket.
+    let student_sector = aurora::load(&student_manifest).unwrap();
+    let normalized_address = student::host_address(&info.address).unwrap();
+    let admission = student::join(normalized_address.clone(), info.join_string.clone())
+        .await
+        .unwrap();
+    assert!(student::matches_sector(
+        &admission,
+        Some(&student_sector.identity)
+    ));
+    assert_eq!(admission.airport_icao.as_deref(), Some("ZZXY"));
+
+    let mut student_ws = student::connect_ws(
+        normalized_address.clone(),
+        admission.student_token.as_str().to_owned(),
+        admission.session_id.clone(),
+    )
+    .await
+    .unwrap();
+    let student_session = recv_initial_session(&mut student_ws, Role::Student).await;
+
+    // 4. Both instructor and student hold identical canonical session state and auto-select ZZXY.
+    assert_eq!(
+        instructor_session.state.airport_icao.as_deref(),
+        Some("ZZXY")
+    );
+    assert_eq!(student_session.state.airport_icao.as_deref(), Some("ZZXY"));
+    assert_eq!(instructor_session.state.name, resolved.name);
+    assert_eq!(student_session.state.name, resolved.name);
+    assert_eq!(
+        instructor_session.state.active_runway,
+        resolved.initial_active_runway
+    );
+    assert_eq!(
+        student_session.state.active_runway,
+        resolved.initial_active_runway
+    );
+    assert_eq!(instructor_session.state.metar, resolved.metar);
+    assert_eq!(student_session.state.metar, resolved.metar);
+    assert_eq!(instructor_session.state.aircraft, resolved.aircraft);
+    assert_eq!(student_session.state.aircraft, resolved.aircraft);
+
+    let (student_airport_idx, student_airport) = student_sector
+        .find_airport(student_session.state.airport_icao.as_deref().unwrap())
+        .expect("student sector should contain ZZXY");
+    assert_eq!(student_airport_idx, 1);
+
+    // 5. Traffic projection, airport filtering, 2-line labels, and colors match on both sides.
+    let instructor_other_airport = &instructor_sector.airports[0];
+    let student_other_airport = &student_sector.airports[0];
+    assert_eq!(
+        traffic::build_render_items(
+            instructor_session.state.airport_icao.as_deref(),
+            instructor_other_airport,
+            &instructor_session.state.aircraft,
+        )
+        .count(),
+        0
+    );
+    assert_eq!(
+        traffic::build_render_items(
+            student_session.state.airport_icao.as_deref(),
+            student_other_airport,
+            &student_session.state.aircraft,
+        )
+        .count(),
+        0
+    );
+
+    let instructor_airport = &instructor_sector.airports[instructor_airport_idx];
+    let instructor_items: Vec<_> = traffic::build_render_items(
+        instructor_session.state.airport_icao.as_deref(),
+        instructor_airport,
+        &instructor_session.state.aircraft,
+    )
+    .collect();
+    let student_items: Vec<_> = traffic::build_render_items(
+        student_session.state.airport_icao.as_deref(),
+        student_airport,
+        &student_session.state.aircraft,
+    )
+    .collect();
+
+    assert_eq!(instructor_items.len(), 3);
+    assert_eq!(student_items.len(), 3);
+    for (inst, stud) in instructor_items.iter().zip(&student_items) {
+        assert_eq!(inst.position_m, stud.position_m);
+        assert_eq!(inst.accent_rgb, stud.accent_rgb);
+        assert_eq!(inst.label_lines(), stud.label_lines());
+    }
+
+    let stand_100 = instructor_airport
+        .stands
+        .iter()
+        .find(|s| s.name == "100")
+        .unwrap();
+    let stand_102 = instructor_airport
+        .stands
+        .iter()
+        .find(|s| s.name == "102")
+        .unwrap();
+    assert_eq!(student_items[0].position_m, stand_100.position);
+    assert_eq!(student_items[1].position_m, stand_102.position);
+    assert_eq!(
+        student_items[2].position_m,
+        student_airport.project_geo(-32.994, -70.996)
+    );
+
+    assert_eq!(
+        student_items[0].label_lines(),
+        ("CST101 B738/M".to_owned(), "ZZAB 18 · CLR".to_owned())
+    );
+    assert_eq!(
+        student_items[1].label_lines(),
+        ("CST202 A320/M".to_owned(), "ZZCD".to_owned())
+    );
+    assert_eq!(
+        student_items[2].label_lines(),
+        ("CST303 C172/L".to_owned(), "ZZEF 18 · PUSH".to_owned())
+    );
+    assert_ne!(student_items[0].accent_rgb, student_items[1].accent_rgb);
+    assert_ne!(student_items[0].accent_rgb, student_items[2].accent_rgb);
+    assert_ne!(student_items[1].accent_rgb, student_items[2].accent_rgb);
+
+    // 6. Zero uncommanded movement while idle on both instructor and student streams.
+    assert!(
+        tokio::time::timeout(Duration::from_millis(250), instructor_ws.events.recv())
+            .await
+            .is_err(),
+        "instructor stream should stay idle without commands"
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(250), student_ws.events.recv())
+            .await
+            .is_err(),
+        "student stream should stay idle without commands"
+    );
+
+    let polled: SessionState = reqwest::Client::new()
+        .get(format!(
+            "{normalized_address}/api/v1/sessions/{}",
+            admission.session_id
+        ))
+        .bearer_auth(admission.student_token.as_str())
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(polled.aircraft, resolved.aircraft);
+
+    drop(student_ws);
+    drop(instructor_ws);
+}
+
+#[tokio::test]
+async fn scenario_resolution_and_student_join_report_clear_errors_on_mismatch_and_ambiguous_stand()
+{
+    let dir = tempfile::tempdir().unwrap();
+    let coast_sector =
+        aurora::load(&write_synthetic_coast_sector(&dir.path().join("coast"))).unwrap();
+    let other_sector = aurora::load(&write_other_sector(&dir.path().join("other"))).unwrap();
+
+    // Sector mismatch.
+    let mut wrong_sector = ScenarioFile::from_toml_str(SYNTHETIC_SCENARIO_TOML).unwrap();
+    wrong_sector.sector = "OTHER".into();
+    let err = coast_sector.resolve_scenario(&wrong_sector).unwrap_err();
+    assert!(
+        matches!(
+            &err,
+            ScenarioResolveError::SectorMismatch { required, open }
+            if required == "OTHER" && open == "COAST"
+        ),
+        "{err}"
+    );
+
+    // Missing airport (must never fall back to any built-in or other airport).
+    let mut missing_airport = ScenarioFile::from_toml_str(SYNTHETIC_SCENARIO_TOML).unwrap();
+    missing_airport.airport = "ZZZZ".into();
+    let err = coast_sector.resolve_scenario(&missing_airport).unwrap_err();
+    assert!(
+        matches!(
+            &err,
+            ScenarioResolveError::MissingAirport { airport, sector }
+            if airport == "ZZZZ" && sector == "COAST"
+        ),
+        "{err}"
+    );
+
+    // Ambiguous stand without explicit lat/lon.
+    let mut ambiguous_stand = ScenarioFile::from_toml_str(SYNTHETIC_SCENARIO_TOML).unwrap();
+    ambiguous_stand.aircraft[2].physical.lat = None;
+    ambiguous_stand.aircraft[2].physical.lon = None;
+    let err = coast_sector.resolve_scenario(&ambiguous_stand).unwrap_err();
+    assert!(
+        matches!(
+            &err,
+            ScenarioResolveError::Validation(ScenarioValidationError::StandLookup {
+                aircraft_id,
+                source: StandLookupError::Ambiguous { stand, count: 2 },
+            }) if aircraft_id == "ac_003" && stand == "3"
+        ),
+        "{err}"
+    );
+    assert!(err.to_string().contains("\"3\""), "{err}");
+
+    // Unknown stand without explicit lat/lon.
+    let mut missing_stand = ScenarioFile::from_toml_str(SYNTHETIC_SCENARIO_TOML).unwrap();
+    missing_stand.aircraft[0].physical.stand = Some("999".into());
+    let err = coast_sector.resolve_scenario(&missing_stand).unwrap_err();
+    assert!(
+        matches!(
+            &err,
+            ScenarioResolveError::Validation(ScenarioValidationError::StandLookup {
+                aircraft_id,
+                source: StandLookupError::NotFound { stand },
+            }) if aircraft_id == "ac_001" && stand == "999"
+        ),
+        "{err}"
+    );
+
+    // Student with mismatched local sector is rejected locally before connecting WS,
+    // and can switch to the matching sector without rejoining.
+    let valid_scenario = ScenarioFile::from_toml_str(SYNTHETIC_SCENARIO_TOML).unwrap();
+    let (_, resolved) = coast_sector.resolve_scenario(&valid_scenario).unwrap();
+    let info = host::spawn(coast_sector.identity.clone(), Some(resolved))
+        .unwrap()
+        .await
+        .unwrap()
+        .unwrap();
+    let admission = student::join(info.address, info.join_string).await.unwrap();
+    assert!(!student::matches_sector(
+        &admission,
+        Some(&other_sector.identity)
+    ));
+    assert!(student::matches_sector(
+        &admission,
+        Some(&coast_sector.identity)
+    ));
+}

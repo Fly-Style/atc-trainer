@@ -12,7 +12,7 @@ use crate::core::{
     ws_base_from_http,
 };
 
-pub(super) fn host_address(address: &str) -> Result<String, &'static str> {
+pub fn host_address(address: &str) -> Result<String, &'static str> {
     let address = address.trim();
     let url = if address.contains("://") {
         reqwest::Url::parse(address)
@@ -34,7 +34,7 @@ pub(super) fn host_address(address: &str) -> Result<String, &'static str> {
     Ok(url.origin().ascii_serialization())
 }
 
-pub(super) async fn join(
+pub async fn join(
     address: String,
     invitation: String,
 ) -> Result<JoinStudentResponse, String> {
@@ -67,7 +67,7 @@ pub(super) async fn join(
         })
 }
 
-pub(super) async fn connect_ws(
+pub async fn connect_ws(
     http_address: String,
     token: String,
     session_id: SessionId,
@@ -82,7 +82,7 @@ pub(super) async fn connect_ws(
     .map_err(|error| format!("Could not connect to the session stream: {error}"))
 }
 
-pub(super) fn matches_sector(
+pub fn matches_sector(
     admission: &JoinStudentResponse,
     local: Option<&SectorIdentity>,
 ) -> bool {
