@@ -156,7 +156,7 @@ async fn recv_initial_session(
 
 #[tokio::test]
 async fn instructor_and_student_sync_synthetic_scenario_and_render_matching_traffic() {
-    // Instructor has a local Aurora sector and a Phase 2 TOML scenario file.
+    // Instructor has a local Aurora sector and a TOML scenario file.
     let instructor_dir = tempfile::tempdir().unwrap();
     let instructor_manifest = write_synthetic_coast_sector(instructor_dir.path());
     let scenario_path = instructor_dir.path().join("coast-zzxy.toml");
