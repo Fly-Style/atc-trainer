@@ -23,9 +23,9 @@ use crate::{
     sector_camera::{MapBounds, SectorCamera},
 };
 
-mod student;
+pub mod student;
 mod text_input;
-mod traffic;
+pub mod traffic;
 
 use text_input::TextInput;
 

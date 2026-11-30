@@ -2,15 +2,15 @@ use atc_shared::aircraft::{AircraftState, LabelControlState};
 
 use crate::aurora::{self, Airport};
 
-pub(super) struct TrafficRenderItem<'a> {
-    pub(super) position_m: [f64; 2],
-    pub(super) accent_rgb: u32,
+pub struct TrafficRenderItem<'a> {
+    pub position_m: [f64; 2],
+    pub accent_rgb: u32,
     aircraft: &'a AircraftState,
 }
 
 impl TrafficRenderItem<'_> {
     #[must_use]
-    pub(super) fn label_lines(&self) -> (String, String) {
+    pub fn label_lines(&self) -> (String, String) {
         let aircraft = self.aircraft;
         let wake_code = aircraft.wake_turbulence.as_code();
         let mut line1 = String::with_capacity(
@@ -58,7 +58,7 @@ const fn control_color(state: LabelControlState) -> u32 {
     }
 }
 
-pub(super) fn build_render_items<'a>(
+pub fn build_render_items<'a>(
     required_airport: Option<&str>,
     viewed_airport: &'a Airport,
     aircraft: &'a [AircraftState],
