@@ -2,6 +2,7 @@ use crate::aircraft::{
     AircraftOrigin, AircraftState, FlightPlan, MovementMode, PhysicalAircraftState, SquawkMode,
     StudentAircraftState, WakeTurbulenceCategory,
 };
+use crate::ground::GroundState;
 use crate::ids::AircraftId;
 use crate::role::StudentPositionType;
 use crate::validation::{is_valid_coordinates, is_valid_squawk};
@@ -56,6 +57,7 @@ pub struct ScenarioPhysicalState {
     pub air_speed_kt: Option<f32>,
     #[serde(default)]
     pub movement_mode: MovementMode,
+    pub ground_state: GroundState,
     #[serde(default)]
     pub squawk_mode: SquawkMode,
     #[serde(default)]
@@ -339,6 +341,11 @@ impl ScenarioAircraft {
                 squawk_mode: physical.squawk_mode,
                 squawk_code: physical.squawk_code.clone(),
                 stand_label: stand.map(str::to_owned),
+                ground_state: physical.ground_state,
+                active_ground_route: Vec::new(),
+                draft_ground_route: Vec::new(),
+                active_pushback: None,
+                auto_stopped_for_occupancy: false,
             },
             student: self.student.clone(),
             draft_path: None,
@@ -373,6 +380,7 @@ departure_airfield = "UKBB"
 destination_airfield = "EGLL"
 
 [aircraft.physical]
+ground_state = "new"
 lat = 50.34
 lon = 30.89
 stand = "1"
@@ -391,6 +399,36 @@ assigned_squawk = "4123"
 
     fn no_stand_lookup(_: &str) -> Result<(f64, f64), StandLookupError> {
         panic!("explicit coordinates should resolve without looking up stands")
+    }
+
+    #[test]
+    fn scenario_requires_ground_state_and_resolves_it_independently_of_student_marks() {
+        let missing = SAMPLE.replacen("ground_state = \"new\"\n", "", 1);
+        let err = ScenarioFile::from_toml_str(&missing).unwrap_err();
+        assert!(err.to_string().contains("missing field `ground_state`"));
+
+        for (declaration, state) in [
+            ("ground_state = \"new\"", GroundState::New),
+            (
+                "ground_state = \"arrived\"\nmovement_mode = \"holding\"",
+                GroundState::Arrived,
+            ),
+            (
+                "ground_state = \"flight\"\nmovement_mode = \"airborne\"\naltitude_ft = 3000",
+                GroundState::Flight,
+            ),
+        ] {
+            let scenario =
+                ScenarioFile::from_toml_str(&SAMPLE.replacen("ground_state = \"new\"", declaration, 1))
+                    .unwrap();
+            let resolved = scenario.resolve(no_stand_lookup).unwrap();
+            assert_eq!(resolved.aircraft[0].physical.ground_state, state);
+            assert_eq!(resolved.aircraft[0].student, scenario.aircraft[0].student);
+            assert!(resolved.aircraft[0].physical.active_ground_route.is_empty());
+            assert!(resolved.aircraft[0].physical.draft_ground_route.is_empty());
+            assert!(resolved.aircraft[0].physical.active_pushback.is_none());
+            assert!(!resolved.aircraft[0].physical.auto_stopped_for_occupancy);
+        }
     }
 
     #[test]
@@ -661,7 +699,8 @@ assigned_squawk = "4123"
         })
         .unwrap();
         assert_eq!(sample.airport_icao, "UKBB");
-        assert_eq!(sample.aircraft.len(), 4);
+        assert_eq!(sample.aircraft.len(), 5);
+        assert_eq!(sample.aircraft[4].physical.ground_state, GroundState::Arrived);
         assert_eq!(
             sample.aircraft[3].physical.stand_label.as_deref(),
             Some("1")
@@ -676,5 +715,13 @@ assigned_squawk = "4123"
         assert_eq!(full.initial_active_runway, "36R");
         assert_eq!(full.aircraft.len(), 20);
         assert_eq!(full.aircraft[0].physical.stand_label.as_deref(), Some("1"));
+
+        let minsk = ScenarioFile::from_toml_str(include_str!(
+            "../../../docs/scenarios/umms-ground-sample.toml"
+        ))
+        .unwrap()
+        .resolve(no_stand_lookup)
+        .unwrap();
+        assert_eq!(minsk.airport_icao, "UMMS");
     }
 }

@@ -7,6 +7,7 @@ pub mod ids;
 pub mod role;
 pub mod session;
 pub mod aircraft;
+pub mod ground;
 pub mod sector;
 pub mod scenario;
 pub mod protocol;
@@ -16,6 +17,10 @@ pub use ids::*;
 pub use role::*;
 pub use session::*;
 pub use aircraft::*;
+pub use ground::{
+    AnchorCapability, AnchorSpeedClass, GroundAnchor, GroundState, PushbackPlan,
+    bounded_corner_fillet_polyline,
+};
 pub use sector::*;
 pub use scenario::*;
 pub use protocol::*;

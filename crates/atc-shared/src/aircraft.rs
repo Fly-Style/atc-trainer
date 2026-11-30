@@ -1,4 +1,5 @@
-use crate::ids::AircraftId;
+use crate::ground::{GroundState, PushbackPlan};
+use crate::ids::{AircraftId, GroundAnchorId};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -135,6 +136,16 @@ pub struct PhysicalAircraftState {
     pub squawk_code: Option<String>,
     #[serde(default)]
     pub stand_label: Option<String>,
+    pub ground_state: GroundState,
+    /// Ordered anchor IDs still to be traversed on the active route.
+    #[serde(default)]
+    pub active_ground_route: Vec<GroundAnchorId>,
+    #[serde(default)]
+    pub draft_ground_route: Vec<GroundAnchorId>,
+    #[serde(default)]
+    pub active_pushback: Option<PushbackPlan>,
+    #[serde(default)]
+    pub auto_stopped_for_occupancy: bool,
 }
 
 /// Student-maintained informational marks and label control state (read-only to instructors).

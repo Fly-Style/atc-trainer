@@ -2,9 +2,10 @@ use crate::aircraft::{
     AircraftState, FlightPath, FlightPlan, LabelControlState, MovementMode, SquawkMode,
     StudentStatus, WakeTurbulenceCategory,
 };
+use crate::ground::{GroundAnchor, deserialize_facing_deg};
 use crate::ids::{
-    AircraftId, ConnectionId, PositionId, SectorId, SessionHash, SessionId, StudentToken,
-    TrainerId, TrainerToken,
+    AircraftId, ConnectionId, GroundAnchorId, PositionId, SectorId, SessionHash, SessionId,
+    StudentToken, TrainerId, TrainerToken,
 };
 use crate::role::{Role, StudentPositionType};
 use crate::session::{SessionState, SessionStatus, SessionSummary};
@@ -40,6 +41,8 @@ pub struct CreateSessionRequest {
     pub metar: Option<String>,
     #[serde(default)]
     pub initial_aircraft: Vec<AircraftState>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ground_anchors: Vec<GroundAnchor>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -216,6 +219,32 @@ pub enum TrainerCommand {
         path: FlightPath,
     },
     LaunchPath {
+        aircraft_id: AircraftId,
+    },
+    MarkClearanceReceived {
+        aircraft_id: AircraftId,
+    },
+    StartPushback {
+        aircraft_id: AircraftId,
+        anchor_id: GroundAnchorId,
+        #[serde(deserialize_with = "deserialize_facing_deg")]
+        facing_deg: u16,
+        with_startup: bool,
+    },
+    ApproveStartup {
+        aircraft_id: AircraftId,
+    },
+    SetGroundRoute {
+        aircraft_id: AircraftId,
+        anchor_ids: Vec<GroundAnchorId>,
+    },
+    MoveGroundAircraft {
+        aircraft_id: AircraftId,
+    },
+    MarkDepReady {
+        aircraft_id: AircraftId,
+    },
+    MarkShutdown {
         aircraft_id: AircraftId,
     },
     StopGroundAircraft {

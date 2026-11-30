@@ -6,6 +6,7 @@ use atc_shared::aircraft::{
     AircraftOrigin, AircraftState, FlightPath, LabelControlState, MovementMode, PathPoint,
     PhysicalAircraftState, StudentAircraftState, TargetAltitude,
 };
+use atc_shared::ground::GroundState;
 use atc_shared::ids::{AircraftId, SessionId};
 use atc_shared::protocol::{
     AircraftEventPayload, AircraftRemovedPayload, ClientEvent, ServerEvent, SpawnAircraftPayload,
@@ -142,6 +143,15 @@ fn handle_trainer_command(
             emit.finish(actor, "launch_path", "movement started");
             Ok(())
         }
+        TrainerCommand::MarkClearanceReceived { .. }
+        | TrainerCommand::StartPushback { .. }
+        | TrainerCommand::ApproveStartup { .. }
+        | TrainerCommand::SetGroundRoute { .. }
+        | TrainerCommand::MoveGroundAircraft { .. }
+        | TrainerCommand::MarkDepReady { .. }
+        | TrainerCommand::MarkShutdown { .. } => Err(AppError::BadRequest(
+            "Phase 3 ground commands are not available yet".into(),
+        )),
         TrainerCommand::StopGroundAircraft { aircraft_id } => {
             let emit = {
                 let mut rec = lock_session(arc)?;
@@ -255,6 +265,15 @@ fn spawn_aircraft(
                 squawk_mode,
                 squawk_code: None,
                 stand_label: None,
+                ground_state: if movement_mode == MovementMode::Airborne {
+                    GroundState::Flight
+                } else {
+                    GroundState::New
+                },
+                active_ground_route: Vec::new(),
+                draft_ground_route: Vec::new(),
+                active_pushback: None,
+                auto_stopped_for_occupancy: false,
             },
             student: StudentAircraftState::default(),
             draft_path: initial_path,

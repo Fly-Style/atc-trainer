@@ -21,6 +21,7 @@ destination_airfield = "AAAW"
 route = "VFR WESTBOUND DEPARTURE"
 
 [aircraft.physical]
+ground_state = "new"
 lat = 55.99625
 lon = 23.99418805
 stand = "stand_1"
@@ -40,6 +41,7 @@ destination_airfield = "AAAN"
 route = "NORTH1B"
 
 [aircraft.physical]
+ground_state = "new"
 lat = 55.997083333
 lon = 23.99418805
 stand = "stand_2"
@@ -65,6 +67,7 @@ destination_airfield = "AAAE"
 route = "EAST1B"
 
 [aircraft.physical]
+ground_state = "new"
 lat = 55.997916667
 lon = 23.99418805
 stand = "stand_3"
@@ -90,6 +93,7 @@ destination_airfield = "AAAS"
 route = "SOUTH1B"
 
 [aircraft.physical]
+ground_state = "pushback"
 lat = 55.99875
 lon = 23.99418805
 stand = "stand_4"
@@ -116,6 +120,7 @@ destination_airfield = "AAAW"
 route = "WEST1B"
 
 [aircraft.physical]
+ground_state = "new"
 lat = 55.999583333
 lon = 23.99418805
 stand = "stand_5"
@@ -135,6 +140,7 @@ destination_airfield = "AAAW"
 route = "VFR WESTBOUND DEPARTURE"
 
 [aircraft.physical]
+ground_state = "new"
 lat = 56.000416667
 lon = 23.99418805
 stand = "stand_6"

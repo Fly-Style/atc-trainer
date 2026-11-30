@@ -196,6 +196,7 @@ departure_airfield = "ZZXY"
 destination_airfield = "ZZAB"
 
 [aircraft.physical]
+ground_state = "new"
 stand = "100"
 heading_deg = 180.0
 movement_mode = "parked"
@@ -217,6 +218,7 @@ departure_airfield = "ZZXY"
 destination_airfield = "ZZCD"
 
 [aircraft.physical]
+ground_state = "new"
 lat = -32.994
 lon = -70.996
 stand = "3"
