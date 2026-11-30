@@ -1,16 +1,24 @@
 use std::{cell::Cell, path::PathBuf, rc::Rc, sync::Arc};
 
-use atc_shared::protocol::JoinStudentResponse;
-use atc_shared::scenario::{ResolvedScenario, ScenarioFile};
+use atc_shared::{
+    ids::SessionId,
+    protocol::{JoinStudentResponse, ServerEvent},
+    scenario::{ResolvedScenario, ScenarioFile},
+};
 use gpui::{
     actions, canvas, div, fill, point, prelude::*, px, rgb, size, App, Application, Bounds,
     Context, Entity, FocusHandle, Focusable, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent,
     MouseMoveEvent, PathBuilder, PathPromptOptions, Pixels, Point, ScrollHandle, ScrollWheelEvent,
-    SharedString, Size, TextRun, TitlebarOptions, Window, WindowBounds, WindowOptions,
+    SharedString, Size, Task, TextRun, TitlebarOptions, Window, WindowBounds, WindowOptions,
 };
+use tokio::sync::oneshot;
 
 use crate::{
     aurora::{self, Airport, Anchor, LabelKind, Sector},
+    core::{
+        ws::{WsCommandSender, WsSession},
+        CachedSession,
+    },
     host::{self, HostInfo},
     sector_camera::{MapBounds, SectorCamera},
 };
@@ -42,7 +50,7 @@ actions!(
     ]
 );
 
-pub fn run(path: Option<PathBuf>) {
+pub fn run(path: Option<PathBuf>, scenario_path: Option<PathBuf>) {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .enable_all()
@@ -93,10 +101,15 @@ pub fn run(path: Option<PathBuf>) {
                         drag_from: None,
                         busy: false,
                         error: None,
+                        pending_scenario: scenario_path,
                         scenario: None,
                         hosting: false,
                         host: None,
                         student: None,
+                        session: None,
+                        ws_handle: None,
+                        ws_task: None,
+                        ws_connected: false,
                         http_runtime,
                     };
                     if let Some(path) = path {
@@ -114,6 +127,18 @@ pub fn run(path: Option<PathBuf>) {
     }
 }
 
+struct WsHandle {
+    // Field order matters: dropping `_close` first signals a clean WebSocket close frame
+    // before `_commands` drops the command channel.
+    _close: oneshot::Sender<()>,
+    _commands: WsCommandSender,
+}
+
+enum TrafficSource {
+    Session(Arc<CachedSession>),
+    Scenario(Arc<ResolvedScenario>),
+}
+
 struct SectorViewer {
     focus: FocusHandle,
     sector: Option<(SharedString, Arc<Sector>)>,
@@ -125,10 +150,15 @@ struct SectorViewer {
     drag_from: Option<Point<Pixels>>,
     busy: bool,
     error: Option<String>,
+    pending_scenario: Option<PathBuf>,
     scenario: Option<Arc<ResolvedScenario>>,
     hosting: bool,
     host: Option<HostInfo>,
     student: Option<StudentMode>,
+    session: Option<Arc<CachedSession>>,
+    ws_handle: Option<WsHandle>,
+    ws_task: Option<Task<()>>,
+    ws_connected: bool,
     http_runtime: Result<tokio::runtime::Handle, String>,
 }
 
@@ -137,7 +167,10 @@ enum StudentMode {
         address: Entity<TextInput>,
         invitation: Entity<TextInput>,
     },
-    Admitted(JoinStudentResponse),
+    Admitted {
+        address: String,
+        admission: JoinStudentResponse,
+    },
 }
 
 impl SectorViewer {
@@ -225,8 +258,15 @@ impl SectorViewer {
                         viewer.sector = Some((file_name, Arc::new(sector)));
                         viewer.scenario = None;
                         viewer.select(0, cx);
-                        // Evidence hook: host immediately after load for screenshots.
-                        if std::env::var_os("ATC_AUTO_HOST").is_some_and(|value| value == "1") {
+                        if viewer.joined_student().is_some() {
+                            viewer.pending_scenario = None;
+                            viewer.connect_student_ws_if_ready(cx);
+                        } else if let Some(scenario_path) = viewer.pending_scenario.take() {
+                            viewer.load_scenario(scenario_path, cx);
+                        } else if std::env::var_os("ATC_AUTO_HOST")
+                            .is_some_and(|value| value == "1")
+                        {
+                            // Evidence hook: host immediately after load for screenshots.
                             viewer.host_session(cx);
                         }
                     }
@@ -260,6 +300,13 @@ impl SectorViewer {
                     Ok((airport, scenario)) => {
                         viewer.scenario = Some(Arc::new(scenario));
                         viewer.select(airport, cx);
+                        if viewer.host.is_none()
+                            && !viewer.hosting
+                            && viewer.student.is_none()
+                            && std::env::var_os("ATC_AUTO_HOST").is_some_and(|value| value == "1")
+                        {
+                            viewer.host_session(cx);
+                        }
                     }
                     Err(error) => {
                         viewer.error = Some(format!("Could not load scenario. {error}"));
@@ -269,6 +316,136 @@ impl SectorViewer {
             });
         })
         .detach();
+    }
+
+    fn select_airport_icao(&mut self, icao: &str, cx: &mut Context<Self>) -> bool {
+        let Some((_, sector)) = self.sector.as_ref() else {
+            return false;
+        };
+        if let Some((index, _)) = sector.find_airport(icao) {
+            if self.selected != index {
+                self.select(index, cx);
+            }
+            true
+        } else {
+            self.error = Some(format!(
+                "Session requires airport {icao}, which is not in sector {}.",
+                sector.identity.name
+            ));
+            cx.notify();
+            false
+        }
+    }
+
+    fn apply_server_event(&mut self, event: ServerEvent, cx: &mut Context<Self>) {
+        let (changed, airport_icao) = apply_cached_event(&mut self.session, event);
+        if let Some(icao) = airport_icao {
+            self.select_airport_icao(&icao, cx);
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
+    fn connect_session_ws(
+        &mut self,
+        address: String,
+        token: String,
+        session_id: SessionId,
+        cx: &mut Context<Self>,
+    ) {
+        self.ws_handle = None;
+        self.ws_task = None;
+        self.ws_connected = false;
+        self.session = None;
+        let runtime = match &self.http_runtime {
+            Ok(runtime) => runtime,
+            Err(error) => {
+                self.error = Some(format!("Could not start the network runtime. {error}"));
+                cx.notify();
+                return;
+            }
+        };
+
+        let connect = runtime.spawn(student::connect_ws(address, token, session_id));
+        self.ws_task = Some(cx.spawn(async move |this, cx| {
+            let result = connect.await;
+            let mut events = match result {
+                Ok(Ok(WsSession {
+                    events,
+                    commands,
+                    _close,
+                })) => {
+                    let ok = this.update(cx, |viewer, cx| {
+                        viewer.ws_handle = Some(WsHandle {
+                            _close,
+                            _commands: commands,
+                        });
+                        viewer.ws_connected = true;
+                        cx.notify();
+                    });
+                    if ok.is_err() {
+                        return;
+                    }
+                    events
+                }
+                Ok(Err(error)) => {
+                    let _ = this.update(cx, |viewer, cx| {
+                        viewer.ws_connected = false;
+                        viewer.ws_task = None;
+                        viewer.error = Some(error);
+                        cx.notify();
+                    });
+                    return;
+                }
+                Err(_) => {
+                    let _ = this.update(cx, |viewer, cx| {
+                        viewer.ws_connected = false;
+                        viewer.ws_task = None;
+                        viewer.error =
+                            Some("The session stream connection stopped unexpectedly.".into());
+                        cx.notify();
+                    });
+                    return;
+                }
+            };
+
+            while let Some(event) = events.recv().await {
+                if this
+                    .update(cx, |viewer, cx| viewer.apply_server_event(event, cx))
+                    .is_err()
+                {
+                    return;
+                }
+            }
+
+            let _ = this.update(cx, |viewer, cx| {
+                viewer.ws_connected = false;
+                viewer.ws_handle = None;
+                viewer.ws_task = None;
+                if viewer.host.is_some() || viewer.joined_student().is_some() {
+                    viewer.error = Some("Disconnected from the session stream.".into());
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    fn connect_student_ws_if_ready(&mut self, cx: &mut Context<Self>) {
+        if self.ws_task.is_some() {
+            return;
+        }
+        let Some(StudentMode::Admitted { address, admission }) = &self.student else {
+            return;
+        };
+        let local = self.sector.as_ref().map(|(_, sector)| &sector.identity);
+        if !student::matches_sector(admission, local) {
+            return;
+        }
+        let address = address.clone();
+        let token = admission.student_token.as_str().to_owned();
+        let session_id = admission.session_id.clone();
+        self.connect_session_ws(address, token, session_id, cx);
     }
 
     fn host_session(&mut self, cx: &mut Context<Self>) {
@@ -297,7 +474,13 @@ impl SectorViewer {
             let _ = this.update(cx, |viewer, cx| {
                 viewer.hosting = false;
                 match result {
-                    Ok(Ok(info)) => viewer.host = Some(info),
+                    Ok(Ok(info)) => {
+                        let address = info.address.clone();
+                        let token = info.trainer_token.as_str().to_owned();
+                        let session_id = info.session_id.clone();
+                        viewer.host = Some(info);
+                        viewer.connect_session_ws(address, token, session_id, cx);
+                    }
                     Ok(Err(error)) => {
                         viewer.error = Some(format!("Could not start the session server. {error}"));
                     }
@@ -418,15 +601,18 @@ impl SectorViewer {
         self.error = None;
         cx.notify();
 
-        let request = runtime.spawn(student::join(address, invitation));
+        let request = runtime.spawn(student::join(address.clone(), invitation));
         cx.spawn_in(window, async move |this, cx| {
             let result = request.await;
             let _ = this.update_in(cx, |viewer, window, cx| {
                 viewer.busy = false;
                 match result {
                     Ok(Ok(admission)) => {
-                        viewer.student = Some(StudentMode::Admitted(admission));
+                        viewer.scenario = None;
+                        viewer.pending_scenario = None;
+                        viewer.student = Some(StudentMode::Admitted { address, admission });
                         viewer.focus.focus(window);
+                        viewer.connect_student_ws_if_ready(cx);
                     }
                     Ok(Err(error)) => viewer.error = Some(error),
                     Err(_) => viewer.error = Some("The join request stopped unexpectedly.".into()),
@@ -438,7 +624,7 @@ impl SectorViewer {
     }
 
     fn joined_student(&self) -> Option<&JoinStudentResponse> {
-        let Some(StudentMode::Admitted(admission)) = &self.student else {
+        let Some(StudentMode::Admitted { admission, .. }) = &self.student else {
             return None;
         };
         let local = self.sector.as_ref().map(|(_, sector)| &sector.identity);
@@ -506,7 +692,7 @@ impl SectorViewer {
                             }),
                     );
             }
-            Some(StudentMode::Admitted(admission)) if self.joined_student().is_none() => {
+            Some(StudentMode::Admitted { admission, .. }) if self.joined_student().is_none() => {
                 let description = match &self.sector {
                     Some((name, _)) => format!(
                         "{name} does not match the host’s sector. Choose the matching Aurora .isc file."
@@ -708,7 +894,15 @@ impl Render for SectorViewer {
         let map_bounds = self.airport_bounds;
         let canvas_bounds = Rc::clone(&self.canvas_bounds);
         let camera = self.camera;
-        let scenario = self.student.is_none().then(|| self.scenario.clone()).flatten();
+        let traffic_source = if let Some(session) = &self.session {
+            Some(TrafficSource::Session(Arc::clone(session)))
+        } else if self.student.is_none() {
+            self.scenario
+                .as_ref()
+                .map(|scenario| TrafficSource::Scenario(Arc::clone(scenario)))
+        } else {
+            None
+        };
         let map = canvas(
             move |bounds, _, _| canvas_bounds.set(bounds),
             move |bounds, _, window, cx| {
@@ -720,12 +914,19 @@ impl Render for SectorViewer {
                         bounds.origin + point(px(x as f32), px(y as f32))
                     };
                     paint_airport(airport, anchors_visible, project, bounds, window, cx);
-                    if let Some(scenario) = &scenario {
-                        let traffic = traffic::build_render_items(
-                            Some(&scenario.airport_icao),
-                            airport,
-                            &scenario.aircraft,
-                        );
+                    if let Some(source) = &traffic_source {
+                        let (required_airport, aircraft) = match source {
+                            TrafficSource::Session(session) => (
+                                session.state.airport_icao.as_deref(),
+                                session.state.aircraft.as_slice(),
+                            ),
+                            TrafficSource::Scenario(scenario) => (
+                                Some(scenario.airport_icao.as_str()),
+                                scenario.aircraft.as_slice(),
+                            ),
+                        };
+                        let traffic =
+                            traffic::build_render_items(required_airport, airport, aircraft);
                         paint_aircraft(traffic, project, bounds, window, cx);
                     }
                 }
@@ -843,12 +1044,18 @@ impl Render for SectorViewer {
             .when(
                 self.sector.is_some()
                     && self.student.is_none()
-                    && (self.scenario.is_some() || (self.host.is_none() && !self.hosting)),
+                    && self.host.is_none()
+                    && !self.hosting,
                 |root| root.child(self.render_scenario_row(cx)),
             )
             .when_some(self.host.as_ref(), |root, info| {
                 let address = info.address.clone();
                 let join_string = info.join_string.clone();
+                let summary = session_summary(
+                    self.session.as_deref(),
+                    self.ws_connected,
+                    self.ws_task.is_some(),
+                );
                 root.child(
                     div()
                         .flex()
@@ -862,6 +1069,7 @@ impl Render for SectorViewer {
                         .border_b_1()
                         .border_color(rgb(BORDER))
                         .child(div().text_color(rgb(MUTED)).child("HOSTING"))
+                        .child(div().text_color(rgb(MUTED)).child(summary))
                         .child(div().child(info.address.clone()))
                         .child(
                             toolbar_button("copy-address", "Copy Address").on_click(cx.listener(
@@ -886,8 +1094,25 @@ impl Render for SectorViewer {
                 )
             })
             .when_some(self.joined_student(), |root, admission| {
-                root.child(div().px_3().py_2().bg(rgb(PANEL)).text_color(rgb(MUTED))
-                    .child(format!("Joined as Student · {}", admission.sector_name)))
+                let summary = session_summary(
+                    self.session.as_deref(),
+                    self.ws_connected,
+                    self.ws_task.is_some(),
+                );
+                root.child(
+                    div()
+                        .px_3()
+                        .py_2()
+                        .flex_shrink_0()
+                        .bg(rgb(PANEL))
+                        .border_b_1()
+                        .border_color(rgb(BORDER))
+                        .text_color(rgb(MUTED))
+                        .child(format!(
+                            "Joined as Student · {} · {}",
+                            admission.sector_name, summary
+                        )),
+                )
             })
             .children(
                 self.error
@@ -945,6 +1170,52 @@ impl Render for SectorViewer {
                         .child("Drag or Shift+arrows to pan · Scroll or +/− to zoom · ↑/↓ to change airport"),
                 )
             })
+    }
+}
+
+fn apply_cached_event(
+    session: &mut Option<Arc<CachedSession>>,
+    event: ServerEvent,
+) -> (bool, Option<String>) {
+    match event {
+        ServerEvent::SessionState(snapshot) => {
+            let airport = snapshot.airport_icao.clone();
+            if let Some(existing) = session.as_mut() {
+                Arc::make_mut(existing).state = *snapshot;
+            } else {
+                *session = Some(Arc::new(CachedSession::from_snapshot(*snapshot)));
+            }
+            (true, airport)
+        }
+        ServerEvent::Hello(_) | ServerEvent::CommandRejected(_) | ServerEvent::SystemNotice(_) => {
+            (false, None)
+        }
+        other => {
+            let changed = session
+                .as_mut()
+                .is_some_and(|existing| Arc::make_mut(existing).apply_event(&other));
+            (changed, None)
+        }
+    }
+}
+
+#[must_use]
+fn session_summary(
+    session: Option<&CachedSession>,
+    connected: bool,
+    connecting: bool,
+) -> SharedString {
+    if let Some(session) = session {
+        let count = session.state.aircraft.len();
+        return match session.state.airport_icao.as_deref() {
+            Some(icao) if !icao.is_empty() => format!("{icao} · {count} aircraft").into(),
+            _ => format!("{count} aircraft").into(),
+        };
+    }
+    if connected || connecting {
+        SharedString::new_static("Connecting…")
+    } else {
+        SharedString::new_static("Disconnected")
     }
 }
 
@@ -1096,13 +1367,21 @@ fn paint_aircraft<'a>(
                 .shape_line(text.into(), font_size, &[run], None)
         };
         let top = shape(first_line, px(11.0), color);
-        let bottom = shape(second_line, px(10.0), rgb(TEXT));
+        let bottom = (!second_line.is_empty()).then(|| shape(second_line, px(10.0), rgb(TEXT)));
         let line_height = px(12.0);
+        let text_width = bottom
+            .as_ref()
+            .map_or(top.width, |line| top.width.max(line.width));
         let dimensions = size(
-            top.width.max(bottom.width) + px(8.0),
-            line_height * 2.0 + px(4.0),
+            text_width + px(11.0),
+            if bottom.is_some() {
+                line_height * 2.0 + px(4.0)
+            } else {
+                line_height + px(4.0)
+            },
         );
-        let Some(label) = label_placement(position, dimensions, px(7.0), bounds, &occupied) else {
+        let Some(label) = traffic_label_placement(position, dimensions, px(7.0), bounds, &occupied)
+        else {
             continue;
         };
         occupied.push(label);
@@ -1111,14 +1390,23 @@ fn paint_aircraft<'a>(
                 .border_widths(px(1.0))
                 .border_color(rgb(BORDER)),
         );
-        let text_origin = label.origin + point(px(4.0), px(2.0));
+        window.paint_quad(fill(
+            Bounds::new(
+                label.origin + point(px(1.0), px(1.0)),
+                size(px(2.0), label.size.height - px(2.0)),
+            ),
+            color,
+        ));
+        let text_origin = label.origin + point(px(6.0), px(2.0));
         let _ = top.paint(text_origin, line_height, window, cx);
-        let _ = bottom.paint(
-            text_origin + point(px(0.0), line_height),
-            line_height,
-            window,
-            cx,
-        );
+        if let Some(bottom) = bottom {
+            let _ = bottom.paint(
+                text_origin + point(px(0.0), line_height),
+                line_height,
+                window,
+                cx,
+            );
+        }
     }
 }
 
@@ -1276,6 +1564,50 @@ fn paint_labels(
     }
 }
 
+fn traffic_label_placement(
+    anchor: Point<Pixels>,
+    dimensions: Size<Pixels>,
+    gap: Pixels,
+    map: Bounds<Pixels>,
+    occupied: &[Bounds<Pixels>],
+) -> Option<Bounds<Pixels>> {
+    if dimensions.height > map.size.height || dimensions.width > map.size.width {
+        return None;
+    }
+    let half_w = dimensions.width / 2.0;
+    let half_h = dimensions.height / 2.0;
+    let cx = anchor
+        .x
+        .clamp(map.origin.x + half_w, map.bottom_right().x - half_w)
+        - half_w;
+    let cy = anchor
+        .y
+        .clamp(map.origin.y + half_h, map.bottom_right().y - half_h)
+        - half_h;
+    let right_x = anchor.x + gap;
+    let left_x = anchor.x - gap - dimensions.width;
+    let above_y = anchor.y - gap - dimensions.height;
+    let below_y = anchor.y + gap;
+
+    [
+        point(right_x, cy),
+        point(left_x, cy),
+        point(cx, above_y),
+        point(cx, below_y),
+        point(right_x, above_y),
+        point(left_x, above_y),
+        point(right_x, below_y),
+        point(left_x, below_y),
+    ]
+    .into_iter()
+    .map(|origin| Bounds::new(origin, dimensions))
+    .find(|candidate| {
+        map.contains(&candidate.origin)
+            && map.contains(&candidate.bottom_right())
+            && !occupied.iter().any(|other| candidate.intersects(other))
+    })
+}
+
 fn label_placement(
     anchor: Point<Pixels>,
     dimensions: Size<Pixels>,
@@ -1304,6 +1636,13 @@ fn label_placement(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use atc_shared::{
+        ids::{ConnectionId, SectorId, SessionHash},
+        protocol::{HelloPayload, SessionUpdatedPayload},
+        role::Role,
+        session::{SessionState, SessionStatus},
+    };
+    use time::OffsetDateTime;
 
     #[test]
     fn hover_picks_the_closest_visible_anchor_and_clears_off_target() {
@@ -1348,5 +1687,98 @@ mod tests {
         let bottom_label = label_placement(bottom, dimensions, px(4.), map, &[]).unwrap();
         assert_eq!(bottom_label.bottom_right().y, px(100.));
         assert!(label_placement(top, size(px(101.), px(12.)), px(4.), map, &[]).is_none());
+    }
+
+    #[test]
+    fn traffic_labels_place_adjacent_parked_aircraft_without_overlapping() {
+        let map = Bounds::new(point(px(0.), px(0.)), size(px(800.), px(600.)));
+        let anchors = [
+            point(px(442.), px(300.)),
+            point(px(421.), px(300.)),
+            point(px(400.), px(300.)),
+        ];
+        let dimensions = size(px(96.), px(28.));
+        let marker_radius = px(4.);
+        let mut occupied: Vec<_> = anchors
+            .iter()
+            .map(|anchor| dot_bounds(*anchor, marker_radius))
+            .collect();
+
+        let mut placed = Vec::new();
+        for anchor in anchors {
+            let label = traffic_label_placement(anchor, dimensions, px(7.), map, &occupied)
+                .expect("adjacent parked aircraft should each receive a non-overlapping label");
+            for existing in &occupied {
+                assert!(!label.intersects(existing));
+            }
+            occupied.push(label);
+            placed.push(label);
+        }
+        assert_eq!(placed.len(), 3);
+    }
+
+    #[test]
+    fn apply_cached_event_tracks_snapshots_updates_and_summary() {
+        let mut session = None;
+        assert_eq!(
+            session_summary(session.as_deref(), false, true),
+            "Connecting…"
+        );
+        assert_eq!(
+            session_summary(session.as_deref(), false, false),
+            "Disconnected"
+        );
+
+        let (changed, airport) = apply_cached_event(
+            &mut session,
+            ServerEvent::Hello(HelloPayload {
+                connection_id: ConnectionId::new("conn_1"),
+                role: Role::Student,
+            }),
+        );
+        assert!(!changed);
+        assert_eq!(airport, None);
+        assert!(session.is_none());
+
+        let snapshot = SessionState {
+            session_id: SessionId::new("sess_1"),
+            name: "Coast Ground".into(),
+            sector_id: SectorId::new("aurora-coast"),
+            sector_name: "COAST".into(),
+            airport_icao: Some("ZZXY".into()),
+            session_hash: SessionHash::new("join-123456"),
+            status: SessionStatus::WaitingForStudent,
+            active_runway: "18".into(),
+            metar: String::new(),
+            trainers: Vec::new(),
+            student_position: None,
+            aircraft: Vec::new(),
+            server_time: OffsetDateTime::UNIX_EPOCH,
+            revision: 1,
+        };
+        let (changed, airport) =
+            apply_cached_event(&mut session, ServerEvent::SessionState(Box::new(snapshot)));
+        assert!(changed);
+        assert_eq!(airport.as_deref(), Some("ZZXY"));
+        assert_eq!(
+            session_summary(session.as_deref(), true, true),
+            "ZZXY · 0 aircraft"
+        );
+
+        let (changed, airport) = apply_cached_event(
+            &mut session,
+            ServerEvent::SessionUpdated(SessionUpdatedPayload {
+                status: Some(SessionStatus::Running),
+                active_runway: Some("36".into()),
+                revision: 2,
+            }),
+        );
+        assert!(changed);
+        assert_eq!(airport, None);
+        assert_eq!(
+            session.as_ref().unwrap().state.status,
+            SessionStatus::Running
+        );
+        assert_eq!(session.as_ref().unwrap().state.active_runway, "36");
     }
 }
