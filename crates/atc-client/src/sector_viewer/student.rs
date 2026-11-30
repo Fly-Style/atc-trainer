@@ -1,12 +1,16 @@
 use std::time::Duration;
 
 use atc_shared::{
-    ids::SessionHash,
+    ids::{SessionHash, SessionId},
     protocol::{ApiError, JoinStudentRequest, JoinStudentResponse},
     sector::SectorIdentity,
 };
 
-use crate::core::http::{HttpClient, HttpError};
+use crate::core::{
+    http::{HttpClient, HttpError},
+    ws::{self, WsSession},
+    ws_base_from_http,
+};
 
 pub(super) fn host_address(address: &str) -> Result<String, &'static str> {
     let address = address.trim();
@@ -63,6 +67,21 @@ pub(super) async fn join(
         })
 }
 
+pub(super) async fn connect_ws(
+    http_address: String,
+    token: String,
+    session_id: SessionId,
+) -> Result<WsSession, String> {
+    let ws_base = ws_base_from_http(&http_address).map_err(str::to_owned)?;
+    tokio::time::timeout(
+        Duration::from_secs(15),
+        ws::open(&ws_base, &token, &session_id),
+    )
+    .await
+    .map_err(|_| "Timed out connecting to the session stream.".to_owned())?
+    .map_err(|error| format!("Could not connect to the session stream: {error}"))
+}
+
 pub(super) fn matches_sector(
     admission: &JoinStudentResponse,
     local: Option<&SectorIdentity>,
@@ -72,9 +91,16 @@ pub(super) fn matches_sector(
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
+    use crate::aurora;
+    use crate::core::CachedSession;
     use crate::host;
+    use crate::sector_viewer::traffic;
     use atc_shared::ids::SectorId;
+    use atc_shared::protocol::ServerEvent;
+    use atc_shared::scenario::ScenarioFile;
 
     #[test]
     fn join_address_accepts_a_bare_host_or_copied_url() {
@@ -125,6 +151,176 @@ mod tests {
             join(address, invitation).await.unwrap_err(),
             "The student position is already occupied."
         );
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn connect_ws_streams_canonical_scenario_state_to_host_and_student_without_local_scenario(
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let manifest = dir.path().join("COAST.isc");
+        let include = dir.path().join("Include");
+        fs::create_dir(&include).unwrap();
+        fs::write(&manifest, "[GEO]\nF;zzxy.geo\n").unwrap();
+        fs::write(
+            include.join("zzxy.geo"),
+            "-33.000;-71.000;-32.990;-70.990;RUNWAY;\n",
+        )
+        .unwrap();
+        fs::write(
+            include.join("zzxy.gts"),
+            "100;ZZXY;-32.996;-70.995;\n3;ZZXY;-32.994;-70.996;\n3;ZZXY;-32.993;-70.994;\n",
+        )
+        .unwrap();
+        let sector = aurora::load(&manifest).unwrap();
+
+        let scenario = ScenarioFile::from_toml_str(
+            r#"
+scenario_id = "coast_zzxy_gnd"
+name = "Coast Ground"
+sector = "COAST"
+airport = "ZZXY"
+student_position_type = "gnd"
+initial_active_runway = "18"
+
+[[aircraft]]
+aircraft_id = "ac_1"
+callsign = "CST101"
+aircraft_type = "B738"
+wake_turbulence = "M"
+
+[aircraft.flight_plan]
+flight_rules = "ifr"
+departure_airfield = "ZZXY"
+destination_airfield = "ZZAB"
+
+[aircraft.physical]
+stand = "100"
+heading_deg = 180.0
+movement_mode = "parked"
+
+[aircraft.student]
+label_control = "assumed"
+status = "cleared"
+assigned_runway = "18"
+
+[[aircraft]]
+aircraft_id = "ac_2"
+callsign = "CST202"
+aircraft_type = "A320"
+wake_turbulence = "M"
+
+[aircraft.flight_plan]
+flight_rules = "ifr"
+departure_airfield = "ZZXY"
+destination_airfield = "ZZCD"
+
+[aircraft.physical]
+lat = -32.994
+lon = -70.996
+stand = "3"
+heading_deg = 90.0
+movement_mode = "parked"
+
+[aircraft.student]
+label_control = "transferred"
+status = "pushback"
+"#,
+        )
+        .unwrap();
+        let (airport_idx, resolved) = sector.resolve_scenario(&scenario).unwrap();
+        let airport = &sector.airports[airport_idx];
+
+        let host = host::prepare("127.0.0.1:0", &sector.identity, Some(resolved.clone())).unwrap();
+        let listener = tokio::net::TcpListener::from_std(host.listener).unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, host.router).await });
+
+        let address = host.info.address;
+        let admission = join(address.clone(), host.info.join_string).await.unwrap();
+        assert!(matches_sector(&admission, Some(&sector.identity)));
+        assert_eq!(admission.airport_icao.as_deref(), Some("ZZXY"));
+
+        let mut host_ws = connect_ws(
+            address.clone(),
+            host.info.trainer_token.as_str().to_owned(),
+            host.info.session_id.clone(),
+        )
+        .await
+        .unwrap();
+        let mut student_ws = connect_ws(
+            address,
+            admission.student_token.as_str().to_owned(),
+            admission.session_id.clone(),
+        )
+        .await
+        .unwrap();
+
+        for ws in [&mut host_ws, &mut student_ws] {
+            let hello = tokio::time::timeout(Duration::from_secs(3), ws.events.recv())
+                .await
+                .unwrap();
+            assert!(matches!(hello, Some(ServerEvent::Hello(_))));
+            let snapshot = tokio::time::timeout(Duration::from_secs(3), ws.events.recv())
+                .await
+                .unwrap();
+            let Some(ServerEvent::SessionState(state)) = snapshot else {
+                panic!("expected initial SessionState snapshot");
+            };
+            let cached = CachedSession::from_snapshot(*state);
+            assert_eq!(cached.state.airport_icao.as_deref(), Some("ZZXY"));
+            assert_eq!(cached.state.aircraft, resolved.aircraft);
+
+            let items: Vec<_> = traffic::build_render_items(
+                cached.state.airport_icao.as_deref(),
+                airport,
+                &cached.state.aircraft,
+            )
+            .collect();
+            assert_eq!(items.len(), 2);
+            assert_eq!(items[0].position_m, airport.stands[0].position);
+            assert_eq!(
+                items[0].label_lines(),
+                ("CST101 B738/M".to_owned(), "ZZAB 18 · CLR".to_owned())
+            );
+            assert_eq!(items[1].position_m, airport.project_geo(-32.994, -70.996));
+            assert_eq!(
+                items[1].label_lines(),
+                ("CST202 A320/M".to_owned(), "ZZCD · PUSH".to_owned())
+            );
+            assert_ne!(items[0].accent_rgb, items[1].accent_rgb);
+        }
+
+        drop(student_ws);
+        drop(host_ws);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn connect_ws_rejects_invalid_scheme_and_unauthorized_token() {
+        let bad_scheme = connect_ws(
+            "ftp://127.0.0.1:8080".into(),
+            "token".into(),
+            SessionId::new("sess_1"),
+        )
+        .await;
+        assert!(bad_scheme.is_err());
+
+        let expected = SectorIdentity {
+            name: "Test sector".into(),
+            sector_id: SectorId::new("aurora-auth-test"),
+        };
+        let host = host::prepare("127.0.0.1:0", &expected, None).unwrap();
+        let listener = tokio::net::TcpListener::from_std(host.listener).unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, host.router).await });
+
+        let rejected = connect_ws(
+            host.info.address,
+            "invalid-token".into(),
+            host.info.session_id,
+        )
+        .await;
+        assert!(rejected.is_err());
 
         server.abort();
     }
