@@ -1,11 +1,30 @@
 use atc_shared::aircraft::MovementMode;
-use atc_shared::{
-    AnchorCapability, GroundAnchor, GroundAnchorId, GroundState, PushbackPlan, TrainerCommand,
-};
+use atc_shared::{AnchorCapability, GroundAnchor, GroundAnchorId, GroundState, PushbackPlan};
 
 use crate::error::AppError;
 use crate::ground_sim::GroundMotion;
 use crate::sessions::SessionRecord;
+
+pub(super) enum GroundCommand<'a> {
+    MarkClearanceReceived,
+    StartPushback {
+        anchor_id: &'a GroundAnchorId,
+        facing_deg: u16,
+        with_startup: bool,
+    },
+    ApproveStartup,
+    SetGroundRoute {
+        anchor_ids: &'a [GroundAnchorId],
+    },
+    MoveGroundAircraft,
+    StopGroundAircraft,
+    MarkDepReady,
+    MarkShutdown,
+}
+
+fn unavailable(state: GroundState) -> AppError {
+    AppError::BadRequest(format!("Ground command unavailable in state {state:?}"))
+}
 
 fn anchor_with<'a>(
     catalog: &'a [GroundAnchor],
@@ -36,7 +55,7 @@ pub(crate) fn taxi_route<'a>(
 pub(super) fn apply(
     rec: &mut SessionRecord,
     idx: usize,
-    command: &TrainerCommand,
+    command: GroundCommand<'_>,
 ) -> Result<&'static str, AppError> {
     use GroundState::{
         Arrived, Cleared, DepReady, New, Pushback, Shutdown, Startup, TaxiIn, TaxiOut,
@@ -47,29 +66,31 @@ pub(super) fn apply(
     let id = &aircraft.aircraft_id;
     let p = &mut aircraft.physical;
     let state = p.ground_state;
-    match (command, state) {
-        (TrainerCommand::MarkClearanceReceived { .. }, New) => {
+    match command {
+        GroundCommand::MarkClearanceReceived => {
+            if state != New {
+                return Err(unavailable(state));
+            }
             p.ground_state = Cleared;
             Ok("mark_clearance_received")
         }
-        (
-            TrainerCommand::StartPushback {
-                anchor_id,
-                facing_deg,
-                with_startup,
-                ..
-            },
-            Cleared,
-        ) => {
+        GroundCommand::StartPushback {
+            anchor_id,
+            facing_deg,
+            with_startup,
+        } => {
+            if state != Cleared {
+                return Err(unavailable(state));
+            }
             let anchor = anchor_with(
                 &rec.anchors,
                 anchor_id,
-                AnchorCapability::PushbackFacing(*facing_deg),
+                AnchorCapability::PushbackFacing(facing_deg),
             )?;
             let plan = PushbackPlan {
                 anchor_id: anchor.id.clone(),
-                facing_deg: *facing_deg,
-                with_startup: *with_startup,
+                facing_deg,
+                with_startup,
             };
             rec.ground_motions
                 .entry(id.clone())
@@ -78,19 +99,22 @@ pub(super) fn apply(
             p.ground_state = Pushback;
             Ok("start_pushback")
         }
-        (TrainerCommand::ApproveStartup { .. }, Cleared | Pushback)
-            if state == Cleared || (p.active_pushback.is_none() && p.ground_speed_kt == 0.0) =>
-        {
+        GroundCommand::ApproveStartup => {
+            if !(state == Cleared
+                || (state == Pushback && p.active_pushback.is_none() && p.ground_speed_kt == 0.0))
+            {
+                return Err(unavailable(state));
+            }
             p.ground_state = Startup;
             if state == Pushback {
                 p.movement_mode = MovementMode::Holding;
             }
             Ok("approve_startup")
         }
-        (
-            TrainerCommand::SetGroundRoute { anchor_ids, .. },
-            Startup | Arrived | TaxiOut | TaxiIn,
-        ) => {
+        GroundCommand::SetGroundRoute { anchor_ids } => {
+            if !matches!(state, Startup | Arrived | TaxiOut | TaxiIn) {
+                return Err(unavailable(state));
+            }
             let route = taxi_route(&rec.anchors, anchor_ids)?;
             if matches!(state, Startup | Arrived) {
                 p.draft_ground_route.clear();
@@ -104,7 +128,10 @@ pub(super) fn apply(
             }
             Ok("set_ground_route")
         }
-        (TrainerCommand::MoveGroundAircraft { .. }, Startup | Arrived | TaxiOut | TaxiIn) => {
+        GroundCommand::MoveGroundAircraft => {
+            if !matches!(state, Startup | Arrived | TaxiOut | TaxiIn) {
+                return Err(unavailable(state));
+            }
             if p.movement_mode == MovementMode::Taxiing {
                 return Err(AppError::BadRequest("Aircraft is already taxiing".into()));
             }
@@ -145,14 +172,25 @@ pub(super) fn apply(
             };
             Ok("move_ground_aircraft")
         }
-        (TrainerCommand::StopGroundAircraft { .. }, TaxiOut | TaxiIn) => {
+        GroundCommand::StopGroundAircraft => {
+            if !matches!(state, TaxiOut | TaxiIn) {
+                return Err(unavailable(state));
+            }
             if let Some(motion) = rec.ground_motions.get_mut(id) {
                 motion.request_stop();
             }
             Ok("stop_ground_aircraft")
         }
-        (TrainerCommand::MarkDepReady { .. }, TaxiOut)
-        | (TrainerCommand::MarkShutdown { .. }, TaxiIn) => {
+        GroundCommand::MarkDepReady | GroundCommand::MarkShutdown => {
+            let (target_state, target_mode, action) = match (command, state) {
+                (GroundCommand::MarkDepReady, TaxiOut) => {
+                    (DepReady, MovementMode::Holding, "mark_dep_ready")
+                }
+                (GroundCommand::MarkShutdown, TaxiIn) => {
+                    (Shutdown, MovementMode::Parked, "mark_shutdown")
+                }
+                _ => return Err(unavailable(state)),
+            };
             if p.ground_speed_kt != 0.0
                 || !matches!(
                     p.movement_mode,
@@ -165,18 +203,9 @@ pub(super) fn apply(
             p.active_ground_route.clear();
             p.draft_ground_route.clear();
             p.auto_stopped_for_occupancy = false;
-            if state == TaxiOut {
-                p.ground_state = DepReady;
-                p.movement_mode = MovementMode::Holding;
-                Ok("mark_dep_ready")
-            } else {
-                p.ground_state = Shutdown;
-                p.movement_mode = MovementMode::Parked;
-                Ok("mark_shutdown")
-            }
+            p.ground_state = target_state;
+            p.movement_mode = target_mode;
+            Ok(action)
         }
-        _ => Err(AppError::BadRequest(format!(
-            "Ground command unavailable in state {state:?}"
-        ))),
     }
 }

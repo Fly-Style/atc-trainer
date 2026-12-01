@@ -287,6 +287,7 @@ impl SessionRegistry {
 
 fn validate_catalog(anchors: &[GroundAnchor]) -> Result<(), AppError> {
     let mut ids = HashSet::with_capacity(anchors.len());
+    let mut headings = HashSet::new();
     for anchor in anchors {
         let id = anchor.id.as_str();
         if id.is_empty()
@@ -303,7 +304,7 @@ fn validate_catalog(anchors: &[GroundAnchor]) -> Result<(), AppError> {
                 "Invalid position or missing capabilities for anchor {id}"
             )));
         }
-        let mut headings = HashSet::new();
+        headings.clear();
         for capability in &anchor.capabilities {
             if matches!(capability, AnchorCapability::PushbackFacing(heading) if *heading >= 360 || !headings.insert(*heading))
             {

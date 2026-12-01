@@ -38,6 +38,7 @@ enum ActiveMotion {
 
 impl GroundMotion {
     /// Commit a new taxi trajectory only after checking the occupied-anchor standoff.
+    #[must_use]
     pub(crate) fn start_taxi<'a>(
         aircraft: &mut PhysicalAircraftState,
         route: &[&GroundAnchor],

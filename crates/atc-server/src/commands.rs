@@ -146,27 +146,68 @@ fn handle_trainer_command(
             emit.finish(actor, "launch_path", "movement started");
             Ok(())
         }
-        TrainerCommand::MarkClearanceReceived { ref aircraft_id }
-        | TrainerCommand::StartPushback {
-            ref aircraft_id, ..
-        }
-        | TrainerCommand::ApproveStartup { ref aircraft_id }
-        | TrainerCommand::SetGroundRoute {
-            ref aircraft_id, ..
-        }
-        | TrainerCommand::MoveGroundAircraft { ref aircraft_id }
-        | TrainerCommand::StopGroundAircraft { ref aircraft_id }
-        | TrainerCommand::MarkDepReady { ref aircraft_id }
-        | TrainerCommand::MarkShutdown { ref aircraft_id } => {
-            let (emit, action) = {
-                let mut rec = lock_session(arc)?;
-                let idx = aircraft_index(&rec, aircraft_id)?;
-                let action = ground::apply(&mut rec, idx, &command)?;
-                (prepare_aircraft_updated(&mut rec, idx), action)
-            };
-            emit.finish(actor, action, "accepted");
-            Ok(())
-        }
+        TrainerCommand::MarkClearanceReceived { aircraft_id } => apply_ground_command(
+            arc,
+            actor,
+            &aircraft_id,
+            ground::GroundCommand::MarkClearanceReceived,
+        ),
+        TrainerCommand::StartPushback {
+            aircraft_id,
+            anchor_id,
+            facing_deg,
+            with_startup,
+        } => apply_ground_command(
+            arc,
+            actor,
+            &aircraft_id,
+            ground::GroundCommand::StartPushback {
+                anchor_id: &anchor_id,
+                facing_deg,
+                with_startup,
+            },
+        ),
+        TrainerCommand::ApproveStartup { aircraft_id } => apply_ground_command(
+            arc,
+            actor,
+            &aircraft_id,
+            ground::GroundCommand::ApproveStartup,
+        ),
+        TrainerCommand::SetGroundRoute {
+            aircraft_id,
+            anchor_ids,
+        } => apply_ground_command(
+            arc,
+            actor,
+            &aircraft_id,
+            ground::GroundCommand::SetGroundRoute {
+                anchor_ids: &anchor_ids,
+            },
+        ),
+        TrainerCommand::MoveGroundAircraft { aircraft_id } => apply_ground_command(
+            arc,
+            actor,
+            &aircraft_id,
+            ground::GroundCommand::MoveGroundAircraft,
+        ),
+        TrainerCommand::StopGroundAircraft { aircraft_id } => apply_ground_command(
+            arc,
+            actor,
+            &aircraft_id,
+            ground::GroundCommand::StopGroundAircraft,
+        ),
+        TrainerCommand::MarkDepReady { aircraft_id } => apply_ground_command(
+            arc,
+            actor,
+            &aircraft_id,
+            ground::GroundCommand::MarkDepReady,
+        ),
+        TrainerCommand::MarkShutdown { aircraft_id } => apply_ground_command(
+            arc,
+            actor,
+            &aircraft_id,
+            ground::GroundCommand::MarkShutdown,
+        ),
         TrainerCommand::TriggerGoAround { aircraft_id } => {
             let emit = {
                 let mut rec = lock_session(arc)?;
@@ -219,6 +260,22 @@ fn handle_trainer_command(
             Ok(())
         }
     }
+}
+
+fn apply_ground_command(
+    arc: &Arc<Mutex<SessionRecord>>,
+    actor: &str,
+    aircraft_id: &AircraftId,
+    command: ground::GroundCommand<'_>,
+) -> Result<(), AppError> {
+    let (emit, action) = {
+        let mut rec = lock_session(arc)?;
+        let idx = aircraft_index(&rec, aircraft_id)?;
+        let action = ground::apply(&mut rec, idx, command)?;
+        (prepare_aircraft_updated(&mut rec, idx), action)
+    };
+    emit.finish(actor, action, "accepted");
+    Ok(())
 }
 
 fn spawn_aircraft(
@@ -910,7 +967,11 @@ mod tests {
         use GroundState::{
             Arrived, Cleared, DepReady, Flight, New, Pushback, Shutdown, Startup, TaxiIn, TaxiOut,
         };
-        use TrainerCommand::*;
+        use TrainerCommand::{
+            ApproveStartup, LaunchPath, MarkClearanceReceived, MarkDepReady, MarkShutdown,
+            MoveGroundAircraft, SetGroundRoute, SetPath, SetSpeed, StartPushback,
+            StopGroundAircraft, TriggerGoAround,
+        };
         let arc = sample_record(StudentPositionType::Gnd);
         let id = || AircraftId::new("ac_t");
         let path = go_around_path(&arc.lock().unwrap().aircraft[0].physical, "18");
