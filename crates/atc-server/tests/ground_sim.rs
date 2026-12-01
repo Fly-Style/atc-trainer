@@ -263,6 +263,94 @@ fn start_pushback_rebuilds_trajectory_when_plan_changes() {
 }
 
 #[test]
+fn pushback_to_straight_behind_anchor_rotates_smoothly_for_both_facings() {
+    let catalog = [
+        anchor("STAND-101", 0.0, 0.0, AnchorSpeedClass::Standard),
+        anchor("PB-101", 0.0, 56.0, AnchorSpeedClass::Standard),
+    ];
+    for (facing_deg, expected_sign) in [(90_u16, -1.0_f32), (270_u16, 1.0_f32)] {
+        let mut aircraft = aircraft_at(&catalog[0]);
+        aircraft.ground_state = GroundState::Pushback;
+        aircraft.heading_deg = 180.0;
+        let mut motion = GroundMotion::default();
+        motion.start_pushback(
+            &mut aircraft,
+            &catalog[1],
+            PushbackPlan {
+                anchor_id: catalog[1].id.clone(),
+                facing_deg,
+                with_startup: false,
+            },
+        );
+        for _ in 0..50 {
+            let prev_lat = aircraft.lat_deg;
+            let prev_heading = aircraft.heading_deg;
+            if !tick(&mut motion, &mut aircraft, &catalog, &[]) {
+                break;
+            }
+            let x = aircraft.lon_deg * METRES_PER_DEGREE;
+            let y = aircraft.lat_deg * METRES_PER_DEGREE;
+            assert!(x.abs() < 1e-6, "unexpected lateral drift: {x} m");
+            assert!(aircraft.lat_deg >= prev_lat - 1e-12);
+            assert!(y <= 56.0 + 1e-6, "overshot anchor: {y} m");
+            let turn = aircraft.heading_deg - prev_heading;
+            assert!(
+                turn * expected_sign >= -1e-4 && turn.abs() <= 12.0,
+                "heading moved wrong way or snapped: {prev_heading} -> {}",
+                aircraft.heading_deg
+            );
+        }
+        assert_eq!(aircraft.lat_deg, catalog[1].lat_deg);
+        assert_eq!(aircraft.lon_deg, catalog[1].lon_deg);
+        assert_eq!(aircraft.heading_deg, f32::from(facing_deg));
+        assert_eq!(aircraft.movement_mode, MovementMode::Holding);
+        assert!(aircraft.active_pushback.is_none());
+    }
+}
+
+#[test]
+fn pushback_to_offset_anchor_handles_opposite_facing_without_overshoot() {
+    let catalog = [
+        anchor("A", 0.0, 0.0, AnchorSpeedClass::Standard),
+        anchor("P", -55.0, -50.0, AnchorSpeedClass::Standard),
+    ];
+    let mut aircraft = aircraft_at(&catalog[0]);
+    aircraft.ground_state = GroundState::Pushback;
+    aircraft.heading_deg = 0.0;
+    let mut motion = GroundMotion::default();
+    motion.start_pushback(
+        &mut aircraft,
+        &catalog[1],
+        PushbackPlan {
+            anchor_id: catalog[1].id.clone(),
+            facing_deg: 270,
+            with_startup: false,
+        },
+    );
+    for _ in 0..60 {
+        let prev_heading = aircraft.heading_deg;
+        if !tick(&mut motion, &mut aircraft, &catalog, &[]) {
+            break;
+        }
+        let x = aircraft.lon_deg * METRES_PER_DEGREE;
+        let y = aircraft.lat_deg * METRES_PER_DEGREE;
+        assert!((-55.0 - 1e-6..=1e-6).contains(&x), "x out of bounds: {x} m");
+        assert!((-50.0 - 1e-6..=1e-6).contains(&y), "y out of bounds: {y} m");
+        let signed_turn = (aircraft.heading_deg - prev_heading + 540.0) % 360.0 - 180.0;
+        assert!(
+            (-12.0..=1e-4).contains(&signed_turn),
+            "unexpected turn {prev_heading} -> {} ({signed_turn}°)",
+            aircraft.heading_deg
+        );
+    }
+    assert_eq!(aircraft.lat_deg, catalog[1].lat_deg);
+    assert_eq!(aircraft.lon_deg, catalog[1].lon_deg);
+    assert_eq!(aircraft.heading_deg, 270.0);
+    assert_eq!(aircraft.movement_mode, MovementMode::Holding);
+    assert!(aircraft.active_pushback.is_none());
+}
+
+#[test]
 fn stop_keeps_unvisited_anchors_and_live_replacement_preserves_speed() {
     let catalog = [
         anchor("A", 0.0, 0.0, AnchorSpeedClass::Standard),

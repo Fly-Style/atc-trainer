@@ -290,26 +290,33 @@ impl Trajectory {
             .min(self.samples.len().saturating_sub(1))
     }
 
-    fn locate(&self, plane: LocalPlane, aircraft: &mut PhysicalAircraftState, reverse: bool) {
+    fn locate_position(&self, plane: LocalPlane, aircraft: &mut PhysicalAircraftState) -> Option<[f64; 2]> {
         let end = self.sample_end();
         if end == 0 {
-            return;
+            return None;
         }
         let before = &self.samples[end - 1];
         let after = &self.samples[end];
         let fraction =
             (self.progress_m - before.distance_m) / (after.distance_m - before.distance_m);
-        let [east, north] = [
+        let tangent = [
             after.point[0] - before.point[0],
             after.point[1] - before.point[1],
         ];
         plane.locate(
             [
-                before.point[0] + east * fraction,
-                before.point[1] + north * fraction,
+                before.point[0] + tangent[0] * fraction,
+                before.point[1] + tangent[1] * fraction,
             ],
             aircraft,
         );
+        Some(tangent)
+    }
+
+    fn locate(&self, plane: LocalPlane, aircraft: &mut PhysicalAircraftState, reverse: bool) {
+        let Some([east, north]) = self.locate_position(plane, aircraft) else {
+            return;
+        };
         let heading = east.atan2(north).to_degrees();
         aircraft.heading_deg =
             normalize_heading_f32(heading + if reverse { 180.0 } else { 0.0 });
@@ -531,11 +538,18 @@ fn occupied<'a>(
     })
 }
 
+#[derive(Debug, Clone, Copy)]
+enum PushbackHeading {
+    TailFirst,
+    ShortestArc { start_deg: f64, delta_deg: f64 },
+}
+
 #[derive(Debug)]
 struct PushbackMotion {
     plan: PushbackPlan,
     plane: LocalPlane,
     trajectory: Trajectory,
+    heading: PushbackHeading,
     final_lat_lon: [f64; 2],
 }
 
@@ -543,7 +557,7 @@ impl PushbackMotion {
     fn new(aircraft: &PhysicalAircraftState, anchor: &GroundAnchor, plan: PushbackPlan) -> Self {
         let plane = LocalPlane::at(aircraft.lat_deg, aircraft.lon_deg);
         let target = plane.project(anchor.lat_deg, anchor.lon_deg);
-        let points = pushback_polyline(
+        let (points, heading) = pushback_polyline(
             target,
             f64::from(aircraft.heading_deg),
             f64::from(plan.facing_deg % 360),
@@ -556,6 +570,7 @@ impl PushbackMotion {
             plan,
             plane,
             trajectory,
+            heading,
             final_lat_lon: [anchor.lat_deg, anchor.lon_deg],
         }
     }
@@ -595,7 +610,20 @@ impl PushbackMotion {
 
         if remaining > 0.0 && travel > 0.0 {
             self.trajectory.progress_m += travel.min(remaining);
-            self.trajectory.locate(self.plane, aircraft, true);
+            match self.heading {
+                PushbackHeading::TailFirst => {
+                    self.trajectory.locate(self.plane, aircraft, true);
+                }
+                PushbackHeading::ShortestArc {
+                    start_deg,
+                    delta_deg,
+                } => {
+                    self.trajectory.locate_position(self.plane, aircraft);
+                    let progress =
+                        (self.trajectory.progress_m / self.trajectory.length()).clamp(0.0, 1.0);
+                    aircraft.heading_deg = normalize_heading_f32(start_deg + delta_deg * progress);
+                }
+            }
         }
         if remaining - travel > ARRIVAL_TOLERANCE_M || speed > 0.0 {
             return;
@@ -619,11 +647,15 @@ impl PushbackMotion {
     }
 }
 
-fn pushback_polyline(target: [f64; 2], heading: f64, facing: f64) -> Vec<[f64; 2]> {
+fn pushback_polyline(
+    target: [f64; 2],
+    heading: f64,
+    facing: f64,
+) -> (Vec<[f64; 2]>, PushbackHeading) {
     let start = [0.0; 2];
     let direct_m = distance(start, target);
     if direct_m <= ARRIVAL_TOLERANCE_M {
-        return vec![start];
+        return (vec![start], PushbackHeading::TailFirst);
     }
 
     let (east, north) = heading.to_radians().sin_cos();
@@ -638,7 +670,7 @@ fn pushback_polyline(target: [f64; 2], heading: f64, facing: f64) -> Vec<[f64; 2
         && dot(out, target) > 0.0
         && dot(into, target) > 0.0
     {
-        return vec![start, target];
+        return (vec![start, target], PushbackHeading::TailFirst);
     }
 
     // Intersect the reverse ray from the stand with the required approach to the target.
@@ -651,25 +683,22 @@ fn pushback_polyline(target: [f64; 2], heading: f64, facing: f64) -> Vec<[f64; 2
             && first_leg + last_leg <= 2.0 * direct_m
         {
             let corner = out.map(|axis| axis * first_leg);
-            return bounded_corner_fillet_polyline(&[start, corner, target]);
+            return (
+                bounded_corner_fillet_polyline(&[start, corner, target]),
+                PushbackHeading::TailFirst,
+            );
         }
     }
 
-    // Some heading pairs cannot meet in a nearby corner. Join short reverse legs
-    // with a connector so both ends still have their required direction.
-    let leg = 0.25 * direct_m;
-    let exit = out.map(|axis| axis * leg);
-    let entry = [target[0] - into[0] * leg, target[1] - into[1] * leg];
-    let connector = [entry[0] - exit[0], entry[1] - exit[1]];
-    let connector_m = distance(exit, entry);
-    if dot(out, connector).min(dot(into, connector)) < -0.95 * connector_m {
-        let avoid_reversal = [
-            (exit[0] + entry[0] - connector[1]) * 0.5,
-            (exit[1] + entry[1] + connector[0]) * 0.5,
-        ];
-        return bounded_corner_fillet_polyline(&[start, exit, avoid_reversal, entry, target]);
-    }
-    bounded_corner_fillet_polyline(&[start, exit, entry, target])
+    // Straight-behind and bidirectional anchors that cannot form a single nearby corner
+    // translate directly to the anchor while rotating smoothly along the shortest arc.
+    (
+        vec![start, target],
+        PushbackHeading::ShortestArc {
+            start_deg: heading,
+            delta_deg: wrap_longitude(facing - heading),
+        },
+    )
 }
 
 // Solve for the end-of-tick speed such that this tick's travel plus the
