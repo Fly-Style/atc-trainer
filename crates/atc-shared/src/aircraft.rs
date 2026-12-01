@@ -110,13 +110,13 @@ pub struct FlightPlan {
     pub flight_rules: FlightRuleType,
     pub departure_airfield: String,
     pub destination_airfield: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alternate_airfield: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cruise_altitude_ft: Option<i32>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub route: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub remarks: String,
 }
 
@@ -128,40 +128,40 @@ pub struct PhysicalAircraftState {
     pub heading_deg: f32,
     pub altitude_ft: f32,
     pub ground_speed_kt: f32,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub air_speed_kt: Option<f32>,
     pub movement_mode: MovementMode,
     pub squawk_mode: SquawkMode,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub squawk_code: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stand_label: Option<String>,
     pub ground_state: GroundState,
     /// Ordered anchor IDs still to be traversed on the active route.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub active_ground_route: Vec<GroundAnchorId>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub draft_ground_route: Vec<GroundAnchorId>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_pushback: Option<PushbackPlan>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub auto_stopped_for_occupancy: bool,
 }
 
 /// Student-maintained informational marks and label control state (read-only to instructors).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct StudentAircraftState {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub label_control: LabelControlState,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub status: StudentStatus,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assigned_runway: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assigned_sid: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assigned_squawk: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assigned_altitude_ft: Option<i32>,
 }
 
@@ -197,11 +197,15 @@ pub struct AircraftState {
     pub flight_plan: FlightPlan,
     pub physical: PhysicalAircraftState,
     pub student: StudentAircraftState,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub draft_path: Option<FlightPath>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_path: Option<FlightPath>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub path_run_id: u64,
     pub revision: u64,
+}
+
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
 }
