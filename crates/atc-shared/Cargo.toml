@@ -11,4 +11,5 @@ time = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+toml = { workspace = true, features = ["display"] }
 serde_json = { workspace = true }

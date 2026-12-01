@@ -22,6 +22,7 @@ destination_airfield = "HEGN"
 route = "BASOR1R"
 
 [aircraft.physical]
+ground_state = "new"
 lat = 50.3398888889
 lon = 30.8933933333
 stand = "1"
@@ -45,6 +46,7 @@ destination_airfield = "LLBG"
 route = "GOTAP2R"
 
 [aircraft.physical]
+ground_state = "new"
 lat = 50.3400772222
 lon = 30.8956997222
 stand = "2"
@@ -68,6 +70,7 @@ destination_airfield = "OMDB"
 route = "GOTAP2R"
 
 [aircraft.physical]
+ground_state = "new"
 lat = 50.3393541667
 lon = 30.893355
 stand = "3"
@@ -91,6 +94,7 @@ destination_airfield = "EPWA"
 route = "KAFEL1R"
 
 [aircraft.physical]
+ground_state = "new"
 lat = 50.339335
 lon = 30.8958502778
 stand = "4"
@@ -114,6 +118,7 @@ destination_airfield = "EPWA"
 route = "BOHDANIVKA3R"
 
 [aircraft.physical]
+ground_state = "new"
 lat = 50.3388727778
 lon = 30.8934516667
 stand = "5"
@@ -137,6 +142,7 @@ destination_airfield = "LGIR"
 route = "VESEL2R"
 
 [aircraft.physical]
+ground_state = "new"
 lat = 50.3390188889
 lon = 30.8958552778
 stand = "6"
@@ -160,6 +166,7 @@ destination_airfield = "UDYZ"
 route = "GOTAP2R"
 
 [aircraft.physical]
+ground_state = "new"
 lat = 50.3383452778
 lon = 30.8933708333
 stand = "7"
@@ -183,6 +190,7 @@ destination_airfield = "UGTB"
 route = "GOTAP2R"
 
 [aircraft.physical]
+ground_state = "new"
 lat = 50.3387177778
 lon = 30.8958280556
 stand = "8"
@@ -206,6 +214,7 @@ destination_airfield = "LUKK"
 route = "SOLOVIIVKA2R"
 
 [aircraft.physical]
+ground_state = "new"
 lat = 50.3378497222
 lon = 30.8933591667
 stand = "9"
@@ -229,6 +238,7 @@ destination_airfield = "LGAV"
 route = "VESEL2R"
 
 [aircraft.physical]
+ground_state = "new"
 lat = 50.338325
 lon = 30.8958138889
 stand = "10"
@@ -252,6 +262,7 @@ destination_airfield = "LIRF"
 route = "SOLOVIIVKA2R"
 
 [aircraft.physical]
+ground_state = "new"
 lat = 50.3373394444
 lon = 30.8932938889
 stand = "11"
@@ -275,6 +286,7 @@ destination_airfield = "LTFM"
 route = "VESEL2R"
 
 [aircraft.physical]
+ground_state = "new"
 lat = 50.3380166667
 lon = 30.8957636111
 stand = "12"
@@ -298,6 +310,7 @@ destination_airfield = "LIPE"
 route = "SOLOVIIVKA2R"
 
 [aircraft.physical]
+ground_state = "new"
 lat = 50.3368338889
 lon = 30.8932869444
 stand = "13"
@@ -321,6 +334,7 @@ destination_airfield = "OERK"
 route = "BASOR1R"
 
 [aircraft.physical]
+ground_state = "new"
 lat = 50.3376922222
 lon = 30.8957358333
 stand = "14"
@@ -344,6 +358,7 @@ destination_airfield = "UAAA"
 route = "KUROS3R"
 
 [aircraft.physical]
+ground_state = "new"
 lat = 50.3364630556
 lon = 30.8933091667
 stand = "15"
@@ -367,6 +382,7 @@ destination_airfield = "EPKK"
 route = "KAFEL1R"
 
 [aircraft.physical]
+ground_state = "new"
 lat = 50.3373658333
 lon = 30.8957408333
 stand = "16"
@@ -390,6 +406,7 @@ destination_airfield = "HESH"
 route = "BASOR1R"
 
 [aircraft.physical]
+ground_state = "new"
 lat = 50.3370377778
 lon = 30.8957188889
 stand = "17"
@@ -413,6 +430,7 @@ destination_airfield = "LTAI"
 route = "BASOR1R"
 
 [aircraft.physical]
+ground_state = "new"
 lat = 50.3367094444
 lon = 30.8957002778
 stand = "18"
@@ -436,6 +454,7 @@ destination_airfield = "HESH"
 route = "BASOR1R"
 
 [aircraft.physical]
+ground_state = "new"
 lat = 50.3364275
 lon = 30.8956847222
 stand = "19"
@@ -459,6 +478,7 @@ destination_airfield = "HESH"
 route = "BASOR1R"
 
 [aircraft.physical]
+ground_state = "new"
 lat = 50.3372569444
 lon = 30.8970769444
 stand = "20"

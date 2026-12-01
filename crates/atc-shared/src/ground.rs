@@ -1,0 +1,125 @@
+use serde::{Deserialize, Deserializer, Serialize};
+
+use crate::ids::GroundAnchorId;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnchorSpeedClass {
+    #[default]
+    Standard,
+    Main,
+}
+
+impl AnchorSpeedClass {
+    #[must_use]
+    pub const fn speed_kt(self) -> f32 {
+        match self {
+            Self::Standard => 15.0,
+            Self::Main => 30.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "facing_deg", rename_all = "snake_case")]
+pub enum AnchorCapability {
+    Taxi,
+    PushbackFacing(#[serde(deserialize_with = "deserialize_facing_deg")] u16),
+}
+
+/// Normalized airport anchor carried in the session catalog.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GroundAnchor {
+    pub id: GroundAnchorId,
+    pub lat_deg: f64,
+    pub lon_deg: f64,
+    pub speed_class: AnchorSpeedClass,
+    pub capabilities: Vec<AnchorCapability>,
+}
+
+/// Instructor-owned operational state, independent of student label marks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GroundState {
+    New,
+    Cleared,
+    Pushback,
+    Startup,
+    TaxiOut,
+    DepReady,
+    Arrived,
+    TaxiIn,
+    Shutdown,
+    Flight,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PushbackPlan {
+    pub anchor_id: GroundAnchorId,
+    #[serde(deserialize_with = "deserialize_facing_deg")]
+    pub facing_deg: u16,
+    pub with_startup: bool,
+}
+
+pub(crate) fn deserialize_facing_deg<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<u16, D::Error> {
+    let heading = u16::deserialize(deserializer)?;
+    if heading >= 360 {
+        return Err(serde::de::Error::custom(
+            "true-north facing_deg must be in 0..=359",
+        ));
+    }
+    Ok(heading)
+}
+
+/// Round route corners over 8° in local east/north metres, preserving the endpoints.
+/// Coincident legs and exact reversals keep their original vertex.
+#[must_use]
+pub fn bounded_corner_fillet_polyline(points: &[[f64; 2]]) -> Vec<[f64; 2]> {
+    if points.len() < 3 {
+        return points.to_vec();
+    }
+
+    let mut rounded = Vec::with_capacity(points.len());
+    rounded.push(points[0]);
+    for &[from, corner, to] in points.array_windows::<3>() {
+        let incoming = [corner[0] - from[0], corner[1] - from[1]];
+        let outgoing = [to[0] - corner[0], to[1] - corner[1]];
+        let incoming_len = incoming[0].hypot(incoming[1]);
+        let outgoing_len = outgoing[0].hypot(outgoing[1]);
+        let shorter_leg = incoming_len.min(outgoing_len);
+        if shorter_leg == 0.0 {
+            rounded.push(corner);
+            continue;
+        }
+        let [ix, iy] = incoming.map(|axis| axis / incoming_len);
+        let [ox, oy] = outgoing.map(|axis| axis / outgoing_len);
+        let turn = (ix * oy - iy * ox).atan2(ix * ox + iy * oy);
+        let angle = turn.abs();
+        if !angle.is_finite() || angle <= 8_f64.to_radians() || angle >= std::f64::consts::PI {
+            rounded.push(corner);
+            continue;
+        }
+
+        // Tangent distance is R * tan(turn / 2). Cap the distance before sampling the arc.
+        let half_turn_tan = (angle / 2.0).tan();
+        let trim = (20.0 * half_turn_tan).min(0.35 * shorter_leg);
+        let radius = trim / half_turn_tan;
+        let entry = [corner[0] - trim * ix, corner[1] - trim * iy];
+        let offset = [radius * turn.signum() * iy, -radius * turn.signum() * ix];
+        let segments = (angle / 5_f64.to_radians()).ceil() as u32;
+
+        rounded.push(entry);
+        for step in 1..segments {
+            let (sin, cos) = (turn * f64::from(step) / f64::from(segments)).sin_cos();
+            rounded.push([
+                entry[0] + offset[0] * (cos - 1.0) - offset[1] * sin,
+                entry[1] + offset[0] * sin + offset[1] * (cos - 1.0),
+            ]);
+        }
+        rounded.push([corner[0] + trim * ox, corner[1] + trim * oy]);
+    }
+    rounded.push(points[points.len() - 1]);
+    rounded
+}

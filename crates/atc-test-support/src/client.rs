@@ -83,6 +83,7 @@ impl TestClient {
                 active_runway: None,
                 metar: None,
                 initial_aircraft: Vec::new(),
+                ground_anchors: Vec::new(),
             })
             .send()
             .await?;

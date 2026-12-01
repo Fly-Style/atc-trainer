@@ -28,13 +28,15 @@ Apply `rust-best-practices` to Rust changes and `rust-async-patterns` to Tokio w
 
 ## Testing
 
+Add only functional tests that verify observable ATC Trainer behavior. Trust third-party libraries to test their own behavior.
+
 Use Rust's `#[test]` for synchronous cases and `#[tokio::test]` for async integration tests. Name tests for observable behavior, such as `reducer_applies_session_state_snapshot`. For HTTP or WebSocket changes, reuse the loopback `TestServer` and `TestClient` helpers and cover successful requests and relevant rejection cases.
 
 ## Commits and Pull Requests
 
 Before creating a PR, you MUST load and run **`atc-pr-review`** (`.agents/skills/atc-pr-review/SKILL.md`) on the branch diff and pass its full verification gate.
 
-Use short, action-led subjects such as “Add GPUI Aurora sector viewer.” Recent squash commits include the PR number. Explain the behavior change, link the related issue, and list the checks you ran. Show UI changes with screenshots or a short demo video. Keep demo media on a separate branch and link it from the PR.
+Use short, action-led subjects such as “Add GPUI Aurora sector viewer.” Recent squash commits include the PR number. Explain the behavior change, link the related issue, and list the checks you ran. Show UI changes with screenshots or a short demo video. Keep demo media on a separate branch and link it from the PR. Include an `## Evidence` section only when the PR description contains screenshots.
 
 ## Agent skills
 

@@ -20,6 +20,7 @@ cruise_altitude_ft = 36000
 route = "KEDUB L984 SUI"
 
 [aircraft.physical]
+ground_state = "new"
 stand = "100"
 heading_deg = 180.0
 movement_mode = "parked"
@@ -46,6 +47,7 @@ cruise_altitude_ft = 34000
 route = "SLV L984 PADKA"
 
 [aircraft.physical]
+ground_state = "new"
 stand = "102"
 heading_deg = 180.0
 movement_mode = "parked"
@@ -69,6 +71,7 @@ cruise_altitude_ft = 32000
 route = "KEDUB M857 GERVI"
 
 [aircraft.physical]
+ground_state = "new"
 stand = "104"
 heading_deg = 180.0
 movement_mode = "parked"
@@ -93,6 +96,7 @@ cruise_altitude_ft = 2500
 route = "DCT"
 
 [aircraft.physical]
+ground_state = "new"
 # Stand "1" exists on two UKBB aprons in ukbb.gts, so explicit lat/lon disambiguates it.
 lat = 50.3398889
 lon = 30.8933933
@@ -104,3 +108,23 @@ squawk_mode = "standby"
 [aircraft.student]
 label_control = "free"
 status = "startup"
+
+[[aircraft]]
+aircraft_id = "ac_005"
+callsign = "AUI208"
+aircraft_type = "B738"
+wake_turbulence = "M"
+
+[aircraft.flight_plan]
+flight_rules = "ifr"
+departure_airfield = "EPWA"
+destination_airfield = "UKBB"
+
+[aircraft.physical]
+ground_state = "arrived"
+# Holding at the HOLD-B-02 taxiway position after vacating the runway.
+lat = 50.3341616667
+lon = 30.9012627778
+heading_deg = 270.0
+movement_mode = "holding"
+squawk_mode = "standby"

@@ -102,6 +102,7 @@ string_id!(TrainerToken);
 string_id!(StudentToken);
 string_id!(PositionId);
 string_id!(AircraftId);
+string_id!(GroundAnchorId);
 string_id!(ConnectionId);
 string_id!(ScenarioId);
 string_id!(SectorId);

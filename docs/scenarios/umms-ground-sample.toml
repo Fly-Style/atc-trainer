@@ -22,6 +22,7 @@ departure_airfield = "UMMS"
 destination_airfield = "LTFM"
 
 [aircraft.physical]
+ground_state = "new"
 lat = 53.8904972222
 lon = 28.0292527778
 stand = "7"
@@ -44,6 +45,7 @@ departure_airfield = "UMMS"
 destination_airfield = "UUEE"
 
 [aircraft.physical]
+ground_state = "new"
 lat = 53.8887694444
 lon = 28.0324666667
 stand = "12"
@@ -65,6 +67,7 @@ departure_airfield = "UMMS"
 destination_airfield = "ULLI"
 
 [aircraft.physical]
+ground_state = "new"
 lat = 53.8897472222
 lon = 28.0359611111
 stand = "17"
@@ -87,6 +90,7 @@ departure_airfield = "UMMS"
 destination_airfield = "UGTB"
 
 [aircraft.physical]
+ground_state = "new"
 lat = 53.8878777778
 lon = 28.0360166667
 stand = "24"
@@ -109,6 +113,7 @@ departure_airfield = "UMMS"
 destination_airfield = "UDYZ"
 
 [aircraft.physical]
+ground_state = "new"
 lat = 53.884225
 lon = 28.0373694444
 stand = "38"
