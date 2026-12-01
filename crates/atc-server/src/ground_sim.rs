@@ -1,7 +1,7 @@
 use atc_shared::aircraft::{MovementMode, PhysicalAircraftState};
 use atc_shared::ground::{
     append_bounded_corner_fillet, bounded_corner_fillet_polyline, AnchorSpeedClass, GroundAnchor,
-    GroundState,
+    GroundState, PushbackPlan,
 };
 
 pub const SIM_TICK_SECS: f64 = 1.0;
@@ -68,6 +68,18 @@ impl GroundMotion {
         self.active = ActiveMotion::Taxi(Box::new(next_route));
     }
 
+    /// Start an atomic pushback to an already validated anchor and facing heading.
+    pub fn start_pushback(
+        &mut self,
+        aircraft: &mut PhysicalAircraftState,
+        anchor: &GroundAnchor,
+        plan: PushbackPlan,
+    ) {
+        aircraft.active_pushback = Some(plan.clone());
+        aircraft.movement_mode = MovementMode::Pushback;
+        self.active = ActiveMotion::Pushback(Box::new(PushbackMotion::new(aircraft, anchor, plan)));
+    }
+
     /// Request finite braking. Unvisited anchors remain available for resuming.
     pub fn request_stop(&mut self) {
         if let ActiveMotion::Taxi(route) = &mut self.active {
@@ -119,19 +131,24 @@ impl GroundMotion {
                     self.active = ActiveMotion::Idle;
                     return false;
                 };
-                if !matches!(self.active, ActiveMotion::Pushback(_)) {
+                let needs_rebuild = !matches!(
+                    &self.active,
+                    ActiveMotion::Pushback(pushback) if pushback.matches_plan(plan)
+                );
+                if needs_rebuild {
                     let Some(anchor) = catalog.iter().find(|anchor| {
                         anchor
                             .id
                             .as_str()
                             .eq_ignore_ascii_case(plan.anchor_id.as_str())
                     }) else {
+                        self.active = ActiveMotion::Idle;
                         return false;
                     };
                     self.active = ActiveMotion::Pushback(Box::new(PushbackMotion::new(
                         aircraft,
                         anchor,
-                        plan.facing_deg,
+                        plan.clone(),
                     )));
                 }
                 if let ActiveMotion::Pushback(pushback) = &mut self.active {
@@ -488,29 +505,39 @@ fn occupied<'a>(
 
 #[derive(Debug)]
 struct PushbackMotion {
+    plan: PushbackPlan,
     plane: LocalPlane,
     trajectory: Trajectory,
     final_lat_lon: [f64; 2],
 }
 
 impl PushbackMotion {
-    fn new(aircraft: &PhysicalAircraftState, anchor: &GroundAnchor, facing_deg: u16) -> Self {
+    fn new(aircraft: &PhysicalAircraftState, anchor: &GroundAnchor, plan: PushbackPlan) -> Self {
         let plane = LocalPlane::at(aircraft.lat_deg, aircraft.lon_deg);
         let target = plane.project(anchor.lat_deg, anchor.lon_deg);
         let points = pushback_polyline(
             target,
             f64::from(aircraft.heading_deg),
-            f64::from(facing_deg),
+            f64::from(plan.facing_deg),
         );
         let mut trajectory = Trajectory::new(points.len());
         for point in points {
             trajectory.append_sample(point, PUSHBACK_SPEED_KT);
         }
         Self {
+            plan,
             plane,
             trajectory,
             final_lat_lon: [anchor.lat_deg, anchor.lon_deg],
         }
+    }
+
+    fn matches_plan(&self, plan: &PushbackPlan) -> bool {
+        self.plan
+            .anchor_id
+            .as_str()
+            .eq_ignore_ascii_case(plan.anchor_id.as_str())
+            && self.plan.facing_deg == plan.facing_deg
     }
 
     fn step(

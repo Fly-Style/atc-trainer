@@ -223,6 +223,46 @@ fn pushback_preserves_the_nose_heading_on_a_straight_reverse_leg() {
 }
 
 #[test]
+fn start_pushback_rebuilds_trajectory_when_plan_changes() {
+    let catalog = [
+        anchor("A", 0.0, 0.0, AnchorSpeedClass::Standard),
+        anchor("P1", 0.0, 40.0, AnchorSpeedClass::Standard),
+        anchor("P2", 0.0, 70.0, AnchorSpeedClass::Standard),
+    ];
+    let mut aircraft = aircraft_at(&catalog[0]);
+    aircraft.ground_state = GroundState::Pushback;
+    aircraft.heading_deg = 180.0;
+    let mut motion = GroundMotion::default();
+    motion.start_pushback(
+        &mut aircraft,
+        &catalog[1],
+        PushbackPlan {
+            anchor_id: catalog[1].id.clone(),
+            facing_deg: 180,
+            with_startup: false,
+        },
+    );
+    for _ in 0..3 {
+        tick(&mut motion, &mut aircraft, &catalog, &[]);
+    }
+
+    aircraft.active_pushback = Some(PushbackPlan {
+        anchor_id: catalog[2].id.clone(),
+        facing_deg: 180,
+        with_startup: true,
+    });
+    for _ in 0..60 {
+        tick(&mut motion, &mut aircraft, &catalog, &[]);
+    }
+    assert_eq!(aircraft.lat_deg, catalog[2].lat_deg);
+    assert_eq!(aircraft.lon_deg, catalog[2].lon_deg);
+    assert_eq!(aircraft.heading_deg, 180.0);
+    assert_eq!(aircraft.ground_state, GroundState::Startup);
+    assert_eq!(aircraft.movement_mode, MovementMode::Holding);
+    assert!(aircraft.active_pushback.is_none());
+}
+
+#[test]
 fn stop_keeps_unvisited_anchors_and_live_replacement_preserves_speed() {
     let catalog = [
         anchor("A", 0.0, 0.0, AnchorSpeedClass::Standard),
