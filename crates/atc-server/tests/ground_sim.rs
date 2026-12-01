@@ -301,6 +301,42 @@ fn stop_keeps_unvisited_anchors_and_live_replacement_preserves_speed() {
 }
 
 #[test]
+fn short_live_route_replacement_stops_immediately_upon_reaching_target() {
+    let catalog = [
+        anchor("A", 0.0, 0.0, AnchorSpeedClass::Main),
+        anchor("B", 600.0, 0.0, AnchorSpeedClass::Main),
+        anchor("SHORT", 160.0, 0.0, AnchorSpeedClass::Main),
+    ];
+    let mut aircraft = aircraft_at(&catalog[0]);
+    let mut motion = taxi(&mut aircraft, &catalog[..2]);
+    for _ in 0..14 {
+        tick(&mut motion, &mut aircraft, &catalog, &[]);
+    }
+    assert_eq!(aircraft.ground_speed_kt, 30.0);
+    let current_x = aircraft.lon_deg * METRES_PER_DEGREE;
+    assert!(current_x > 100.0 && current_x < 150.0);
+
+    motion.replace_route(&mut aircraft, &[&catalog[2]], &catalog);
+    for _ in 0..10 {
+        let before = (aircraft.lat_deg, aircraft.lon_deg);
+        if !motion.step(&mut aircraft, &catalog, [].iter(), SIM_TICK_SECS) {
+            break;
+        }
+        if (aircraft.lat_deg, aircraft.lon_deg) == before {
+            assert_eq!(aircraft.ground_speed_kt, 0.0);
+        }
+        if aircraft.lon_deg == catalog[2].lon_deg {
+            assert_eq!(aircraft.ground_speed_kt, 0.0);
+            assert_eq!(aircraft.movement_mode, MovementMode::Holding);
+        }
+    }
+    assert_eq!(aircraft.lon_deg, catalog[2].lon_deg);
+    assert_eq!(aircraft.ground_speed_kt, 0.0);
+    assert_eq!(aircraft.movement_mode, MovementMode::Holding);
+    assert!(aircraft.active_ground_route.is_empty());
+}
+
+#[test]
 fn clearing_a_moving_route_brakes_before_holding() {
     let catalog = [
         anchor("A", 0.0, 0.0, AnchorSpeedClass::Standard),

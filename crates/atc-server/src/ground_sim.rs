@@ -482,9 +482,14 @@ impl TaxiRoute {
         if self.trajectory.progress_m > previous_progress {
             self.trajectory.locate(self.plane, aircraft, false);
         }
+        let arrived = blocked.is_none() && self.trajectory.progress_m >= self.trajectory.length();
+        let stopped_for_blocker = blocked.is_some() && self.trajectory.progress_m >= stop_at;
+        let stopped_at_limit = arrived || stopped_for_blocker;
+        // TODO(#53): Model realistic braking overshoot instead of stopping immediately when
+        // a live route edit or sudden occupancy leaves less than one braking distance.
+        let next_speed = if stopped_at_limit { 0.0 } else { next_speed };
         aircraft.ground_speed_kt = next_speed as f32;
 
-        let arrived = blocked.is_none() && self.trajectory.progress_m >= self.trajectory.length();
         if !aircraft.active_ground_route.is_empty() {
             let advances = self.anchors[self.next_anchor..]
                 .iter()
@@ -495,14 +500,11 @@ impl TaxiRoute {
             aircraft.active_ground_route.drain(..drained);
             self.next_anchor += advances;
         }
-        if next_speed == 0.0 {
-            let stopped_for_blocker = blocked.is_some() && self.trajectory.progress_m >= stop_at;
-            if stop_requested || arrived || stopped_for_blocker {
-                aircraft.movement_mode = MovementMode::Holding;
-                aircraft.auto_stopped_for_occupancy = stopped_for_blocker;
-                if arrived {
-                    [aircraft.lat_deg, aircraft.lon_deg] = self.final_lat_lon;
-                }
+        if next_speed == 0.0 && (stop_requested || stopped_at_limit) {
+            aircraft.movement_mode = MovementMode::Holding;
+            aircraft.auto_stopped_for_occupancy = stopped_for_blocker;
+            if arrived {
+                [aircraft.lat_deg, aircraft.lon_deg] = self.final_lat_lon;
             }
         }
         true
