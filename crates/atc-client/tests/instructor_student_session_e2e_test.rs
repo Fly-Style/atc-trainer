@@ -7,7 +7,8 @@ use atc_client::core::CachedSession;
 use atc_client::host;
 use atc_client::sector_viewer::{student, traffic};
 use atc_shared::aircraft::{LabelControlState, MovementMode, StudentStatus};
-use atc_shared::protocol::ServerEvent;
+use atc_shared::ground::GroundState;
+use atc_shared::protocol::{ClientEvent, ServerEvent, TrainerCommand, TrainerCommandEnvelope};
 use atc_shared::role::Role;
 use atc_shared::scenario::{ScenarioFile, ScenarioValidationError, StandLookupError};
 use atc_shared::session::SessionState;
@@ -36,6 +37,13 @@ fn write_synthetic_coast_sector(root: &Path) -> std::path::PathBuf {
             "3;ZZXY;-32.994;-70.996;\n",
             "3;ZZXY;-32.993;-70.994;\n",
         ),
+    )
+    .unwrap();
+    let anchors = root.join("anchors");
+    fs::create_dir_all(&anchors).unwrap();
+    fs::write(
+        anchors.join("ZZXY.toml"),
+        "[[anchors]]\nid = \"PB-100\"\nlat = -32.9958\nlon = -70.995\ncapabilities = [\"PUSHBACK_FACING_180\"]\n",
     )
     .unwrap();
     manifest
@@ -203,11 +211,17 @@ async fn instructor_and_student_sync_synthetic_scenario_and_render_matching_traf
     );
 
     // 2. Instructor starts in-app host and connects to the live WebSocket stream.
-    let info = host::spawn(instructor_sector.identity.clone(), Some(resolved.clone()))
-        .unwrap()
-        .await
-        .unwrap()
-        .unwrap();
+    let info = host::spawn(
+        instructor_sector.identity.clone(),
+        Some(resolved.clone()),
+        instructor_sector.airports[instructor_airport_idx]
+            .ground_anchors()
+            .unwrap(),
+    )
+    .unwrap()
+    .await
+    .unwrap()
+    .unwrap();
 
     let mut instructor_ws = student::connect_ws(
         info.address.clone(),
@@ -372,6 +386,45 @@ async fn instructor_and_student_sync_synthetic_scenario_and_render_matching_traf
         .unwrap();
     assert_eq!(polled.aircraft, resolved.aircraft);
 
+    // The embedded host must authorize pushback using the parsed airport catalog.
+    let aircraft = &resolved.aircraft[0];
+    for command in [
+        TrainerCommand::MarkClearanceReceived {
+            aircraft_id: aircraft.aircraft_id.clone(),
+        },
+        TrainerCommand::StartPushback {
+            aircraft_id: aircraft.aircraft_id.clone(),
+            anchor_id: "pb-100".into(),
+            facing_deg: 180,
+            with_startup: true,
+        },
+    ] {
+        instructor_ws
+            .commands
+            .send(ClientEvent::TrainerCommand(TrainerCommandEnvelope {
+                correlation_id: "ground-startup".into(),
+                command,
+            }))
+            .unwrap();
+    }
+    for ground_state in [GroundState::Cleared, GroundState::Pushback] {
+        for ws in [&mut instructor_ws, &mut student_ws] {
+            let event = tokio::time::timeout(Duration::from_secs(3), ws.events.recv())
+                .await
+                .unwrap();
+            assert!(
+                matches!(event, Some(ServerEvent::AircraftUpdated(update))
+                if update.aircraft.physical.ground_state == ground_state
+                    && update.aircraft.student == aircraft.student
+                    && (ground_state != GroundState::Pushback
+                        || update.aircraft.physical.active_pushback.as_ref().is_some_and(|plan|
+                            plan.anchor_id.as_str() == "PB-100" && plan.facing_deg == 180
+                        ))),
+                "{ground_state:?}"
+            );
+        }
+    }
+
     drop(student_ws);
     drop(instructor_ws);
 }
@@ -445,12 +498,16 @@ async fn scenario_resolution_and_student_join_report_clear_errors_on_mismatch_an
     // Student with mismatched local sector is rejected locally before connecting WS,
     // and can switch to the matching sector without rejoining.
     let valid_scenario = ScenarioFile::from_toml_str(SYNTHETIC_SCENARIO_TOML).unwrap();
-    let (_, resolved) = coast_sector.resolve_scenario(&valid_scenario).unwrap();
-    let info = host::spawn(coast_sector.identity.clone(), Some(resolved))
-        .unwrap()
-        .await
-        .unwrap()
-        .unwrap();
+    let (airport_idx, resolved) = coast_sector.resolve_scenario(&valid_scenario).unwrap();
+    let info = host::spawn(
+        coast_sector.identity.clone(),
+        Some(resolved),
+        coast_sector.airports[airport_idx].ground_anchors().unwrap(),
+    )
+    .unwrap()
+    .await
+    .unwrap()
+    .unwrap();
     let admission = student::join(info.address, info.join_string).await.unwrap();
     assert!(!student::matches_sector(
         &admission,

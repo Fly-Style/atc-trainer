@@ -74,10 +74,14 @@ pub async fn create_session(
     } else {
         None
     };
-    let session_arc =
-        state
-            .registry
-            .create_seeded(&state.config, req.name, trainer_id, sector, seed)?;
+    let session_arc = state.registry.create_seeded(
+        &state.config,
+        req.name,
+        trainer_id,
+        sector,
+        seed,
+        req.ground_anchors,
+    )?;
     let summary = lock_session(&session_arc)?.to_summary();
     Ok((
         StatusCode::CREATED,

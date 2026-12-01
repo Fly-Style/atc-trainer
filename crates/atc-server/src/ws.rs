@@ -2,7 +2,7 @@ use std::sync::{Arc, Mutex};
 
 use atc_shared::ids::{ConnectionId, SessionId};
 use atc_shared::protocol::{
-    ClientEvent, HelloPayload, OutgoingWsEnvelope, ServerEvent, WsEnvelope,
+    ClientEvent, CommandRejectedPayload, HelloPayload, OutgoingWsEnvelope, ServerEvent, WsEnvelope,
 };
 use atc_shared::role::Role;
 use atc_shared::session::ConnectionState;
@@ -159,7 +159,11 @@ async fn handle_socket(
                 match msg {
                     Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
                     Some(Ok(Message::Text(text))) => {
-                        if let Ok(env) = serde_json::from_str::<WsEnvelope<ClientEvent>>(&text) {
+                        if let Ok(mut env) = serde_json::from_str::<WsEnvelope<ClientEvent>>(&text) {
+                            let correlation_id = std::mem::take(match &mut env.payload {
+                                ClientEvent::TrainerCommand(cmd) => &mut cmd.correlation_id,
+                                ClientEvent::StudentCommand(cmd) => &mut cmd.correlation_id,
+                            });
                             if let Err(err) = crate::commands::handle_client_event(
                                 &state,
                                 &session_id,
@@ -173,6 +177,12 @@ async fn handle_socket(
                                     error = %err,
                                     "rejected client ws command"
                                 );
+                                let rejected = ServerEvent::CommandRejected(CommandRejectedPayload {
+                                    correlation_id, code: err.code().into(), message: err.to_string(),
+                                });
+                                if send_event(&mut sink, &session_id, &rejected).await.is_err() {
+                                    break;
+                                }
                             }
                         }
                     }

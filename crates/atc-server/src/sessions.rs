@@ -4,7 +4,8 @@ use std::hash::Hash;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 
 use atc_shared::aircraft::AircraftState;
-use atc_shared::ids::{ConnectionId, SectorId, SessionHash, SessionId, TrainerId};
+use atc_shared::ground::{AnchorCapability, GroundAnchor};
+use atc_shared::ids::{AircraftId, ConnectionId, SectorId, SessionHash, SessionId, TrainerId};
 use atc_shared::protocol::{HelloPayload, ServerEvent, SessionUpdatedPayload};
 use atc_shared::role::Role;
 use atc_shared::scenario::{ResolvedScenario, ScenarioFile};
@@ -19,6 +20,7 @@ use tokio::sync::broadcast;
 
 use crate::config::ServerConfig;
 use crate::error::AppError;
+use crate::ground_sim::GroundMotion;
 use crate::logging::SessionLog;
 use crate::scenario::resolve_standalone_scenario;
 
@@ -26,6 +28,8 @@ use crate::scenario::resolve_standalone_scenario;
 const BROADCAST_CAPACITY: usize = 64;
 
 pub struct SessionRecord {
+    pub anchors: Vec<GroundAnchor>,
+    pub ground_motions: HashMap<AircraftId, GroundMotion>,
     pub session_id: SessionId,
     pub session_hash: SessionHash,
     pub name: String,
@@ -144,7 +148,7 @@ impl SessionRegistry {
         lead_trainer_id: TrainerId,
         sector: Option<SectorIdentity>,
     ) -> Result<Arc<Mutex<SessionRecord>>, AppError> {
-        self.create_seeded(cfg, name, lead_trainer_id, sector, None)
+        self.create_seeded(cfg, name, lead_trainer_id, sector, None, Vec::new())
     }
 
     /// Create an in-app session, optionally seeded by a scenario resolved against its local sector.
@@ -155,6 +159,7 @@ impl SessionRegistry {
         lead_trainer_id: TrainerId,
         sector: SectorIdentity,
         scenario: Option<ResolvedScenario>,
+        anchors: Vec<GroundAnchor>,
     ) -> Result<Arc<Mutex<SessionRecord>>, AppError> {
         let seed = scenario.map(|scenario| SessionSeed {
             airport_icao: Some(scenario.airport_icao),
@@ -162,7 +167,7 @@ impl SessionRegistry {
             active_runway: scenario.initial_active_runway,
             metar: scenario.metar,
         });
-        self.create_seeded(cfg, name, lead_trainer_id, Some(sector), seed)
+        self.create_seeded(cfg, name, lead_trainer_id, Some(sector), seed, anchors)
     }
 
     pub(crate) fn create_seeded(
@@ -172,7 +177,9 @@ impl SessionRegistry {
         lead_trainer_id: TrainerId,
         sector: Option<SectorIdentity>,
         seed: Option<SessionSeed>,
+        anchors: Vec<GroundAnchor>,
     ) -> Result<Arc<Mutex<SessionRecord>>, AppError> {
+        validate_catalog(&anchors)?;
         let seed = resolve_seed(cfg, seed)?;
         let SessionSeed {
             airport_icao,
@@ -185,7 +192,16 @@ impl SessionRegistry {
             active_runway: "18".into(),
             metar: String::new(),
         });
+        let mut ground_motions = HashMap::new();
         for entry in &mut aircraft {
+            let physical = &mut entry.physical;
+            if !physical.active_ground_route.is_empty() {
+                let route =
+                    crate::commands::ground::taxi_route(&anchors, &physical.active_ground_route)?;
+                let mut motion = GroundMotion::default();
+                motion.replace_route(physical, &route, &anchors);
+                ground_motions.insert(entry.aircraft_id.clone(), motion);
+            }
             entry.physical.heading_deg = entry.physical.heading_deg.rem_euclid(360.0);
             entry.active_path = None;
             entry.path_run_id = 0;
@@ -208,6 +224,8 @@ impl SessionRegistry {
         };
 
         let record = SessionRecord {
+            anchors,
+            ground_motions,
             session_id: session_id.clone(),
             session_hash: session_hash.clone(),
             name,
@@ -265,6 +283,37 @@ impl SessionRegistry {
             .get(hash)
             .cloned()
     }
+}
+
+fn validate_catalog(anchors: &[GroundAnchor]) -> Result<(), AppError> {
+    let mut ids = HashSet::with_capacity(anchors.len());
+    for anchor in anchors {
+        let id = anchor.id.as_str();
+        if id.is_empty()
+            || id.trim() != id
+            || id.chars().any(char::is_control)
+            || !ids.insert(id.to_ascii_uppercase())
+        {
+            return Err(AppError::BadRequest(format!(
+                "Invalid or duplicate ground anchor ID {id:?}"
+            )));
+        }
+        if !is_valid_coordinates(anchor.lat_deg, anchor.lon_deg) || anchor.capabilities.is_empty() {
+            return Err(AppError::BadRequest(format!(
+                "Invalid position or missing capabilities for anchor {id}"
+            )));
+        }
+        let mut headings = HashSet::new();
+        for capability in &anchor.capabilities {
+            if matches!(capability, AnchorCapability::PushbackFacing(heading) if *heading >= 360 || !headings.insert(*heading))
+            {
+                return Err(AppError::BadRequest(format!(
+                    "Invalid or duplicate pushback heading on anchor {id}"
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn resolve_seed(

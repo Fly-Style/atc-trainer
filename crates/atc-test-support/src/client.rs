@@ -54,7 +54,8 @@ impl TestClient {
     }
 
     pub async fn create_session(&self, name: &str) -> Result<CreateSessionResponse, HttpError> {
-        self.post_create_session(name, None).await
+        self.create_session_with_sector_and_anchors(name, None, Vec::new())
+            .await
     }
 
     pub async fn create_session_with_sector(
@@ -62,13 +63,15 @@ impl TestClient {
         name: &str,
         sector: &atc_shared::sector::SectorIdentity,
     ) -> Result<CreateSessionResponse, HttpError> {
-        self.post_create_session(name, Some(sector)).await
+        self.create_session_with_sector_and_anchors(name, Some(sector), Vec::new())
+            .await
     }
 
-    async fn post_create_session(
+    pub async fn create_session_with_sector_and_anchors(
         &self,
         name: &str,
         sector: Option<&atc_shared::sector::SectorIdentity>,
+        ground_anchors: Vec<atc_shared::GroundAnchor>,
     ) -> Result<CreateSessionResponse, HttpError> {
         let url = format!("{}/api/v1/sessions", self.http_base);
         let resp = self
@@ -83,7 +86,7 @@ impl TestClient {
                 active_runway: None,
                 metar: None,
                 initial_aircraft: Vec::new(),
-                ground_anchors: Vec::new(),
+                ground_anchors,
             })
             .send()
             .await?;

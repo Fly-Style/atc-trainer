@@ -131,7 +131,7 @@ mod tests {
             name: expected.name.clone(),
             sector_id: SectorId::new("aurora-other"),
         };
-        let host = host::prepare("127.0.0.1:0", &expected, None).unwrap();
+        let host = host::prepare("127.0.0.1:0", &expected, None, Vec::new()).unwrap();
         let listener = tokio::net::TcpListener::from_std(host.listener).unwrap();
         let server = tokio::spawn(async move { axum::serve(listener, host.router).await });
         let address = host.info.address;
@@ -234,7 +234,13 @@ status = "pushback"
         let (airport_idx, resolved) = sector.resolve_scenario(&scenario).unwrap();
         let airport = &sector.airports[airport_idx];
 
-        let host = host::prepare("127.0.0.1:0", &sector.identity, Some(resolved.clone())).unwrap();
+        let host = host::prepare(
+            "127.0.0.1:0",
+            &sector.identity,
+            Some(resolved.clone()),
+            airport.ground_anchors().unwrap(),
+        )
+        .unwrap();
         let listener = tokio::net::TcpListener::from_std(host.listener).unwrap();
         let server = tokio::spawn(async move { axum::serve(listener, host.router).await });
 
@@ -312,7 +318,7 @@ status = "pushback"
             name: "Test sector".into(),
             sector_id: SectorId::new("aurora-auth-test"),
         };
-        let host = host::prepare("127.0.0.1:0", &expected, None).unwrap();
+        let host = host::prepare("127.0.0.1:0", &expected, None, Vec::new()).unwrap();
         let listener = tokio::net::TcpListener::from_std(host.listener).unwrap();
         let server = tokio::spawn(async move { axum::serve(listener, host.router).await });
 

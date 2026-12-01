@@ -461,12 +461,29 @@ impl SectorViewer {
         let Some((_, sector)) = self.sector.as_ref() else {
             return;
         };
+        // Browsing another airport does not change the loaded scenario's airport.
+        let airport = match self.scenario.as_deref() {
+            Some(scenario) => sector
+                .find_airport(&scenario.airport_icao)
+                .map(|(_, airport)| airport),
+            None => sector.airports.get(self.selected),
+        };
+        let anchors = match airport.map(|airport| airport.ground_anchors()).transpose() {
+            Ok(anchors) => anchors.unwrap_or_default(),
+            Err(error) => {
+                self.error = Some(format!(
+                    "Could not load the session anchor catalog. {error}"
+                ));
+                cx.notify();
+                return;
+            }
+        };
         let identity = sector.identity.clone();
         self.hosting = true;
         self.error = None;
         cx.notify();
 
-        let ready = match host::spawn(identity, self.scenario.as_deref().cloned()) {
+        let ready = match host::spawn(identity, self.scenario.as_deref().cloned(), anchors) {
             Ok(ready) => ready,
             Err(error) => {
                 self.hosting = false;
