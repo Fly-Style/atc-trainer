@@ -1,5 +1,6 @@
 use atc_shared::aircraft::{AircraftState, LabelControlState};
 
+use super::silhouettes::{self, AircraftDimensions};
 use crate::aurora::{self, Airport};
 
 pub struct TrafficRenderItem<'a> {
@@ -9,6 +10,19 @@ pub struct TrafficRenderItem<'a> {
 }
 
 impl TrafficRenderItem<'_> {
+    #[must_use]
+    pub fn heading_deg(&self) -> f64 {
+        f64::from(self.aircraft.physical.heading_deg)
+    }
+
+    #[must_use]
+    pub fn dimensions(&self) -> AircraftDimensions {
+        silhouettes::aircraft_dimensions(
+            &self.aircraft.aircraft_type,
+            self.aircraft.wake_turbulence,
+        )
+    }
+
     #[must_use]
     pub fn label_lines(&self) -> (String, String) {
         let aircraft = self.aircraft;
