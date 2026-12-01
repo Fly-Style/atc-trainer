@@ -383,3 +383,53 @@ fn taxi_ignores_airborne_moving_and_out_of_range_aircraft() {
     assert_eq!(aircraft.lon_deg, catalog[1].lon_deg);
     assert_eq!(aircraft.movement_mode, MovementMode::Holding);
 }
+
+#[test]
+fn in_place_pushback_alignment_keeps_heading_below_360_across_north() {
+    let catalog = [anchor("A", 0.0, 0.0, AnchorSpeedClass::Standard)];
+    let mut aircraft = aircraft_at(&catalog[0]);
+    aircraft.ground_state = GroundState::Pushback;
+    aircraft.heading_deg = 12.0;
+    let mut motion = GroundMotion::default();
+    motion.start_pushback(
+        &mut aircraft,
+        &catalog[0],
+        PushbackPlan {
+            anchor_id: catalog[0].id.clone(),
+            facing_deg: 330,
+            with_startup: false,
+        },
+    );
+    for _ in 0..10 {
+        tick(&mut motion, &mut aircraft, &catalog, &[]);
+        assert!(
+            (0.0..360.0).contains(&aircraft.heading_deg),
+            "heading out of range: {}",
+            aircraft.heading_deg
+        );
+    }
+    assert_eq!(aircraft.heading_deg, 330.0);
+    assert_eq!(aircraft.movement_mode, MovementMode::Holding);
+    assert!(aircraft.active_pushback.is_none());
+}
+
+#[test]
+fn taxi_sanitizes_invalid_speed_and_shortened_route_without_panicking() {
+    let catalog = [
+        anchor("A", 0.0, 0.0, AnchorSpeedClass::Standard),
+        anchor("B", 10.0, 0.0, AnchorSpeedClass::Standard),
+        anchor("C", 20.0, 0.0, AnchorSpeedClass::Standard),
+    ];
+    let mut aircraft = aircraft_at(&catalog[0]);
+    let mut motion = taxi(&mut aircraft, &catalog);
+    aircraft.ground_speed_kt = -5.0;
+    aircraft.active_ground_route.truncate(1);
+    for _ in 0..30 {
+        motion.step(&mut aircraft, &catalog, [].iter(), SIM_TICK_SECS);
+        assert!(aircraft.ground_speed_kt.is_finite() && aircraft.ground_speed_kt >= 0.0);
+        assert!(aircraft.lat_deg.is_finite() && aircraft.lon_deg.is_finite());
+        assert!(aircraft.heading_deg.is_finite());
+    }
+    assert_eq!(aircraft.movement_mode, MovementMode::Holding);
+    assert_eq!(aircraft.lon_deg, catalog[2].lon_deg);
+}

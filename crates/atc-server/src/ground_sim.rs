@@ -154,7 +154,7 @@ impl GroundMotion {
                 if let ActiveMotion::Pushback(pushback) = &mut self.active {
                     pushback.step(
                         aircraft,
-                        f64::from(plan.facing_deg),
+                        f64::from(plan.facing_deg % 360),
                         plan.with_startup,
                         dt_secs,
                     );
@@ -211,6 +211,22 @@ fn wrap_longitude(degrees: f64) -> f64 {
     }
 }
 
+fn normalize_heading_f32(degrees: f64) -> f32 {
+    if !degrees.is_finite() {
+        return 0.0;
+    }
+    (degrees.rem_euclid(360.0) as f32).rem_euclid(360.0)
+}
+
+fn sanitize_speed(speed_kt: f32) -> f64 {
+    let speed = f64::from(speed_kt);
+    if speed.is_finite() {
+        speed.max(0.0)
+    } else {
+        0.0
+    }
+}
+
 fn distance(a: [f64; 2], b: [f64; 2]) -> f64 {
     (a[0] - b[0]).hypot(a[1] - b[1])
 }
@@ -239,10 +255,11 @@ impl Trajectory {
     fn append_sample(&mut self, point: [f64; 2], incoming_speed_kt: f64) -> f64 {
         let distance_m = if let Some(previous) = self.samples.last() {
             let length = distance(previous.point, point);
-            if length == 0.0 {
+            let next_distance = previous.distance_m + length;
+            if !next_distance.is_finite() || next_distance <= previous.distance_m {
                 return previous.distance_m;
             }
-            previous.distance_m + length
+            next_distance
         } else {
             0.0
         };
@@ -261,7 +278,7 @@ impl Trajectory {
     fn sample_end(&self) -> usize {
         self.samples
             .partition_point(|sample| sample.distance_m <= self.progress_m)
-            .min(self.samples.len() - 1)
+            .min(self.samples.len().saturating_sub(1))
     }
 
     fn locate(&self, plane: LocalPlane, aircraft: &mut PhysicalAircraftState, reverse: bool) {
@@ -285,9 +302,8 @@ impl Trajectory {
             aircraft,
         );
         let heading = east.atan2(north).to_degrees();
-        aircraft.heading_deg = ((heading + if reverse { 180.0 } else { 0.0 }).rem_euclid(360.0)
-            as f32)
-            .rem_euclid(360.0);
+        aircraft.heading_deg =
+            normalize_heading_f32(heading + if reverse { 180.0 } else { 0.0 });
     }
 }
 
@@ -423,7 +439,7 @@ impl TaxiRoute {
         dt_secs: f64,
     ) -> bool {
         let stop_requested = self.stop_requested;
-        let speed = f64::from(aircraft.ground_speed_kt);
+        let speed = sanitize_speed(aircraft.ground_speed_kt);
         let accelerating_speed = speed + TAXI_ACCEL_KT_PER_SEC * dt_secs;
         let braking_distance = (accelerating_speed * dt_secs
             + accelerating_speed.powi(2) / (2.0 * TAXI_BRAKE_KT_PER_SEC))
@@ -466,7 +482,8 @@ impl TaxiRoute {
                 .take(blocked.unwrap_or(self.anchors.len()) - self.next_anchor)
                 .take_while(|anchor| anchor.distance_m <= self.trajectory.progress_m)
                 .count();
-            aircraft.active_ground_route.drain(..advances);
+            let drained = advances.min(aircraft.active_ground_route.len());
+            aircraft.active_ground_route.drain(..drained);
             self.next_anchor += advances;
         }
         if next_speed == 0.0 {
@@ -518,7 +535,7 @@ impl PushbackMotion {
         let points = pushback_polyline(
             target,
             f64::from(aircraft.heading_deg),
-            f64::from(plan.facing_deg),
+            f64::from(plan.facing_deg % 360),
         );
         let mut trajectory = Trajectory::new(points.len());
         for point in points {
@@ -548,7 +565,7 @@ impl PushbackMotion {
         dt_secs: f64,
     ) {
         let remaining = self.trajectory.length() - self.trajectory.progress_m;
-        let current = f64::from(aircraft.ground_speed_kt).min(MAX_TOW_SPEED_KT);
+        let current = sanitize_speed(aircraft.ground_speed_kt).min(MAX_TOW_SPEED_KT);
         let target = PUSHBACK_SPEED_KT.min(braking_limit(
             remaining,
             0.0,
@@ -577,13 +594,12 @@ impl PushbackMotion {
         let turn = wrap_longitude(facing - f64::from(aircraft.heading_deg));
         let turn_step = PUSHBACK_TURN_DEG_PER_SEC * dt_secs;
         if self.trajectory.length() == 0.0 && turn.abs() > turn_step {
-            aircraft.heading_deg = (f64::from(aircraft.heading_deg)
-                + turn.clamp(-turn_step, turn_step))
-            .rem_euclid(360.0) as f32;
+            aircraft.heading_deg =
+                normalize_heading_f32(f64::from(aircraft.heading_deg) + turn.clamp(-turn_step, turn_step));
             return;
         }
         [aircraft.lat_deg, aircraft.lon_deg] = self.final_lat_lon;
-        aircraft.heading_deg = facing as f32;
+        aircraft.heading_deg = normalize_heading_f32(facing);
         aircraft.movement_mode = MovementMode::Holding;
         if with_startup {
             aircraft.ground_state = GroundState::Startup;
@@ -659,6 +675,11 @@ fn braking_limit(distance_m: f64, limit: f64, speed: f64, decel: f64, dt_secs: f
 }
 
 fn advance_speed(speed: f64, target: f64, accel: f64, decel: f64, dt_secs: f64) -> (f64, f64) {
+    if !speed.is_finite() || !target.is_finite() {
+        return (0.0, 0.0);
+    }
+    let speed = speed.max(0.0);
+    let target = target.max(0.0);
     let next = target.clamp((speed - decel * dt_secs).max(0.0), speed + accel * dt_secs);
     let travel = 0.5 * (speed + next) * dt_secs * METRES_PER_SECOND_PER_KNOT;
     (next, travel)
