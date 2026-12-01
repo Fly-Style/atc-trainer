@@ -513,6 +513,25 @@ fn replacing_a_route_clears_occupancy_auto_stop_flag() {
 }
 
 #[test]
+fn move_rejects_an_occupied_anchor_within_standoff_before_any_auto_stop() {
+    let catalog = [
+        anchor("A", 0.0, 0.0, AnchorSpeedClass::Standard),
+        anchor("B", 25.0, 0.0, AnchorSpeedClass::Standard),
+    ];
+    let mut aircraft = aircraft_at(&catalog[0]);
+    let blocker = [aircraft_at(&catalog[1])];
+    let mut motion = GroundMotion::default();
+    motion.replace_route(&mut aircraft, &[&catalog[1]], &catalog);
+    let before = aircraft.clone();
+    assert!(!before.auto_stopped_for_occupancy);
+
+    assert!(!motion.resume(&mut aircraft, blocker.iter()));
+    assert_eq!(aircraft, before);
+    assert!(!tick(&mut motion, &mut aircraft, &catalog, &blocker));
+    assert_eq!(aircraft, before);
+}
+
+#[test]
 fn occupied_anchor_holds_thirty_five_metres_short_until_explicit_move() {
     let catalog = [
         anchor("A", 0.0, 0.0, AnchorSpeedClass::Main),

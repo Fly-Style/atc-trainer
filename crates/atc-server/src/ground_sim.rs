@@ -82,7 +82,7 @@ impl GroundMotion {
         }
     }
 
-    /// Start a loaded route or resume after braking. An occupied hold must be cleared first.
+    /// Start or resume a loaded route if no occupied anchor is within the standoff distance.
     /// The command handler owns operational-state validation and transitions.
     #[must_use]
     pub fn resume<'a>(
@@ -95,8 +95,7 @@ impl GroundMotion {
         };
         if aircraft.active_ground_route.is_empty()
             || aircraft.movement_mode == MovementMode::Taxiing
-            || (aircraft.auto_stopped_for_occupancy
-                && route.first_occupied(others, OCCUPIED_STANDOFF_M).is_some())
+            || route.first_occupied(others, OCCUPIED_STANDOFF_M).is_some()
         {
             return false;
         }
