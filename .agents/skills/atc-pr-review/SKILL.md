@@ -11,7 +11,7 @@ Run this review on every branch before creating a PR. Apply every rule to all ch
 
 1. **Scope the diff**: Inspect `git diff` (and untracked files) against the base branch; list all modified crates and `Cargo.toml` files.
 2. **Audit against the review checklist**: Check every modified file against all five pillars below. Record each concrete violation with file and line.
-3. **Apply surgical fixes**: Fix violations surgically. Preserve public contracts and existing decoder behavior, including when omitting fields from serialized payloads. Add focused unit tests for any subtle invariant (wire compatibility, borrowed map lookup, arbitrary-sector edge cases).
+3. **Apply surgical fixes**: Fix violations surgically. Preserve public contracts and existing decoder behavior, including when omitting fields from serialized payloads. Follow the functional testing rule in `AGENTS.md` when adding coverage.
 4. **Pass the verification gate**: Run every command in the gate below; resolve all failures and warnings before creating the PR.
 
 ## Review Checklist
@@ -26,7 +26,7 @@ Run this review on every branch before creating a PR. Apply every rule to all ch
 - Cap worker threads explicitly on embedded Tokio runtimes (`host.rs`, `sector_viewer.rs`).
 
 ### 2. Serialization, Dynamic Allocations & Hot Paths
-- Review serialized structs field by field. Use `skip_serializing_if` or an equivalent omission rule for absent options, empty collections or strings, and default scalar values when existing readers restore the same value. Preserve required fields and patch distinctions between omitted fields, explicit nulls, and explicit values. Test compact output and round trips for omitted and populated fields.
+- Review serialized structs field by field. Use `skip_serializing_if` or an equivalent omission rule for absent options, empty collections or strings, and default scalar values when existing readers restore the same value. Preserve required fields and patch distinctions between omitted fields, explicit nulls, and explicit values. Verify the application consuming the payload still receives the intended state.
 - Use borrowed serialization envelopes (`OutgoingWsEnvelope`) and single-allocation prefixed IDs (`prefixed_id`, `String::with_capacity`) on outbound WebSocket paths.
 - Reuse heap buffers with `.clone_from(...)` in state reducers and mutation hooks; cache static immutable fixtures (`OnceLock`) instead of rebuilding them per request.
 - In `aurora.rs`, parse linework/fills/labels via iterators (`next`/`nth`), `eq_ignore_ascii_case`, `Cow<'_, str>`, stack ASCII lookup buffers, and single-copy `String::from_utf8`; shrink loaded geometry `Vec`s with `.shrink_to_fit()`.

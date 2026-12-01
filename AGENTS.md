@@ -28,6 +28,8 @@ Apply `rust-best-practices` to Rust changes and `rust-async-patterns` to Tokio w
 
 ## Testing
 
+Add only functional tests that verify observable ATC Trainer behavior. Trust third-party libraries to test their own behavior.
+
 Use Rust's `#[test]` for synchronous cases and `#[tokio::test]` for async integration tests. Name tests for observable behavior, such as `reducer_applies_session_state_snapshot`. For HTTP or WebSocket changes, reuse the loopback `TestServer` and `TestClient` helpers and cover successful requests and relevant rejection cases.
 
 ## Commits and Pull Requests
