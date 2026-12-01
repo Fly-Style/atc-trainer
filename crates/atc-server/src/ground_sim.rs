@@ -1,6 +1,7 @@
 use atc_shared::aircraft::{MovementMode, PhysicalAircraftState};
 use atc_shared::ground::{
-    append_bounded_corner_fillet, AnchorSpeedClass, GroundAnchor, GroundState,
+    append_bounded_corner_fillet, bounded_corner_fillet_polyline, AnchorSpeedClass, GroundAnchor,
+    GroundState,
 };
 
 pub const SIM_TICK_SECS: f64 = 1.0;
@@ -11,6 +12,7 @@ const TAXI_ACCEL_KT_PER_SEC: f64 = 2.5;
 const TAXI_BRAKE_KT_PER_SEC: f64 = 3.5;
 const TURN_SPEED_KT: f64 = 10.0;
 const PUSHBACK_SPEED_KT: f64 = 4.0;
+const MAX_TOW_SPEED_KT: f64 = 7.5;
 const PUSHBACK_ACCEL_KT_PER_SEC: f64 = 2.0;
 const PUSHBACK_TURN_DEG_PER_SEC: f64 = 12.0;
 const OCCUPIED_SPEED_KT: f32 = 0.1;
@@ -23,6 +25,7 @@ const ARRIVAL_TOLERANCE_M: f64 = 0.000_01;
 #[derive(Default)]
 pub struct GroundMotion {
     route: Option<TaxiRoute>,
+    pushback: Option<Box<PushbackMotion>>,
     stop_requested: bool,
 }
 
@@ -94,7 +97,39 @@ impl GroundMotion {
         }
 
         match aircraft.movement_mode {
-            MovementMode::Pushback => step_pushback(aircraft, catalog, dt_secs),
+            MovementMode::Pushback => {
+                let Some(plan) = &aircraft.active_pushback else {
+                    self.pushback = None;
+                    return false;
+                };
+                let pushback = if let Some(pushback) = &mut self.pushback {
+                    pushback
+                } else {
+                    let Some(anchor) = catalog.iter().find(|anchor| {
+                        anchor
+                            .id
+                            .as_str()
+                            .eq_ignore_ascii_case(plan.anchor_id.as_str())
+                    }) else {
+                        return false;
+                    };
+                    self.pushback.insert(Box::new(PushbackMotion::new(
+                        aircraft,
+                        anchor,
+                        plan.facing_deg,
+                    )))
+                };
+                pushback.step(
+                    aircraft,
+                    f64::from(plan.facing_deg),
+                    plan.with_startup,
+                    dt_secs,
+                );
+                if aircraft.active_pushback.is_none() {
+                    self.pushback = None;
+                }
+                true
+            }
             MovementMode::Taxiing => self
                 .route
                 .as_mut()
@@ -152,83 +187,17 @@ struct RouteSample {
     incoming_speed_kt: f64,
 }
 
-struct RouteAnchor {
-    point: [f64; 2],
-    distance_m: f64,
-}
-
-struct TaxiRoute {
-    plane: LocalPlane,
+struct Trajectory {
     samples: Vec<RouteSample>,
-    anchors: Vec<RouteAnchor>,
     progress_m: f64,
-    next_anchor: usize,
-    final_lat_lon: [f64; 2],
 }
 
-impl TaxiRoute {
-    fn new(
-        aircraft: &PhysicalAircraftState,
-        route: &[&GroundAnchor],
-        catalog: &[GroundAnchor],
-    ) -> Self {
-        let plane = LocalPlane::at(aircraft.lat_deg, aircraft.lon_deg);
-        let mut from = [0.0; 2];
-        let mut previous_class = catalog
-            .iter()
-            .find(|anchor| {
-                distance([0.0; 2], plane.project(anchor.lat_deg, anchor.lon_deg))
-                    <= ARRIVAL_TOLERANCE_M
-            })
-            .map_or(AnchorSpeedClass::Standard, |anchor| anchor.speed_class);
-
-        let mut result = Self {
-            plane,
-            samples: Vec::with_capacity(route.len() + 1),
-            anchors: Vec::with_capacity(route.len()),
+impl Trajectory {
+    fn new(capacity: usize) -> Self {
+        Self {
+            samples: Vec::with_capacity(capacity),
             progress_m: 0.0,
-            next_anchor: 0,
-            final_lat_lon: [aircraft.lat_deg, aircraft.lon_deg],
-        };
-        result.append_sample(from, 0.0);
-
-        let mut arc = Vec::new();
-        for (index, anchor) in route.iter().enumerate() {
-            let point = plane.project(anchor.lat_deg, anchor.lon_deg);
-            let incoming_speed = leg_speed(previous_class, anchor.speed_class);
-            let anchor_distance = if let Some(next) = route.get(index + 1) {
-                arc.clear();
-                let to = plane.project(next.lat_deg, next.lon_deg);
-                let tight = append_bounded_corner_fillet(from, point, to, &mut arc);
-                let outgoing_speed = leg_speed(anchor.speed_class, next.speed_class);
-                let middle = arc.len() / 2;
-                let mut anchor_distance = result.length();
-                for (sample, &point) in arc.iter().enumerate() {
-                    let speed = if tight && sample != 0 {
-                        TURN_SPEED_KT
-                    } else if sample <= middle {
-                        incoming_speed
-                    } else {
-                        outgoing_speed
-                    };
-                    let length = result.append_sample(point, speed);
-                    if sample == middle {
-                        anchor_distance = length;
-                    }
-                }
-                anchor_distance
-            } else {
-                result.final_lat_lon = [anchor.lat_deg, anchor.lon_deg];
-                result.append_sample(point, incoming_speed)
-            };
-            result.anchors.push(RouteAnchor {
-                point,
-                distance_m: anchor_distance,
-            });
-            from = point;
-            previous_class = anchor.speed_class;
         }
-        result
     }
 
     fn append_sample(&mut self, point: [f64; 2], incoming_speed_kt: f64) -> f64 {
@@ -253,6 +222,116 @@ impl TaxiRoute {
         self.samples.last().map_or(0.0, |sample| sample.distance_m)
     }
 
+    fn sample_end(&self) -> usize {
+        self.samples
+            .partition_point(|sample| sample.distance_m <= self.progress_m)
+            .min(self.samples.len() - 1)
+    }
+
+    fn locate(&self, plane: LocalPlane, aircraft: &mut PhysicalAircraftState, reverse: bool) {
+        let end = self.sample_end();
+        if end == 0 {
+            return;
+        }
+        let before = &self.samples[end - 1];
+        let after = &self.samples[end];
+        let fraction =
+            (self.progress_m - before.distance_m) / (after.distance_m - before.distance_m);
+        let [east, north] = [
+            after.point[0] - before.point[0],
+            after.point[1] - before.point[1],
+        ];
+        plane.locate(
+            [
+                before.point[0] + east * fraction,
+                before.point[1] + north * fraction,
+            ],
+            aircraft,
+        );
+        let heading = east.atan2(north).to_degrees();
+        aircraft.heading_deg = ((heading + if reverse { 180.0 } else { 0.0 }).rem_euclid(360.0)
+            as f32)
+            .rem_euclid(360.0);
+    }
+}
+
+struct RouteAnchor {
+    point: [f64; 2],
+    distance_m: f64,
+}
+
+struct TaxiRoute {
+    plane: LocalPlane,
+    trajectory: Trajectory,
+    anchors: Vec<RouteAnchor>,
+    next_anchor: usize,
+    final_lat_lon: [f64; 2],
+}
+
+impl TaxiRoute {
+    fn new(
+        aircraft: &PhysicalAircraftState,
+        route: &[&GroundAnchor],
+        catalog: &[GroundAnchor],
+    ) -> Self {
+        let plane = LocalPlane::at(aircraft.lat_deg, aircraft.lon_deg);
+        let mut from = [0.0; 2];
+        let mut previous_class = catalog
+            .iter()
+            .find(|anchor| {
+                distance([0.0; 2], plane.project(anchor.lat_deg, anchor.lon_deg))
+                    <= ARRIVAL_TOLERANCE_M
+            })
+            .map_or(AnchorSpeedClass::Standard, |anchor| anchor.speed_class);
+
+        let mut result = Self {
+            plane,
+            trajectory: Trajectory::new(route.len() + 1),
+            anchors: Vec::with_capacity(route.len()),
+            next_anchor: 0,
+            final_lat_lon: [aircraft.lat_deg, aircraft.lon_deg],
+        };
+        result.trajectory.append_sample(from, 0.0);
+
+        let mut arc = Vec::new();
+        for (index, anchor) in route.iter().enumerate() {
+            let point = plane.project(anchor.lat_deg, anchor.lon_deg);
+            let incoming_speed = leg_speed(previous_class, anchor.speed_class);
+            let anchor_distance = if let Some(next) = route.get(index + 1) {
+                arc.clear();
+                let to = plane.project(next.lat_deg, next.lon_deg);
+                let tight = append_bounded_corner_fillet(from, point, to, &mut arc);
+                let outgoing_speed = leg_speed(anchor.speed_class, next.speed_class);
+                let middle = arc.len() / 2;
+                let mut anchor_distance = result.trajectory.length();
+                for (sample, &point) in arc.iter().enumerate() {
+                    let speed = if tight && sample != 0 {
+                        TURN_SPEED_KT
+                    } else if sample <= middle {
+                        incoming_speed
+                    } else {
+                        outgoing_speed
+                    };
+                    let length = result.trajectory.append_sample(point, speed);
+                    if sample == middle {
+                        anchor_distance = length;
+                    }
+                }
+                anchor_distance
+            } else {
+                result.final_lat_lon = [anchor.lat_deg, anchor.lon_deg];
+                result.trajectory.append_sample(point, incoming_speed)
+            };
+            result.anchors.push(RouteAnchor {
+                point,
+                distance_m: anchor_distance,
+            });
+            from = point;
+            previous_class = anchor.speed_class;
+        }
+        result
+    }
+
     fn first_occupied<'a>(
         &self,
         others: impl Iterator<Item = &'a PhysicalAircraftState> + Clone,
@@ -262,31 +341,25 @@ impl TaxiRoute {
         self.anchors[self.next_anchor..]
             .iter()
             .take_while(|anchor| {
-                anchor.distance_m - self.progress_m <= lookahead_m + ARRIVAL_TOLERANCE_M
+                anchor.distance_m - self.trajectory.progress_m <= lookahead_m + ARRIVAL_TOLERANCE_M
             })
             .position(|anchor| occupied(self.plane, anchor.point, others.clone()))
             .map(|offset| self.next_anchor + offset)
     }
 
-    fn sample_end(&self) -> usize {
-        self.samples
-            .partition_point(|sample| sample.distance_m <= self.progress_m)
-            .min(self.samples.len() - 1)
-    }
-
     fn speed_limit(&self, current: f64, stop_at: f64, dt_secs: f64) -> f64 {
-        let sample_end = self.sample_end();
-        let mut limit = self.samples[sample_end]
+        let sample_end = self.trajectory.sample_end();
+        let mut limit = self.trajectory.samples[sample_end]
             .incoming_speed_kt
             .min(braking_limit(
-                stop_at - self.progress_m,
+                stop_at - self.trajectory.progress_m,
                 0.0,
                 current,
                 TAXI_BRAKE_KT_PER_SEC,
                 dt_secs,
             ));
-        for [before, after] in self.samples[sample_end..].array_windows::<2>() {
-            let distance = before.distance_m - self.progress_m;
+        for [before, after] in self.trajectory.samples[sample_end..].array_windows::<2>() {
+            let distance = before.distance_m - self.trajectory.progress_m;
             let stopping_limit =
                 braking_limit(distance, 0.0, current, TAXI_BRAKE_KT_PER_SEC, dt_secs);
             if stopping_limit >= limit {
@@ -301,29 +374,6 @@ impl TaxiRoute {
             ));
         }
         limit
-    }
-
-    fn locate(&self, aircraft: &mut PhysicalAircraftState) {
-        let end = self.sample_end();
-        if end == 0 {
-            return;
-        }
-        let before = &self.samples[end - 1];
-        let after = &self.samples[end];
-        let fraction =
-            (self.progress_m - before.distance_m) / (after.distance_m - before.distance_m);
-        let [east, north] = [
-            after.point[0] - before.point[0],
-            after.point[1] - before.point[1],
-        ];
-        self.plane.locate(
-            [
-                before.point[0] + east * fraction,
-                before.point[1] + north * fraction,
-            ],
-            aircraft,
-        );
-        aircraft.heading_deg = east.atan2(north).to_degrees().rem_euclid(360.0) as f32;
     }
 
     fn step<'a>(
@@ -343,8 +393,8 @@ impl TaxiRoute {
         } else {
             self.first_occupied(others, OCCUPIED_STANDOFF_M + braking_distance)
         };
-        let stop_at = blocked.map_or(self.length(), |index| {
-            (self.anchors[index].distance_m - OCCUPIED_STANDOFF_M).max(self.progress_m)
+        let stop_at = blocked.map_or(self.trajectory.length(), |index| {
+            (self.anchors[index].distance_m - OCCUPIED_STANDOFF_M).max(self.trajectory.progress_m)
         });
         let target = if stop_requested {
             0.0
@@ -359,28 +409,28 @@ impl TaxiRoute {
             dt_secs,
         );
 
-        let previous_progress = self.progress_m;
-        self.progress_m = (self.progress_m + travel).min(stop_at);
-        if next_speed == 0.0 && stop_at - self.progress_m <= ARRIVAL_TOLERANCE_M {
-            self.progress_m = stop_at;
+        let previous_progress = self.trajectory.progress_m;
+        self.trajectory.progress_m = (previous_progress + travel).min(stop_at);
+        if next_speed == 0.0 && stop_at - self.trajectory.progress_m <= ARRIVAL_TOLERANCE_M {
+            self.trajectory.progress_m = stop_at;
         }
-        if self.progress_m > previous_progress {
-            self.locate(aircraft);
+        if self.trajectory.progress_m > previous_progress {
+            self.trajectory.locate(self.plane, aircraft, false);
         }
         aircraft.ground_speed_kt = next_speed as f32;
 
-        let arrived = blocked.is_none() && self.progress_m >= self.length();
+        let arrived = blocked.is_none() && self.trajectory.progress_m >= self.trajectory.length();
         if !aircraft.active_ground_route.is_empty() {
             let advances = self.anchors[self.next_anchor..]
                 .iter()
                 .take(blocked.unwrap_or(self.anchors.len()) - self.next_anchor)
-                .take_while(|anchor| anchor.distance_m <= self.progress_m)
+                .take_while(|anchor| anchor.distance_m <= self.trajectory.progress_m)
                 .count();
             aircraft.active_ground_route.drain(..advances);
             self.next_anchor += advances;
         }
         if next_speed == 0.0 {
-            let stopped_for_blocker = blocked.is_some() && self.progress_m >= stop_at;
+            let stopped_for_blocker = blocked.is_some() && self.trajectory.progress_m >= stop_at;
             if stop_requested || arrived || stopped_for_blocker {
                 aircraft.movement_mode = MovementMode::Holding;
                 aircraft.auto_stopped_for_occupancy = stopped_for_blocker;
@@ -413,67 +463,135 @@ fn occupied<'a>(
     })
 }
 
-fn step_pushback(
-    aircraft: &mut PhysicalAircraftState,
-    catalog: &[GroundAnchor],
-    dt_secs: f64,
-) -> bool {
-    let Some(plan) = &aircraft.active_pushback else {
-        return false;
-    };
-    let Some(anchor) = catalog.iter().find(|anchor| {
-        anchor
-            .id
-            .as_str()
-            .eq_ignore_ascii_case(plan.anchor_id.as_str())
-    }) else {
-        return false;
-    };
+struct PushbackMotion {
+    plane: LocalPlane,
+    trajectory: Trajectory,
+    final_lat_lon: [f64; 2],
+}
 
-    let plane = LocalPlane::at(anchor.lat_deg, anchor.lon_deg);
-    let position = plane.project(aircraft.lat_deg, aircraft.lon_deg);
-    let remaining = distance(position, [0.0; 2]);
-    let current = f64::from(aircraft.ground_speed_kt);
-    let target = PUSHBACK_SPEED_KT.min(braking_limit(
-        remaining,
-        0.0,
-        current,
-        PUSHBACK_ACCEL_KT_PER_SEC,
-        dt_secs,
-    ));
-    let (speed, travel) = advance_speed(
-        current,
-        target,
-        PUSHBACK_ACCEL_KT_PER_SEC,
-        PUSHBACK_ACCEL_KT_PER_SEC,
-        dt_secs,
-    );
-
-    let facing = f64::from(plan.facing_deg);
-    let turn = wrap_longitude(facing - f64::from(aircraft.heading_deg));
-    let turn_step = PUSHBACK_TURN_DEG_PER_SEC * dt_secs;
-    aircraft.heading_deg = (f64::from(aircraft.heading_deg) + turn.clamp(-turn_step, turn_step))
-        .rem_euclid(360.0) as f32;
-    aircraft.ground_speed_kt = speed as f32;
-
-    if remaining - travel <= ARRIVAL_TOLERANCE_M {
-        aircraft.lat_deg = anchor.lat_deg;
-        aircraft.lon_deg = anchor.lon_deg;
-        if speed == 0.0 && turn.abs() <= turn_step {
-            aircraft.heading_deg = facing as f32;
-            aircraft.movement_mode = MovementMode::Holding;
-            if plan.with_startup {
-                aircraft.ground_state = GroundState::Startup;
-            }
-            aircraft.active_pushback = None;
-        }
-    } else if travel > 0.0 {
-        plane.locate(
-            position.map(|axis| axis * (1.0 - travel / remaining)),
-            aircraft,
+impl PushbackMotion {
+    fn new(aircraft: &PhysicalAircraftState, anchor: &GroundAnchor, facing_deg: u16) -> Self {
+        let plane = LocalPlane::at(aircraft.lat_deg, aircraft.lon_deg);
+        let target = plane.project(anchor.lat_deg, anchor.lon_deg);
+        let points = pushback_polyline(
+            target,
+            f64::from(aircraft.heading_deg),
+            f64::from(facing_deg),
         );
+        let mut trajectory = Trajectory::new(points.len());
+        for point in points {
+            trajectory.append_sample(point, PUSHBACK_SPEED_KT);
+        }
+        Self {
+            plane,
+            trajectory,
+            final_lat_lon: [anchor.lat_deg, anchor.lon_deg],
+        }
     }
-    true
+
+    fn step(
+        &mut self,
+        aircraft: &mut PhysicalAircraftState,
+        facing: f64,
+        with_startup: bool,
+        dt_secs: f64,
+    ) {
+        let remaining = self.trajectory.length() - self.trajectory.progress_m;
+        let current = f64::from(aircraft.ground_speed_kt).min(MAX_TOW_SPEED_KT);
+        let target = PUSHBACK_SPEED_KT.min(braking_limit(
+            remaining,
+            0.0,
+            current,
+            PUSHBACK_ACCEL_KT_PER_SEC,
+            dt_secs,
+        ));
+        let (speed, travel) = advance_speed(
+            current,
+            target,
+            PUSHBACK_ACCEL_KT_PER_SEC,
+            PUSHBACK_ACCEL_KT_PER_SEC,
+            dt_secs,
+        );
+        aircraft.ground_speed_kt = speed as f32;
+
+        if remaining > 0.0 && travel > 0.0 {
+            self.trajectory.progress_m += travel.min(remaining);
+            self.trajectory.locate(self.plane, aircraft, true);
+        }
+        if remaining - travel > ARRIVAL_TOLERANCE_M || speed > 0.0 {
+            return;
+        }
+
+        // A plan targeting the current position only needs to finish aligning the aircraft.
+        let turn = wrap_longitude(facing - f64::from(aircraft.heading_deg));
+        let turn_step = PUSHBACK_TURN_DEG_PER_SEC * dt_secs;
+        if self.trajectory.length() == 0.0 && turn.abs() > turn_step {
+            aircraft.heading_deg = (f64::from(aircraft.heading_deg)
+                + turn.clamp(-turn_step, turn_step))
+            .rem_euclid(360.0) as f32;
+            return;
+        }
+        [aircraft.lat_deg, aircraft.lon_deg] = self.final_lat_lon;
+        aircraft.heading_deg = facing as f32;
+        aircraft.movement_mode = MovementMode::Holding;
+        if with_startup {
+            aircraft.ground_state = GroundState::Startup;
+        }
+        aircraft.active_pushback = None;
+    }
+}
+
+fn pushback_polyline(target: [f64; 2], heading: f64, facing: f64) -> Vec<[f64; 2]> {
+    let start = [0.0; 2];
+    let direct_m = distance(start, target);
+    if direct_m <= ARRIVAL_TOLERANCE_M {
+        return vec![start];
+    }
+
+    let (east, north) = heading.to_radians().sin_cos();
+    let out = [-east, -north];
+    let (east, north) = facing.to_radians().sin_cos();
+    let into = [-east, -north];
+    let cross = |a: [f64; 2], b: [f64; 2]| a[0] * b[1] - a[1] * b[0];
+    let dot = |a: [f64; 2], b: [f64; 2]| a[0] * b[0] + a[1] * b[1];
+
+    if cross(out, target).abs() <= ARRIVAL_TOLERANCE_M
+        && cross(into, target).abs() <= ARRIVAL_TOLERANCE_M
+        && dot(out, target) > 0.0
+        && dot(into, target) > 0.0
+    {
+        return vec![start, target];
+    }
+
+    // Intersect the reverse ray from the stand with the required approach to the target.
+    let determinant = cross(out, into);
+    if determinant.abs() > 1e-6 {
+        let first_leg = cross(target, into) / determinant;
+        let last_leg = cross(out, target) / determinant;
+        if first_leg > ARRIVAL_TOLERANCE_M
+            && last_leg > ARRIVAL_TOLERANCE_M
+            && first_leg + last_leg <= 2.0 * direct_m
+        {
+            let corner = out.map(|axis| axis * first_leg);
+            return bounded_corner_fillet_polyline(&[start, corner, target]);
+        }
+    }
+
+    // Some heading pairs cannot meet in a nearby corner. Join short reverse legs
+    // with a connector so both ends still have their required direction.
+    let leg = 0.25 * direct_m;
+    let exit = out.map(|axis| axis * leg);
+    let entry = [target[0] - into[0] * leg, target[1] - into[1] * leg];
+    let connector = [entry[0] - exit[0], entry[1] - exit[1]];
+    let connector_m = distance(exit, entry);
+    if dot(out, connector).min(dot(into, connector)) < -0.95 * connector_m {
+        let avoid_reversal = [
+            (exit[0] + entry[0] - connector[1]) * 0.5,
+            (exit[1] + entry[1] + connector[0]) * 0.5,
+        ];
+        return bounded_corner_fillet_polyline(&[start, exit, avoid_reversal, entry, target]);
+    }
+    bounded_corner_fillet_polyline(&[start, exit, entry, target])
 }
 
 // Solve for the end-of-tick speed such that this tick's travel plus the

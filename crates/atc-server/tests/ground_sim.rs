@@ -130,35 +130,56 @@ fn taxi_follows_a_tight_fillet_at_ten_knots_without_visiting_the_sharp_vertex() 
 }
 
 #[test]
-fn pushback_brakes_and_turns_to_the_requested_heading_before_completing() {
+fn pushback_tows_tail_first_through_a_rounded_corner_before_completing() {
     let catalog = [
         anchor("A", 0.0, 0.0, AnchorSpeedClass::Standard),
-        anchor("P", -55.0, 0.0, AnchorSpeedClass::Standard),
+        anchor("P", -55.0, -50.0, AnchorSpeedClass::Standard),
     ];
     for with_startup in [false, true] {
         let mut aircraft = aircraft_at(&catalog[0]);
         aircraft.ground_state = GroundState::Pushback;
         aircraft.movement_mode = MovementMode::Pushback;
-        aircraft.heading_deg = 350.0;
+        aircraft.heading_deg = 0.0;
         aircraft.active_pushback = Some(PushbackPlan {
             anchor_id: GroundAnchorId::new("p"),
-            facing_deg: 30,
+            facing_deg: 90,
             with_startup,
         });
         let mut motion = GroundMotion::default();
         let mut reached_cruise = false;
-        for _ in 0..60 {
+        let mut saw_stand_leg = false;
+        let mut saw_turn = false;
+        let mut saw_taxilane_leg = false;
+        for _ in 0..80 {
             let previous = aircraft.ground_speed_kt;
             let heading = aircraft.heading_deg;
+            let before = (aircraft.lon_deg, aircraft.lat_deg);
             tick(&mut motion, &mut aircraft, &catalog, &[]);
-            let delta = (aircraft.heading_deg - heading).rem_euclid(360.0);
-            assert!(delta < 40.0);
+            let east = (aircraft.lon_deg - before.0) * METRES_PER_DEGREE;
+            let north = (aircraft.lat_deg - before.1) * METRES_PER_DEGREE;
+            let heading_rad = f64::from(aircraft.heading_deg).to_radians();
+            let travel = east.hypot(north);
+            if travel > 0.0001 {
+                assert!(east * heading_rad.sin() + north * heading_rad.cos() < -0.98 * travel);
+                assert!(aircraft.lat_deg <= before.1 + 1e-12);
+                assert!(aircraft.lon_deg <= before.0 + 1e-12);
+            }
+            let delta = aircraft.heading_deg - heading;
+            assert!((-0.001..=15.0).contains(&delta));
             assert!((previous - aircraft.ground_speed_kt).abs() <= 2.0001);
+            assert!(aircraft.ground_speed_kt <= 7.5);
             reached_cruise |= aircraft.ground_speed_kt == 4.0;
+            let x = aircraft.lon_deg * METRES_PER_DEGREE;
+            let y = aircraft.lat_deg * METRES_PER_DEGREE;
+            saw_stand_leg |= x.abs() < 0.001 && y < -10.0;
+            saw_turn |= x < -0.1 && y > -49.9 && (1.0..89.0).contains(&aircraft.heading_deg);
+            saw_taxilane_leg |= x < -30.0 && (y + 50.0).abs() < 0.001;
         }
         assert!(reached_cruise);
+        assert!(saw_stand_leg && saw_turn && saw_taxilane_leg);
         assert_eq!(aircraft.lon_deg, catalog[1].lon_deg);
-        assert_eq!(aircraft.heading_deg, 30.0);
+        assert_eq!(aircraft.lat_deg, catalog[1].lat_deg);
+        assert_eq!(aircraft.heading_deg, 90.0);
         assert_eq!(aircraft.ground_speed_kt, 0.0);
         assert_eq!(aircraft.movement_mode, MovementMode::Holding);
         assert!(aircraft.active_pushback.is_none());
@@ -171,6 +192,34 @@ fn pushback_brakes_and_turns_to_the_requested_heading_before_completing() {
             }
         );
     }
+}
+
+#[test]
+fn pushback_preserves_the_nose_heading_on_a_straight_reverse_leg() {
+    let catalog = [
+        anchor("A", 0.0, 0.0, AnchorSpeedClass::Standard),
+        anchor("P", 0.0, 40.0, AnchorSpeedClass::Standard),
+    ];
+    let mut aircraft = aircraft_at(&catalog[0]);
+    aircraft.ground_state = GroundState::Pushback;
+    aircraft.movement_mode = MovementMode::Pushback;
+    aircraft.heading_deg = 180.0;
+    aircraft.active_pushback = Some(PushbackPlan {
+        anchor_id: catalog[1].id.clone(),
+        facing_deg: 180,
+        with_startup: false,
+    });
+    let mut motion = GroundMotion::default();
+    for _ in 0..40 {
+        let previous_lat = aircraft.lat_deg;
+        tick(&mut motion, &mut aircraft, &catalog, &[]);
+        assert_eq!(aircraft.heading_deg, 180.0);
+        assert!(aircraft.lat_deg >= previous_lat);
+        assert!(aircraft.lon_deg.abs() < 1e-12);
+        assert!(aircraft.ground_speed_kt <= 7.5);
+    }
+    assert_eq!(aircraft.lat_deg, catalog[1].lat_deg);
+    assert_eq!(aircraft.movement_mode, MovementMode::Holding);
 }
 
 #[test]
