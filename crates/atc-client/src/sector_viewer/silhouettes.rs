@@ -1,31 +1,38 @@
+//! Metric-scale top-down aircraft silhouettes for [`crate::sector_viewer`].
+//!
+//! Resolves ICAO aircraft designators (with [`WakeTurbulenceCategory`] fallbacks) into a
+//! closed [`AircraftSilhouette`] enum, rotates normalized contours clockwise from true north,
+//! and projects them through [`SectorTransform`] while enforcing [`MIN_SILHOUETTE_PX`] at
+//! overview zoom levels.
+
+use std::str::FromStr;
+
 use atc_shared::aircraft::WakeTurbulenceCategory;
+use thiserror::Error;
 
 use crate::sector_camera::SectorTransform;
 
 /// Minimum screen-space major extent (px) when zoomed out so small aircraft remain visible.
 pub const MIN_SILHOUETTE_PX: f64 = 8.0;
 
-/// Number of vertices in a closed top-down aircraft silhouette polygon.
-pub const SILHOUETTE_VERTEX_COUNT: usize = 20;
+const HALF_VERTEX_COUNT: usize = 11;
 
-/// Real-world metric dimensions for rendering a top-down aircraft silhouette.
+/// Number of vertices in a closed top-down aircraft silhouette polygon.
+pub const SILHOUETTE_VERTEX_COUNT: usize = (HALF_VERTEX_COUNT - 1) * 2;
+
+/// Error returned when an ICAO aircraft code does not match a built-in [`AircraftSilhouette`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[error("unknown aircraft type")]
+pub struct UnknownAircraftType;
+
+/// Real-world metric planform dimensions of an aircraft silhouette.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct AircraftDimensions {
+pub struct Dimensions {
     pub length_m: f64,
     pub wingspan_m: f64,
-    pub is_prop: bool,
 }
 
-impl AircraftDimensions {
-    #[must_use]
-    pub const fn new(length_m: f64, wingspan_m: f64, is_prop: bool) -> Self {
-        Self {
-            length_m,
-            wingspan_m,
-            is_prop,
-        }
-    }
-
+impl Dimensions {
     #[must_use]
     pub const fn max_extent_m(self) -> f64 {
         if self.length_m >= self.wingspan_m {
@@ -36,66 +43,189 @@ impl AircraftDimensions {
     }
 }
 
-/// Look up real-world metric dimensions for an ICAO aircraft type, falling back to its wake class.
-#[must_use]
-pub fn aircraft_dimensions(
-    aircraft_type: &str,
-    wake_turbulence: WakeTurbulenceCategory,
-) -> AircraftDimensions {
-    let trimmed = aircraft_type.trim().as_bytes();
-    if trimmed.len() == 4 {
-        let code = [
-            trimmed[0].to_ascii_uppercase(),
-            trimmed[1].to_ascii_uppercase(),
-            trimmed[2].to_ascii_uppercase(),
-            trimmed[3].to_ascii_uppercase(),
-        ];
-        match &code {
-            b"B738" | b"B737" | b"B38M" => return AircraftDimensions::new(39.5, 35.8, false),
-            b"A320" | b"A20N" => return AircraftDimensions::new(37.6, 35.8, false),
-            b"A319" => return AircraftDimensions::new(33.8, 35.8, false),
-            b"A321" => return AircraftDimensions::new(44.5, 35.8, false),
-            b"B77W" => return AircraftDimensions::new(73.9, 64.8, false),
-            b"B744" | b"B748" => return AircraftDimensions::new(70.7, 64.4, false),
-            b"A332" | b"A333" => return AircraftDimensions::new(63.7, 60.3, false),
-            b"C172" => return AircraftDimensions::new(8.3, 11.0, true),
-            _ => {}
+/// Supported top-down aircraft silhouette models.
+///
+/// Each variant owns its real-world metric [`Dimensions`] and normalized airframe contour.
+/// Unlisted ICAO type codes map cleanly via [`From<WakeTurbulenceCategory>`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AircraftSilhouette {
+    /// Cessna 172 (`L`, straight-wing prop: 8.3 m × 11.0 m).
+    C172,
+    /// Boeing 737 family (`M`, swept-wing jet: 39.5 m × 35.8 m).
+    B737,
+    /// Airbus A320 family (`M`, swept-wing jet: 37.6 m × 35.8 m).
+    A320,
+    /// Boeing 777-300ER (`H`, swept-wing jet: 73.9 m × 64.8 m).
+    B77W,
+}
+
+const ICAO_ALIASES: &[(&str, AircraftSilhouette)] = &[
+    ("C172", AircraftSilhouette::C172),
+    ("B737", AircraftSilhouette::B737),
+    ("B738", AircraftSilhouette::B737),
+    ("B38M", AircraftSilhouette::B737),
+    ("A320", AircraftSilhouette::A320),
+    ("A20N", AircraftSilhouette::A320),
+    ("B77W", AircraftSilhouette::B77W),
+];
+
+impl FromStr for AircraftSilhouette {
+    type Err = UnknownAircraftType;
+
+    fn from_str(code: &str) -> Result<Self, Self::Err> {
+        let trimmed = code.trim();
+        ICAO_ALIASES
+            .iter()
+            .find_map(|&(alias, model)| trimmed.eq_ignore_ascii_case(alias).then_some(model))
+            .ok_or(UnknownAircraftType)
+    }
+}
+
+impl From<WakeTurbulenceCategory> for AircraftSilhouette {
+    fn from(wake: WakeTurbulenceCategory) -> Self {
+        match wake {
+            WakeTurbulenceCategory::Light => Self::C172,
+            WakeTurbulenceCategory::Medium => Self::A320,
+            WakeTurbulenceCategory::Heavy | WakeTurbulenceCategory::Super => Self::B77W,
         }
     }
-    wake_category_dimensions(wake_turbulence)
 }
 
-#[must_use]
-pub const fn wake_category_dimensions(
-    wake_turbulence: WakeTurbulenceCategory,
-) -> AircraftDimensions {
-    match wake_turbulence {
-        WakeTurbulenceCategory::Light => AircraftDimensions::new(10.0, 12.0, true),
-        WakeTurbulenceCategory::Medium => AircraftDimensions::new(38.0, 35.8, false),
-        WakeTurbulenceCategory::Heavy => AircraftDimensions::new(65.0, 62.0, false),
-        WakeTurbulenceCategory::Super => AircraftDimensions::new(72.7, 79.8, false),
+impl AircraftSilhouette {
+    /// Resolve an ICAO aircraft code into a silhouette model, falling back to its wake category.
+    #[must_use]
+    pub fn resolve(aircraft_type: &str, wake_turbulence: WakeTurbulenceCategory) -> Self {
+        aircraft_type
+            .parse()
+            .unwrap_or_else(|_| Self::from(wake_turbulence))
+    }
+
+    /// Real-world length and wingspan in metres.
+    #[must_use]
+    pub const fn dimensions(self) -> Dimensions {
+        match self {
+            Self::C172 => Dimensions {
+                length_m: 8.3,
+                wingspan_m: 11.0,
+            },
+            Self::B737 => Dimensions {
+                length_m: 39.5,
+                wingspan_m: 35.8,
+            },
+            Self::A320 => Dimensions {
+                length_m: 37.6,
+                wingspan_m: 35.8,
+            },
+            Self::B77W => Dimensions {
+                length_m: 73.9,
+                wingspan_m: 64.8,
+            },
+        }
+    }
+
+    /// Representative wake turbulence category for this model.
+    #[must_use]
+    pub const fn wake_category(self) -> WakeTurbulenceCategory {
+        match self {
+            Self::C172 => WakeTurbulenceCategory::Light,
+            Self::B737 | Self::A320 => WakeTurbulenceCategory::Medium,
+            Self::B77W => WakeTurbulenceCategory::Heavy,
+        }
+    }
+
+    /// Uniform world-space scale multiplier that enforces [`MIN_SILHOUETTE_PX`] when zoomed out
+    /// and returns `1.0` (exact metric scale) otherwise.
+    #[must_use]
+    pub fn scale_for_zoom(self, pixels_per_meter: f64) -> f64 {
+        if !pixels_per_meter.is_finite() || pixels_per_meter <= 0.0 {
+            return 1.0;
+        }
+        let natural_px = self.dimensions().max_extent_m() * pixels_per_meter;
+        if natural_px < MIN_SILHOUETTE_PX {
+            MIN_SILHOUETTE_PX / natural_px
+        } else {
+            1.0
+        }
+    }
+
+    /// Build the closed top-down polygon in local airport `[east, north]` metres, rotated
+    /// clockwise from true north by `heading_deg`.
+    #[must_use]
+    pub fn world_polygon(
+        self,
+        center_m: [f64; 2],
+        heading_deg: f64,
+        scale: f64,
+    ) -> [[f64; 2]; SILHOUETTE_VERTEX_COUNT] {
+        let heading_rad = if heading_deg.is_finite() {
+            heading_deg.to_radians()
+        } else {
+            0.0
+        };
+        let (sin_h, cos_h) = heading_rad.sin_cos();
+        let scale = if scale.is_finite() && scale > 0.0 {
+            scale
+        } else {
+            1.0
+        };
+        let dims = self.dimensions();
+        let span = dims.wingspan_m * scale;
+        let length = dims.length_m * scale;
+
+        self.contour().map(|[right_frac, forward_frac]| {
+            let right = right_frac * span;
+            let forward = forward_frac * length;
+            [
+                center_m[0] + right * cos_h + forward * sin_h,
+                center_m[1] - right * sin_h + forward * cos_h,
+            ]
+        })
+    }
+
+    /// Project this silhouette directly in metres through `transform`, applying the zoomed-out
+    /// readability floor when needed.
+    #[must_use]
+    pub(crate) fn project(
+        self,
+        center_m: [f64; 2],
+        heading_deg: f64,
+        transform: SectorTransform,
+    ) -> [[f64; 2]; SILHOUETTE_VERTEX_COUNT] {
+        let scale = self.scale_for_zoom(transform.pixels_per_meter());
+        self.world_polygon(center_m, heading_deg, scale)
+            .map(|vertex| transform.project(vertex))
+    }
+
+    const fn contour(self) -> &'static [[f64; 2]; SILHOUETTE_VERTEX_COUNT] {
+        match self {
+            Self::C172 => &PROP_CONTOUR,
+            Self::B737 | Self::A320 | Self::B77W => &JET_CONTOUR,
+        }
     }
 }
 
-/// Uniform scale factor applied in world metres so the silhouette stays at least `MIN_SILHOUETTE_PX`
-/// when zoomed far out, and 1.0 (exact metric scale) otherwise.
-#[must_use]
-pub fn metric_scale_factor(dimensions: AircraftDimensions, pixels_per_meter: f64) -> f64 {
-    if !pixels_per_meter.is_finite() || pixels_per_meter <= 0.0 {
-        return 1.0;
+/// Mirrors a nose-to-tail starboard half-contour (`[right_frac, forward_frac]`) across the
+/// centerline at compile time into a symmetric closed polygon.
+const fn mirror_starboard_contour(
+    half: &[[f64; 2]; HALF_VERTEX_COUNT],
+) -> [[f64; 2]; SILHOUETTE_VERTEX_COUNT] {
+    let mut polygon = [[0.0; 2]; SILHOUETTE_VERTEX_COUNT];
+    let mut i = 0;
+    while i < HALF_VERTEX_COUNT {
+        polygon[i] = half[i];
+        i += 1;
     }
-    let natural_px = dimensions.max_extent_m() * pixels_per_meter;
-    if natural_px < MIN_SILHOUETTE_PX {
-        MIN_SILHOUETTE_PX / natural_px
-    } else {
-        1.0
+    let interior_count = HALF_VERTEX_COUNT - 2;
+    let mut port = 0;
+    while port < interior_count {
+        let [right, forward] = half[interior_count - port];
+        polygon[HALF_VERTEX_COUNT + port] = [-right, forward];
+        port += 1;
     }
+    polygon
 }
 
-// Starboard half-contours in normalized aircraft body coordinates `(right_frac, forward_frac)`:
-// `forward` spans `[-0.5, +0.5]` (tail to nose) and `right` spans `[0.0, +0.5]` (centerline to tip).
-// Mirroring the 9 interior points across `right = 0` produces a symmetric 20-vertex closed polygon.
-const JET_STARBOARD_HALF: [[f64; 2]; 11] = [
+const JET_CONTOUR: [[f64; 2]; SILHOUETTE_VERTEX_COUNT] = mirror_starboard_contour(&[
     [0.0, 0.50],    // nose tip
     [0.048, 0.41],  // cockpit shoulder
     [0.058, 0.16],  // wing root leading edge
@@ -107,9 +237,9 @@ const JET_STARBOARD_HALF: [[f64; 2]; 11] = [
     [0.19, -0.49],  // tailplane tip trailing edge
     [0.025, -0.45], // tailplane root trailing edge
     [0.0, -0.50],   // tail cone tip
-];
+]);
 
-const PROP_STARBOARD_HALF: [[f64; 2]; 11] = [
+const PROP_CONTOUR: [[f64; 2]; SILHOUETTE_VERTEX_COUNT] = mirror_starboard_contour(&[
     [0.0, 0.50],    // spinner tip
     [0.055, 0.42],  // cowling shoulder
     [0.065, 0.22],  // wing root leading edge
@@ -121,77 +251,14 @@ const PROP_STARBOARD_HALF: [[f64; 2]; 11] = [
     [0.18, -0.47],  // tailplane tip trailing edge
     [0.025, -0.47], // tailplane root trailing edge
     [0.0, -0.50],   // tail tip
-];
-
-/// Generate the aircraft's top-down polygon in local airport `[east, north]` metres, rotated
-/// clockwise from true north by `heading_deg`.
-#[must_use]
-pub fn silhouette_world_polygon(
-    center_m: [f64; 2],
-    heading_deg: f64,
-    dimensions: AircraftDimensions,
-    scale: f64,
-) -> [[f64; 2]; SILHOUETTE_VERTEX_COUNT] {
-    let half = if dimensions.is_prop {
-        &PROP_STARBOARD_HALF
-    } else {
-        &JET_STARBOARD_HALF
-    };
-    let heading_rad = if heading_deg.is_finite() {
-        heading_deg.to_radians()
-    } else {
-        0.0
-    };
-    let (sin_h, cos_h) = heading_rad.sin_cos();
-    let scale = if scale.is_finite() && scale > 0.0 {
-        scale
-    } else {
-        1.0
-    };
-    let span = dimensions.wingspan_m * scale;
-    let length = dimensions.length_m * scale;
-
-    let transform_point = |right_frac: f64, forward_frac: f64| -> [f64; 2] {
-        let right = right_frac * span;
-        let forward = forward_frac * length;
-        [
-            center_m[0] + right * cos_h + forward * sin_h,
-            center_m[1] - right * sin_h + forward * cos_h,
-        ]
-    };
-
-    let mut polygon = [[0.0; 2]; SILHOUETTE_VERTEX_COUNT];
-    for (index, &[right, forward]) in half.iter().enumerate() {
-        polygon[index] = transform_point(right, forward);
-    }
-    // Mirror interior starboard vertices (indices 9 down to 1) to form the port side.
-    for offset in 0..9 {
-        let [right, forward] = half[9 - offset];
-        polygon[11 + offset] = transform_point(-right, forward);
-    }
-    polygon
-}
-
-/// Project an aircraft's top-down silhouette directly in metres through `SectorTransform`,
-/// applying the `MIN_SILHOUETTE_PX` zoomed-out readability floor when needed.
-#[must_use]
-pub(crate) fn project_silhouette(
-    center_m: [f64; 2],
-    heading_deg: f64,
-    dimensions: AircraftDimensions,
-    transform: SectorTransform,
-) -> [[f64; 2]; SILHOUETTE_VERTEX_COUNT] {
-    let scale = metric_scale_factor(dimensions, transform.pixels_per_meter());
-    let world = silhouette_world_polygon(center_m, heading_deg, dimensions, scale);
-    world.map(|point| transform.project(point))
-}
+]);
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::sector_camera::{MapBounds, SectorCamera};
 
-    fn extent(points: &[[f64; 2]]) -> ([f64; 2], [f64; 2]) {
+    fn bounding_size(points: &[[f64; 2]]) -> [f64; 2] {
         let mut min = points[0];
         let mut max = points[0];
         for &[x, y] in &points[1..] {
@@ -200,170 +267,208 @@ mod tests {
             max[0] = max[0].max(x);
             max[1] = max[1].max(y);
         }
-        (min, max)
+        [max[0] - min[0], max[1] - min[1]]
     }
 
     #[test]
-    fn looks_up_exact_metric_dimensions_for_known_icao_types() {
+    fn resolves_supported_icao_codes_case_insensitively() {
         let cases = [
-            ("B738", WakeTurbulenceCategory::Medium, 39.5, 35.8, false),
-            ("b737", WakeTurbulenceCategory::Medium, 39.5, 35.8, false),
-            (" B38M ", WakeTurbulenceCategory::Medium, 39.5, 35.8, false),
-            ("A320", WakeTurbulenceCategory::Medium, 37.6, 35.8, false),
-            ("A20N", WakeTurbulenceCategory::Medium, 37.6, 35.8, false),
-            ("A319", WakeTurbulenceCategory::Medium, 33.8, 35.8, false),
-            ("A321", WakeTurbulenceCategory::Medium, 44.5, 35.8, false),
-            ("B77W", WakeTurbulenceCategory::Heavy, 73.9, 64.8, false),
-            ("B744", WakeTurbulenceCategory::Heavy, 70.7, 64.4, false),
-            ("B748", WakeTurbulenceCategory::Heavy, 70.7, 64.4, false),
-            ("A332", WakeTurbulenceCategory::Heavy, 63.7, 60.3, false),
-            ("A333", WakeTurbulenceCategory::Heavy, 63.7, 60.3, false),
-            ("C172", WakeTurbulenceCategory::Light, 8.3, 11.0, true),
+            (
+                "C172",
+                WakeTurbulenceCategory::Light,
+                AircraftSilhouette::C172,
+            ),
+            (
+                "c172",
+                WakeTurbulenceCategory::Light,
+                AircraftSilhouette::C172,
+            ),
+            (
+                "B737",
+                WakeTurbulenceCategory::Medium,
+                AircraftSilhouette::B737,
+            ),
+            (
+                "B738",
+                WakeTurbulenceCategory::Medium,
+                AircraftSilhouette::B737,
+            ),
+            (
+                " b38m ",
+                WakeTurbulenceCategory::Medium,
+                AircraftSilhouette::B737,
+            ),
+            (
+                "A320",
+                WakeTurbulenceCategory::Medium,
+                AircraftSilhouette::A320,
+            ),
+            (
+                "a20n",
+                WakeTurbulenceCategory::Medium,
+                AircraftSilhouette::A320,
+            ),
+            (
+                "B77W",
+                WakeTurbulenceCategory::Heavy,
+                AircraftSilhouette::B77W,
+            ),
         ];
-        for (icao, wake, length_m, wingspan_m, is_prop) in cases {
+        for (icao, wake, expected) in cases {
             assert_eq!(
-                aircraft_dimensions(icao, wake),
-                AircraftDimensions::new(length_m, wingspan_m, is_prop),
-                "dimensions mismatch for {icao}"
+                AircraftSilhouette::resolve(icao, wake),
+                expected,
+                "unexpected model for {icao}"
             );
         }
     }
 
     #[test]
-    fn falls_back_to_wake_turbulence_category_for_unlisted_types() {
+    fn resolves_unlisted_icao_codes_by_wake_turbulence_category() {
         assert_eq!(
-            aircraft_dimensions("PA28", WakeTurbulenceCategory::Light),
-            AircraftDimensions::new(10.0, 12.0, true)
+            AircraftSilhouette::resolve("PA28", WakeTurbulenceCategory::Light),
+            AircraftSilhouette::C172
         );
         assert_eq!(
-            aircraft_dimensions("E190", WakeTurbulenceCategory::Medium),
-            AircraftDimensions::new(38.0, 35.8, false)
+            AircraftSilhouette::resolve("E190", WakeTurbulenceCategory::Medium),
+            AircraftSilhouette::A320
         );
         assert_eq!(
-            aircraft_dimensions("B789", WakeTurbulenceCategory::Heavy),
-            AircraftDimensions::new(65.0, 62.0, false)
+            AircraftSilhouette::resolve("A333", WakeTurbulenceCategory::Heavy),
+            AircraftSilhouette::B77W
         );
         assert_eq!(
-            aircraft_dimensions("A388", WakeTurbulenceCategory::Super),
-            AircraftDimensions::new(72.7, 79.8, false)
+            AircraftSilhouette::resolve("A388", WakeTurbulenceCategory::Super),
+            AircraftSilhouette::B77W
+        );
+        assert!("UNKNOWN".parse::<AircraftSilhouette>().is_err());
+    }
+
+    #[test]
+    fn reports_exact_metric_dimensions_for_each_aircraft_model() {
+        assert_eq!(
+            AircraftSilhouette::C172.dimensions(),
+            Dimensions {
+                length_m: 8.3,
+                wingspan_m: 11.0,
+            }
+        );
+        assert_eq!(
+            AircraftSilhouette::B737.dimensions(),
+            Dimensions {
+                length_m: 39.5,
+                wingspan_m: 35.8,
+            }
+        );
+        assert_eq!(
+            AircraftSilhouette::A320.dimensions(),
+            Dimensions {
+                length_m: 37.6,
+                wingspan_m: 35.8,
+            }
+        );
+        assert_eq!(
+            AircraftSilhouette::B77W.dimensions(),
+            Dimensions {
+                length_m: 73.9,
+                wingspan_m: 64.8,
+            }
         );
     }
 
     #[test]
-    fn rotates_silhouette_clockwise_from_true_north_at_cardinal_headings() {
-        let dims = aircraft_dimensions("B738", WakeTurbulenceCategory::Medium);
+    fn rotates_world_polygon_clockwise_from_true_north_at_cardinal_headings() {
+        let model = AircraftSilhouette::B737;
+        let dims = model.dimensions();
         let half_len = dims.length_m / 2.0;
-        let half_span = dims.wingspan_m / 2.0;
 
-        // Index 0 is the nose tip, index 10 is the tail tip, index 3 is the starboard wingtip.
         let cases = [
-            (
-                0.0,
-                [0.0, half_len],
-                [0.0, -half_len],
-                [half_span, -0.06 * dims.length_m],
-            ),
-            (
-                90.0,
-                [half_len, 0.0],
-                [-half_len, 0.0],
-                [-0.06 * dims.length_m, -half_span],
-            ),
-            (
-                180.0,
-                [0.0, -half_len],
-                [0.0, half_len],
-                [-half_span, 0.06 * dims.length_m],
-            ),
-            (
-                270.0,
-                [-half_len, 0.0],
-                [half_len, 0.0],
-                [0.06 * dims.length_m, half_span],
-            ),
+            (0.0, [0.0, half_len], [dims.wingspan_m, dims.length_m]),
+            (90.0, [half_len, 0.0], [dims.length_m, dims.wingspan_m]),
+            (180.0, [0.0, -half_len], [dims.wingspan_m, dims.length_m]),
+            (270.0, [-half_len, 0.0], [dims.length_m, dims.wingspan_m]),
         ];
-        for (heading, expected_nose, expected_tail, expected_starboard_wing) in cases {
-            let poly = silhouette_world_polygon([0.0, 0.0], heading, dims, 1.0);
+        for (heading, expected_nose, expected_extent) in cases {
+            let poly = model.world_polygon([0.0, 0.0], heading, 1.0);
             let nose = poly[0];
-            let tail = poly[10];
-            let starboard = poly[3];
             assert!(
                 (nose[0] - expected_nose[0]).abs() < 1e-9
                     && (nose[1] - expected_nose[1]).abs() < 1e-9,
                 "heading {heading}: nose {nose:?} != {expected_nose:?}"
             );
+            let [width, height] = bounding_size(&poly);
             assert!(
-                (tail[0] - expected_tail[0]).abs() < 1e-9
-                    && (tail[1] - expected_tail[1]).abs() < 1e-9,
-                "heading {heading}: tail {tail:?} != {expected_tail:?}"
-            );
-            assert!(
-                (starboard[0] - expected_starboard_wing[0]).abs() < 1e-9
-                    && (starboard[1] - expected_starboard_wing[1]).abs() < 1e-9,
-                "heading {heading}: starboard wing {starboard:?} != {expected_starboard_wing:?}"
+                (width - expected_extent[0]).abs() < 1e-9
+                    && (height - expected_extent[1]).abs() < 1e-9,
+                "heading {heading}: extent [{width}, {height}] != {expected_extent:?}"
             );
         }
     }
 
     #[test]
-    fn enforces_eight_pixel_floor_when_zoomed_out_and_exact_metric_scale_when_zoomed_in() {
-        let c172 = aircraft_dimensions("C172", WakeTurbulenceCategory::Light);
-        let b77w = aircraft_dimensions("B77W", WakeTurbulenceCategory::Heavy);
-
-        // Full-airport overview: 4000 m across 800 px (~0.176 px/m).
+    fn enforces_eight_pixel_floor_uniformly_when_zoomed_out() {
+        let c172 = AircraftSilhouette::C172;
+        let dims = c172.dimensions();
         let overview_bounds =
             MapBounds::from_points([[-2000.0, -2000.0], [2000.0, 2000.0]]).unwrap();
         let overview = SectorCamera::default().layout(overview_bounds, [800.0, 800.0]);
 
-        let c172_overview = project_silhouette([0.0, 0.0], 0.0, c172, overview);
-        let (min, max) = extent(&c172_overview);
-        let c172_w = max[0] - min[0];
-        let c172_h = max[1] - min[1];
+        let [width, height] = bounding_size(&c172.project([0.0, 0.0], 0.0, overview));
         assert!(
-            (c172_w - MIN_SILHOUETTE_PX).abs() < 1e-6,
-            "C172 wingspan should clamp to 8 px floor, got {c172_w}"
+            (width - MIN_SILHOUETTE_PX).abs() < 1e-6,
+            "C172 wingspan should clamp to 8 px floor, got {width}"
         );
         assert!(
-            (c172_h / c172_w - c172.length_m / c172.wingspan_m).abs() < 1e-6,
+            (height / width - dims.length_m / dims.wingspan_m).abs() < 1e-6,
             "8 px floor must preserve aspect ratio"
         );
-
-        let b77w_overview = project_silhouette([0.0, 0.0], 0.0, b77w, overview);
-        let (min, max) = extent(&b77w_overview);
-        let expected_b77w_h = b77w.length_m * overview.pixels_per_meter();
-        let expected_b77w_w = b77w.wingspan_m * overview.pixels_per_meter();
-        assert!(expected_b77w_h > MIN_SILHOUETTE_PX);
-        assert!((max[1] - min[1] - expected_b77w_h).abs() < 1e-6);
-        assert!((max[0] - min[0] - expected_b77w_w).abs() < 1e-6);
-
-        // Apron zoom: 200 m across 800 px (~3.52 px/m), even C172 is exact metric scale.
-        let apron_bounds = MapBounds::from_points([[-100.0, -100.0], [100.0, 100.0]]).unwrap();
-        let apron = SectorCamera::default().layout(apron_bounds, [800.0, 800.0]);
-        let c172_apron = project_silhouette([0.0, 0.0], 90.0, c172, apron);
-        let (min, max) = extent(&c172_apron);
-        assert!((max[0] - min[0] - c172.length_m * apron.pixels_per_meter()).abs() < 1e-6);
-        assert!((max[1] - min[1] - c172.wingspan_m * apron.pixels_per_meter()).abs() < 1e-6);
     }
 
     #[test]
-    fn screen_projection_points_nose_up_at_zero_and_right_at_ninety() {
-        let b738 = aircraft_dimensions("B738", WakeTurbulenceCategory::Medium);
+    fn preserves_exact_metric_scale_above_the_eight_pixel_floor() {
+        let overview_bounds =
+            MapBounds::from_points([[-2000.0, -2000.0], [2000.0, 2000.0]]).unwrap();
+        let overview = SectorCamera::default().layout(overview_bounds, [800.0, 800.0]);
+        let b77w = AircraftSilhouette::B77W;
+        let [w, h] = bounding_size(&b77w.project([0.0, 0.0], 0.0, overview));
+        assert!((h - b77w.dimensions().length_m * overview.pixels_per_meter()).abs() < 1e-6);
+        assert!((w - b77w.dimensions().wingspan_m * overview.pixels_per_meter()).abs() < 1e-6);
+
+        let apron_bounds = MapBounds::from_points([[-100.0, -100.0], [100.0, 100.0]]).unwrap();
+        let apron = SectorCamera::default().layout(apron_bounds, [800.0, 800.0]);
+        let c172 = AircraftSilhouette::C172;
+        let [w, h] = bounding_size(&c172.project([0.0, 0.0], 90.0, apron));
+        assert!((w - c172.dimensions().length_m * apron.pixels_per_meter()).abs() < 1e-6);
+        assert!((h - c172.dimensions().wingspan_m * apron.pixels_per_meter()).abs() < 1e-6);
+    }
+
+    #[test]
+    fn projects_heading_zero_upward_and_heading_ninety_rightward() {
         let bounds = MapBounds::from_points([[-100.0, -100.0], [100.0, 100.0]]).unwrap();
         let transform = SectorCamera::default().layout(bounds, [400.0, 400.0]);
         let center = transform.project([0.0, 0.0]);
 
-        let north = project_silhouette([0.0, 0.0], 0.0, b738, transform);
+        let north = AircraftSilhouette::B737.project([0.0, 0.0], 0.0, transform);
         assert!(
             north[0][1] < center[1],
             "heading 0° nose should point up (-y)"
         );
         assert!((north[0][0] - center[0]).abs() < 1e-6);
 
-        let east = project_silhouette([0.0, 0.0], 90.0, b738, transform);
+        let east = AircraftSilhouette::B737.project([0.0, 0.0], 90.0, transform);
         assert!(
             east[0][0] > center[0],
             "heading 90° nose should point right (+x)"
         );
         assert!((east[0][1] - center[1]).abs() < 1e-6);
+    }
+
+    #[test]
+    fn guards_non_finite_inputs_without_producing_nan_vertices() {
+        let model = AircraftSilhouette::A320;
+        assert_eq!(model.scale_for_zoom(f64::NAN), 1.0);
+        assert_eq!(model.scale_for_zoom(0.0), 1.0);
+        let poly = model.world_polygon([10.0, 20.0], f64::NAN, f64::INFINITY);
+        assert!(poly.iter().all(|[x, y]| x.is_finite() && y.is_finite()));
     }
 }

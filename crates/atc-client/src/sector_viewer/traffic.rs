@@ -1,6 +1,6 @@
 use atc_shared::aircraft::{AircraftState, LabelControlState};
 
-use super::silhouettes::{self, AircraftDimensions};
+use super::silhouettes::AircraftSilhouette;
 use crate::aurora::{self, Airport};
 
 pub struct TrafficRenderItem<'a> {
@@ -16,8 +16,8 @@ impl TrafficRenderItem<'_> {
     }
 
     #[must_use]
-    pub fn dimensions(&self) -> AircraftDimensions {
-        silhouettes::aircraft_dimensions(
+    pub fn silhouette(&self) -> AircraftSilhouette {
+        AircraftSilhouette::resolve(
             &self.aircraft.aircraft_type,
             self.aircraft.wake_turbulence,
         )
