@@ -22,11 +22,17 @@ const ARRIVAL_TOLERANCE_M: f64 = 0.000_01;
 
 /// Per-aircraft ground movement state. Cache the trajectory until a route is replaced.
 /// The session owns one instance per aircraft; no runtime or wall clock is used here.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct GroundMotion {
-    route: Option<TaxiRoute>,
-    pushback: Option<Box<PushbackMotion>>,
-    stop_requested: bool,
+    active: ActiveMotion,
+}
+
+#[derive(Debug, Default)]
+enum ActiveMotion {
+    #[default]
+    Idle,
+    Taxi(Box<TaxiRoute>),
+    Pushback(Box<PushbackMotion>),
 }
 
 impl GroundMotion {
@@ -43,19 +49,30 @@ impl GroundMotion {
             .active_ground_route
             .extend(route.iter().map(|anchor| anchor.id.clone()));
         if route.is_empty() {
-            self.stop_requested = true;
-            if aircraft.movement_mode != MovementMode::Taxiing {
-                self.route = None;
+            if aircraft.movement_mode == MovementMode::Taxiing {
+                if let ActiveMotion::Taxi(active_route) = &mut self.active {
+                    active_route.stop_requested = true;
+                }
+            } else {
+                self.active = ActiveMotion::Idle;
             }
             return;
         }
 
-        self.route = Some(TaxiRoute::new(aircraft, route, catalog));
+        let stop_requested = match &self.active {
+            ActiveMotion::Taxi(active_route) => active_route.stop_requested,
+            ActiveMotion::Idle | ActiveMotion::Pushback(_) => false,
+        };
+        let mut next_route = TaxiRoute::new(aircraft, route, catalog);
+        next_route.stop_requested = stop_requested;
+        self.active = ActiveMotion::Taxi(Box::new(next_route));
     }
 
     /// Request finite braking. Unvisited anchors remain available for resuming.
     pub fn request_stop(&mut self) {
-        self.stop_requested = true;
+        if let ActiveMotion::Taxi(route) = &mut self.active {
+            route.stop_requested = true;
+        }
     }
 
     /// Start a loaded route or resume after braking. An occupied hold must be cleared first.
@@ -66,7 +83,7 @@ impl GroundMotion {
         aircraft: &mut PhysicalAircraftState,
         others: impl Iterator<Item = &'a PhysicalAircraftState> + Clone,
     ) -> bool {
-        let Some(route) = &self.route else {
+        let ActiveMotion::Taxi(route) = &mut self.active else {
             return false;
         };
         if aircraft.active_ground_route.is_empty()
@@ -77,7 +94,7 @@ impl GroundMotion {
             return false;
         }
 
-        self.stop_requested = false;
+        route.stop_requested = false;
         aircraft.auto_stopped_for_occupancy = false;
         aircraft.movement_mode = MovementMode::Taxiing;
         true
@@ -99,12 +116,10 @@ impl GroundMotion {
         match aircraft.movement_mode {
             MovementMode::Pushback => {
                 let Some(plan) = &aircraft.active_pushback else {
-                    self.pushback = None;
+                    self.active = ActiveMotion::Idle;
                     return false;
                 };
-                let pushback = if let Some(pushback) = &mut self.pushback {
-                    pushback
-                } else {
+                if !matches!(self.active, ActiveMotion::Pushback(_)) {
                     let Some(anchor) = catalog.iter().find(|anchor| {
                         anchor
                             .id
@@ -113,33 +128,35 @@ impl GroundMotion {
                     }) else {
                         return false;
                     };
-                    self.pushback.insert(Box::new(PushbackMotion::new(
+                    self.active = ActiveMotion::Pushback(Box::new(PushbackMotion::new(
                         aircraft,
                         anchor,
                         plan.facing_deg,
-                    )))
-                };
-                pushback.step(
-                    aircraft,
-                    f64::from(plan.facing_deg),
-                    plan.with_startup,
-                    dt_secs,
-                );
+                    )));
+                }
+                if let ActiveMotion::Pushback(pushback) = &mut self.active {
+                    pushback.step(
+                        aircraft,
+                        f64::from(plan.facing_deg),
+                        plan.with_startup,
+                        dt_secs,
+                    );
+                }
                 if aircraft.active_pushback.is_none() {
-                    self.pushback = None;
+                    self.active = ActiveMotion::Idle;
                 }
                 true
             }
-            MovementMode::Taxiing => self
-                .route
-                .as_mut()
-                .is_some_and(|route| route.step(aircraft, others, self.stop_requested, dt_secs)),
+            MovementMode::Taxiing => match &mut self.active {
+                ActiveMotion::Taxi(route) => route.step(aircraft, others, dt_secs),
+                ActiveMotion::Idle | ActiveMotion::Pushback(_) => false,
+            },
             _ => false,
         }
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 struct LocalPlane {
     lat_deg: f64,
     lon_deg: f64,
@@ -181,12 +198,14 @@ fn distance(a: [f64; 2], b: [f64; 2]) -> f64 {
     (a[0] - b[0]).hypot(a[1] - b[1])
 }
 
+#[derive(Debug)]
 struct RouteSample {
     point: [f64; 2],
     distance_m: f64,
     incoming_speed_kt: f64,
 }
 
+#[derive(Debug)]
 struct Trajectory {
     samples: Vec<RouteSample>,
     progress_m: f64,
@@ -255,17 +274,20 @@ impl Trajectory {
     }
 }
 
+#[derive(Debug)]
 struct RouteAnchor {
     point: [f64; 2],
     distance_m: f64,
 }
 
+#[derive(Debug)]
 struct TaxiRoute {
     plane: LocalPlane,
     trajectory: Trajectory,
     anchors: Vec<RouteAnchor>,
     next_anchor: usize,
     final_lat_lon: [f64; 2],
+    stop_requested: bool,
 }
 
 impl TaxiRoute {
@@ -290,6 +312,7 @@ impl TaxiRoute {
             anchors: Vec::with_capacity(route.len()),
             next_anchor: 0,
             final_lat_lon: [aircraft.lat_deg, aircraft.lon_deg],
+            stop_requested: false,
         };
         result.trajectory.append_sample(from, 0.0);
 
@@ -380,9 +403,9 @@ impl TaxiRoute {
         &mut self,
         aircraft: &mut PhysicalAircraftState,
         others: impl Iterator<Item = &'a PhysicalAircraftState> + Clone,
-        stop_requested: bool,
         dt_secs: f64,
     ) -> bool {
+        let stop_requested = self.stop_requested;
         let speed = f64::from(aircraft.ground_speed_kt);
         let accelerating_speed = speed + TAXI_ACCEL_KT_PER_SEC * dt_secs;
         let braking_distance = (accelerating_speed * dt_secs
@@ -463,6 +486,7 @@ fn occupied<'a>(
     })
 }
 
+#[derive(Debug)]
 struct PushbackMotion {
     plane: LocalPlane,
     trajectory: Trajectory,
