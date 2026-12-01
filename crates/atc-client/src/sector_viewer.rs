@@ -1,9 +1,10 @@
-use std::{cell::Cell, path::PathBuf, rc::Rc, sync::Arc};
+use std::{cell::Cell, fmt::Write as _, path::PathBuf, rc::Rc, sync::Arc};
 
 use atc_shared::{
     ids::SessionId,
     protocol::{JoinStudentResponse, ServerEvent},
     scenario::{ResolvedScenario, ScenarioFile},
+    AnchorCapability, AnchorSpeedClass,
 };
 use gpui::{
     actions, canvas, div, fill, point, prelude::*, px, rgb, size, App, Application, Bounds,
@@ -20,9 +21,10 @@ use crate::{
         CachedSession,
     },
     host::{self, HostInfo},
-    sector_camera::{MapBounds, SectorCamera},
+    sector_camera::{MapBounds, SectorCamera, SectorTransform},
 };
 
+pub mod silhouettes;
 pub mod student;
 mod text_input;
 pub mod traffic;
@@ -35,9 +37,13 @@ const BORDER: u32 = 0x333839;
 const TEXT: u32 = 0xe0e4e1;
 const MUTED: u32 = 0xa3adaa;
 const SELECTED: u32 = 0x29443b;
-const ANCHOR: u32 = 0x79b6b4;
+const ANCHOR_STANDARD: u32 = 0x79b6b4;
+const ANCHOR_MAIN: u32 = 0x5ec6e8;
 const ANCHOR_HOVERED: u32 = 0xffc15c;
 const ANCHOR_RADIUS: f32 = 3.5;
+const ANCHOR_DIAMOND_RADIUS: f32 = 4.5;
+const ANCHOR_HOVERED_RADIUS: f32 = 5.5;
+const ANCHOR_HOVERED_DIAMOND_RADIUS: f32 = 6.5;
 
 actions!(
     sector_viewer,
@@ -883,11 +889,11 @@ impl Render for SectorViewer {
             .sector
             .as_ref()
             .and_then(|(_, sector)| sector.airports.get(selected));
+        let is_student = self.student.is_some();
         let anchor_file = airport
-            .filter(|_| self.student.is_none())
+            .filter(|_| !is_student)
             .map(|airport| &airport.anchors);
-        let anchors_visible =
-            anchor_file.is_some_and(|file| file.as_ref().is_ok_and(|anchors| !anchors.is_empty()));
+        let anchors_visible = !visible_anchors(airport, is_student).is_empty();
         let anchor_error = anchor_file
             .and_then(|file| file.as_ref().err())
             .map(ToString::to_string);
@@ -896,7 +902,7 @@ impl Render for SectorViewer {
         let camera = self.camera;
         let traffic_source = if let Some(session) = &self.session {
             Some(TrafficSource::Session(Arc::clone(session)))
-        } else if self.student.is_none() {
+        } else if !is_student {
             self.scenario
                 .as_ref()
                 .map(|scenario| TrafficSource::Scenario(Arc::clone(scenario)))
@@ -927,7 +933,7 @@ impl Render for SectorViewer {
                         };
                         let traffic =
                             traffic::build_render_items(required_airport, airport, aircraft);
-                        paint_aircraft(traffic, project, bounds, window, cx);
+                        paint_aircraft(traffic, transform, bounds, window, cx);
                     }
                 }
             },
@@ -1320,37 +1326,120 @@ fn paint_airport(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AnchorMarkerShape {
+    Circle,
+    Diamond,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AnchorVisual {
+    color_rgb: u32,
+    shape: AnchorMarkerShape,
+}
+
+#[must_use]
+fn visible_anchors(airport: Option<&Airport>, is_student: bool) -> &[Anchor] {
+    if is_student {
+        return &[];
+    }
+    airport
+        .and_then(|airport| airport.anchors.as_deref().ok())
+        .unwrap_or_default()
+}
+
+#[must_use]
+fn classify_anchor_visual(anchor: &Anchor) -> AnchorVisual {
+    let has_pushback = anchor
+        .capabilities
+        .iter()
+        .any(|capability| matches!(capability, AnchorCapability::PushbackFacing(_)));
+    let color_rgb = match anchor.speed_class {
+        AnchorSpeedClass::Standard => ANCHOR_STANDARD,
+        AnchorSpeedClass::Main => ANCHOR_MAIN,
+    };
+    let shape = if has_pushback {
+        AnchorMarkerShape::Diamond
+    } else {
+        AnchorMarkerShape::Circle
+    };
+    AnchorVisual { color_rgb, shape }
+}
+
+#[must_use]
+fn anchor_tooltip(anchor: &Anchor) -> String {
+    let mut headings: Vec<u16> = anchor
+        .capabilities
+        .iter()
+        .filter_map(|capability| match capability {
+            AnchorCapability::PushbackFacing(heading) => Some(*heading),
+            AnchorCapability::Taxi => None,
+        })
+        .collect();
+    headings.sort_unstable();
+
+    let extra_len = if headings.is_empty() {
+        0
+    } else {
+        " · ".len() + headings.len() * ("000°".len() + " / ".len())
+    } + if anchor.speed_class == AnchorSpeedClass::Main {
+        " · 30 kt".len()
+    } else {
+        0
+    };
+    let mut text = String::with_capacity(anchor.id.len() + extra_len);
+    text.push_str(&anchor.id);
+    if !headings.is_empty() {
+        text.push_str(" · ");
+        for (index, heading) in headings.iter().enumerate() {
+            if index > 0 {
+                text.push_str(" / ");
+            }
+            let _ = write!(text, "{heading:03}°");
+        }
+    }
+    if anchor.speed_class == AnchorSpeedClass::Main {
+        text.push_str(" · 30 kt");
+    }
+    text
+}
+
 fn paint_aircraft<'a>(
     traffic: impl Iterator<Item = traffic::TrafficRenderItem<'a>>,
-    project: impl Fn([f64; 2]) -> Point<Pixels>,
+    transform: SectorTransform,
     bounds: Bounds<Pixels>,
     window: &mut Window,
     cx: &mut App,
 ) {
     let visible: Vec<_> = traffic
         .filter_map(|item| {
-            let position = project(item.position_m);
-            bounds.contains(&position).then_some((item, position))
+            let projected = silhouettes::project(
+                item.aircraft_model(),
+                item.position_m,
+                item.heading_deg(),
+                transform,
+            );
+            let vertices =
+                projected.map(|[x, y]| bounds.origin + point(px(x as f32), px(y as f32)));
+            let silhouette_bounds = polygon_bounds(&vertices, px(1.0));
+            bounds
+                .intersects(&silhouette_bounds)
+                .then_some((item, vertices, silhouette_bounds))
         })
         .collect();
     if visible.is_empty() {
         return;
     }
-    let marker_radius = px(4.0);
     let mut occupied = Vec::with_capacity(visible.len() * 2);
     occupied.extend(
         visible
             .iter()
-            .map(|(_, position)| dot_bounds(*position, marker_radius)),
+            .map(|(_, _, silhouette_bounds)| *silhouette_bounds),
     );
     let font = window.text_style().font();
-    for (item, position) in visible {
+    for (item, vertices, silhouette_bounds) in visible {
         let color = rgb(item.accent_rgb);
-        window.paint_quad(
-            fill(dot_bounds(position, marker_radius), color)
-                .border_widths(px(1.0))
-                .border_color(rgb(MAP)),
-        );
+        paint_closed_polygon(&vertices, color, rgb(MAP), px(1.0), window);
 
         let (first_line, second_line) = item.label_lines();
         let shape = |text: String, font_size, text_color: gpui::Rgba| {
@@ -1380,7 +1469,8 @@ fn paint_aircraft<'a>(
                 line_height + px(4.0)
             },
         );
-        let Some(label) = traffic_label_placement(position, dimensions, px(7.0), bounds, &occupied)
+        let Some(label) =
+            traffic_label_placement(silhouette_bounds, dimensions, px(4.0), bounds, &occupied)
         else {
             continue;
         };
@@ -1426,17 +1516,20 @@ fn paint_anchors(
     for anchor in anchors {
         let center = project(anchor.position);
         if bounds.contains(&center) {
-            paint_anchor_dot(center, px(ANCHOR_RADIUS), ANCHOR, window);
+            let visual = classify_anchor_visual(anchor);
+            paint_anchor_marker(center, visual.shape, false, visual.color_rgb, window);
         }
     }
 
     if let Some(index) = hovered {
         let anchor = &anchors[index];
         let center = project(anchor.position);
-        paint_anchor_dot(center, px(5.5), ANCHOR_HOVERED, window);
+        let visual = classify_anchor_visual(anchor);
+        paint_anchor_marker(center, visual.shape, true, ANCHOR_HOVERED, window);
 
+        let tooltip = anchor_tooltip(anchor);
         let run = TextRun {
-            len: anchor.id.len(),
+            len: tooltip.len(),
             font: window.text_style().font(),
             color: rgb(ANCHOR_HOVERED).into(),
             background_color: None,
@@ -1445,7 +1538,7 @@ fn paint_anchors(
         };
         let text = window
             .text_system()
-            .shape_line(anchor.id.clone().into(), px(12.0), &[run], None);
+            .shape_line(tooltip.into(), px(12.0), &[run], None);
         let height = px(22.0);
         let dimensions = size(text.width + px(12.0), height);
         if let Some(label) = label_placement(center, dimensions, px(10.0), bounds, &[]) {
@@ -1458,6 +1551,94 @@ fn paint_anchors(
             let _ = text.paint(label.origin + point(px(6.0), px(0.0)), height, window, cx);
         }
     }
+}
+
+fn paint_anchor_marker(
+    center: Point<Pixels>,
+    shape: AnchorMarkerShape,
+    hovered: bool,
+    color: u32,
+    window: &mut Window,
+) {
+    match shape {
+        AnchorMarkerShape::Circle => {
+            let radius = px(if hovered {
+                ANCHOR_HOVERED_RADIUS
+            } else {
+                ANCHOR_RADIUS
+            });
+            paint_anchor_dot(center, radius, color, window);
+        }
+        AnchorMarkerShape::Diamond => {
+            let radius = px(if hovered {
+                ANCHOR_HOVERED_DIAMOND_RADIUS
+            } else {
+                ANCHOR_DIAMOND_RADIUS
+            });
+            let diamond = [
+                center + point(px(0.0), -radius),
+                center + point(radius, px(0.0)),
+                center + point(px(0.0), radius),
+                center + point(-radius, px(0.0)),
+            ];
+            paint_closed_polygon(&diamond, rgb(color), rgb(MAP), px(1.0), window);
+        }
+    }
+}
+
+fn paint_closed_polygon(
+    points: &[Point<Pixels>],
+    fill_color: gpui::Rgba,
+    stroke_color: gpui::Rgba,
+    stroke_width: Pixels,
+    window: &mut Window,
+) {
+    let Some((&first, rest)) = points.split_first() else {
+        return;
+    };
+    let mut fill_path = PathBuilder::fill();
+    fill_path.move_to(first);
+    for &vertex in rest {
+        fill_path.line_to(vertex);
+    }
+    fill_path.close();
+    if let Ok(path) = fill_path.build() {
+        window.paint_path(path, fill_color);
+    }
+
+    let mut stroke_path = PathBuilder::stroke(stroke_width);
+    stroke_path.move_to(first);
+    for &vertex in rest {
+        stroke_path.line_to(vertex);
+    }
+    stroke_path.close();
+    if let Ok(path) = stroke_path.build() {
+        window.paint_path(path, stroke_color);
+    }
+}
+
+#[must_use]
+fn polygon_bounds(points: &[Point<Pixels>], padding: Pixels) -> Bounds<Pixels> {
+    let Some((&first, rest)) = points.split_first() else {
+        return Bounds::default();
+    };
+    let mut min_x = first.x;
+    let mut max_x = first.x;
+    let mut min_y = first.y;
+    let mut max_y = first.y;
+    for &vertex in rest {
+        min_x = min_x.min(vertex.x);
+        max_x = max_x.max(vertex.x);
+        min_y = min_y.min(vertex.y);
+        max_y = max_y.max(vertex.y);
+    }
+    Bounds::new(
+        point(min_x - padding, min_y - padding),
+        size(
+            (max_x - min_x) + padding * 2.0,
+            (max_y - min_y) + padding * 2.0,
+        ),
+    )
 }
 
 fn paint_anchor_dot(center: Point<Pixels>, radius: Pixels, color: u32, window: &mut Window) {
@@ -1505,9 +1686,17 @@ fn paint_labels(
     let font = window.text_style().font();
     let mut occupied: Vec<_> = anchors
         .iter()
-        .map(|anchor| project(anchor.position))
-        .filter(|center| bounds.contains(center))
-        .map(|center| dot_bounds(center, px(ANCHOR_RADIUS)))
+        .filter_map(|anchor| {
+            let center = project(anchor.position);
+            if !bounds.contains(&center) {
+                return None;
+            }
+            let radius = match classify_anchor_visual(anchor).shape {
+                AnchorMarkerShape::Circle => ANCHOR_RADIUS,
+                AnchorMarkerShape::Diamond => ANCHOR_DIAMOND_RADIUS,
+            };
+            Some(dot_bounds(center, px(radius)))
+        })
         .collect();
     // Give the threshold designators first choice of space at every zoom level.
     for kind in [LabelKind::Runway, LabelKind::Stand] {
@@ -1565,7 +1754,7 @@ fn paint_labels(
 }
 
 fn traffic_label_placement(
-    anchor: Point<Pixels>,
+    anchor_bounds: Bounds<Pixels>,
     dimensions: Size<Pixels>,
     gap: Pixels,
     map: Bounds<Pixels>,
@@ -1574,20 +1763,21 @@ fn traffic_label_placement(
     if dimensions.height > map.size.height || dimensions.width > map.size.width {
         return None;
     }
+    let center = anchor_bounds.center();
     let half_w = dimensions.width / 2.0;
     let half_h = dimensions.height / 2.0;
-    let cx = anchor
+    let cx = center
         .x
         .clamp(map.origin.x + half_w, map.bottom_right().x - half_w)
         - half_w;
-    let cy = anchor
+    let cy = center
         .y
         .clamp(map.origin.y + half_h, map.bottom_right().y - half_h)
         - half_h;
-    let right_x = anchor.x + gap;
-    let left_x = anchor.x - gap - dimensions.width;
-    let above_y = anchor.y - gap - dimensions.height;
-    let below_y = anchor.y + gap;
+    let right_x = anchor_bounds.right() + gap;
+    let left_x = anchor_bounds.left() - gap - dimensions.width;
+    let above_y = anchor_bounds.top() - gap - dimensions.height;
+    let below_y = anchor_bounds.bottom() + gap;
 
     [
         point(right_x, cy),
@@ -1693,20 +1883,16 @@ mod tests {
     fn traffic_labels_place_adjacent_parked_aircraft_without_overlapping() {
         let map = Bounds::new(point(px(0.), px(0.)), size(px(800.), px(600.)));
         let anchors = [
-            point(px(442.), px(300.)),
-            point(px(421.), px(300.)),
-            point(px(400.), px(300.)),
+            dot_bounds(point(px(442.), px(300.)), px(4.)),
+            dot_bounds(point(px(421.), px(300.)), px(4.)),
+            dot_bounds(point(px(400.), px(300.)), px(4.)),
         ];
         let dimensions = size(px(96.), px(28.));
-        let marker_radius = px(4.);
-        let mut occupied: Vec<_> = anchors
-            .iter()
-            .map(|anchor| dot_bounds(*anchor, marker_radius))
-            .collect();
+        let mut occupied = anchors.to_vec();
 
         let mut placed = Vec::new();
         for anchor in anchors {
-            let label = traffic_label_placement(anchor, dimensions, px(7.), map, &occupied)
+            let label = traffic_label_placement(anchor, dimensions, px(3.), map, &occupied)
                 .expect("adjacent parked aircraft should each receive a non-overlapping label");
             for existing in &occupied {
                 assert!(!label.intersects(existing));
@@ -1715,6 +1901,172 @@ mod tests {
             placed.push(label);
         }
         assert_eq!(placed.len(), 3);
+    }
+
+    #[test]
+    fn traffic_label_clears_large_zoomed_in_silhouette_bounds() {
+        let map = Bounds::new(point(px(0.), px(0.)), size(px(800.), px(600.)));
+        let b77w_bounds = Bounds::new(point(px(363.), px(267.)), size(px(74.), px(66.)));
+        let label = traffic_label_placement(
+            b77w_bounds,
+            size(px(108.), px(28.)),
+            px(4.),
+            map,
+            &[b77w_bounds],
+        )
+        .expect("zoomed-in heavy silhouette should still place a non-overlapping label");
+        assert!(!label.intersects(&b77w_bounds));
+    }
+
+    #[test]
+    fn classifies_anchor_markers_by_speed_class_and_pushback_capability() {
+        let anchor = |id: &str, speed_class, capabilities| Anchor {
+            id: id.into(),
+            lat_deg: 50.33,
+            lon_deg: 30.89,
+            position: [0.0, 0.0],
+            speed_class,
+            capabilities,
+        };
+
+        assert_eq!(
+            classify_anchor_visual(&anchor(
+                "STAND-101",
+                AnchorSpeedClass::Standard,
+                vec![AnchorCapability::Taxi],
+            )),
+            AnchorVisual {
+                shape: AnchorMarkerShape::Circle,
+                color_rgb: ANCHOR_STANDARD,
+            }
+        );
+        assert_eq!(
+            classify_anchor_visual(&anchor(
+                "TWY-B1",
+                AnchorSpeedClass::Main,
+                vec![AnchorCapability::Taxi],
+            )),
+            AnchorVisual {
+                shape: AnchorMarkerShape::Circle,
+                color_rgb: ANCHOR_MAIN,
+            }
+        );
+        assert_eq!(
+            classify_anchor_visual(&anchor(
+                "PB-101",
+                AnchorSpeedClass::Standard,
+                vec![
+                    AnchorCapability::Taxi,
+                    AnchorCapability::PushbackFacing(90),
+                    AnchorCapability::PushbackFacing(270),
+                ],
+            )),
+            AnchorVisual {
+                shape: AnchorMarkerShape::Diamond,
+                color_rgb: ANCHOR_STANDARD,
+            }
+        );
+        assert_eq!(
+            classify_anchor_visual(&anchor(
+                "PB-MAIN",
+                AnchorSpeedClass::Main,
+                vec![AnchorCapability::PushbackFacing(180)],
+            )),
+            AnchorVisual {
+                shape: AnchorMarkerShape::Diamond,
+                color_rgb: ANCHOR_MAIN,
+            }
+        );
+    }
+
+    #[test]
+    fn formats_anchor_tooltips_with_sorted_pushback_headings_and_main_speed() {
+        let anchor = |id: &str, speed_class, capabilities| Anchor {
+            id: id.into(),
+            lat_deg: 50.33,
+            lon_deg: 30.89,
+            position: [0.0, 0.0],
+            speed_class,
+            capabilities,
+        };
+
+        assert_eq!(
+            anchor_tooltip(&anchor(
+                "STAND-101",
+                AnchorSpeedClass::Standard,
+                vec![AnchorCapability::Taxi],
+            )),
+            "STAND-101"
+        );
+        assert_eq!(
+            anchor_tooltip(&anchor(
+                "TWY-B1",
+                AnchorSpeedClass::Main,
+                vec![AnchorCapability::Taxi],
+            )),
+            "TWY-B1 · 30 kt"
+        );
+        assert_eq!(
+            anchor_tooltip(&anchor(
+                "PB-101",
+                AnchorSpeedClass::Standard,
+                vec![
+                    AnchorCapability::Taxi,
+                    AnchorCapability::PushbackFacing(270),
+                    AnchorCapability::PushbackFacing(90),
+                ],
+            )),
+            "PB-101 · 090° / 270°"
+        );
+        assert_eq!(
+            anchor_tooltip(&anchor(
+                "PB-000",
+                AnchorSpeedClass::Main,
+                vec![AnchorCapability::PushbackFacing(0)],
+            )),
+            "PB-000 · 000° · 30 kt"
+        );
+    }
+
+    #[test]
+    fn student_view_hides_all_ground_anchors_while_rendering_real_scale_silhouettes() {
+        let directory = tempfile::tempdir().unwrap();
+        let manifest = directory.path().join("UKBU.isc");
+        let include = directory.path().join("Include");
+        let anchors_dir = directory.path().join("anchors");
+        std::fs::create_dir(&include).unwrap();
+        std::fs::create_dir(&anchors_dir).unwrap();
+        std::fs::write(&manifest, "[GEO]\nF;ukbb.geo\n").unwrap();
+        std::fs::write(
+            include.join("ukbb.geo"),
+            "50.33;30.88;50.34;30.89;RUNWAY;\n",
+        )
+        .unwrap();
+        std::fs::write(include.join("ukbb.gts"), "100;UKBB;50.335;30.887;\n").unwrap();
+        std::fs::write(
+            anchors_dir.join("UKBB.toml"),
+            concat!(
+                "[[anchors]]\nid = 'PB-100'\nlat = 50.335\nlon = 30.887\n",
+                "speed_class = 'main'\ncapabilities = ['TAXI', 'PUSHBACK_FACING_090']\n",
+            ),
+        )
+        .unwrap();
+
+        let sector = aurora::load(&manifest).unwrap();
+        let airport = &sector.airports[0];
+        assert_eq!(visible_anchors(Some(airport), false).len(), 1);
+        assert!(visible_anchors(Some(airport), true).is_empty());
+
+        let mut scenario = ScenarioFile::from_toml_str(include_str!(
+            "../../../docs/scenarios/ukbb-ground-sample.toml"
+        ))
+        .unwrap();
+        scenario.aircraft.truncate(1);
+        let (_, resolved) = sector.resolve_scenario(&scenario).unwrap();
+        let item = traffic::build_render_items(Some("UKBB"), airport, &resolved.aircraft)
+            .next()
+            .expect("student session still produces aircraft render items");
+        assert_eq!(item.aircraft_model(), atc_shared::AircraftModel::B737);
     }
 
     #[test]

@@ -92,6 +92,10 @@ impl SectorTransform {
             self.screen_center[1] - (north - self.world_center[1]) * self.pixels_per_meter,
         ]
     }
+
+    pub(crate) const fn pixels_per_meter(&self) -> f64 {
+        self.pixels_per_meter
+    }
 }
 
 #[cfg(test)]

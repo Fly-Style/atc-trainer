@@ -1,4 +1,4 @@
-use atc_shared::aircraft::{AircraftState, LabelControlState};
+use atc_shared::aircraft::{AircraftModel, AircraftState, LabelControlState};
 
 use crate::aurora::{self, Airport};
 
@@ -9,6 +9,16 @@ pub struct TrafficRenderItem<'a> {
 }
 
 impl TrafficRenderItem<'_> {
+    #[must_use]
+    pub fn heading_deg(&self) -> f64 {
+        f64::from(self.aircraft.physical.heading_deg)
+    }
+
+    #[must_use]
+    pub fn aircraft_model(&self) -> AircraftModel {
+        self.aircraft.model()
+    }
+
     #[must_use]
     pub fn label_lines(&self) -> (String, String) {
         let aircraft = self.aircraft;
