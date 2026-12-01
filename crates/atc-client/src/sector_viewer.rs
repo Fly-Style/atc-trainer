@@ -1413,9 +1413,12 @@ fn paint_aircraft<'a>(
 ) {
     let visible: Vec<_> = traffic
         .filter_map(|item| {
-            let projected =
-                item.silhouette()
-                    .project(item.position_m, item.heading_deg(), transform);
+            let projected = silhouettes::project(
+                item.aircraft_model(),
+                item.position_m,
+                item.heading_deg(),
+                transform,
+            );
             let vertices =
                 projected.map(|[x, y]| bounds.origin + point(px(x as f32), px(y as f32)));
             let silhouette_bounds = polygon_bounds(&vertices, px(1.0));
@@ -2063,7 +2066,7 @@ mod tests {
         let item = traffic::build_render_items(Some("UKBB"), airport, &resolved.aircraft)
             .next()
             .expect("student session still produces aircraft render items");
-        assert_eq!(item.silhouette(), silhouettes::AircraftSilhouette::B737);
+        assert_eq!(item.aircraft_model(), atc_shared::AircraftModel::B737);
     }
 
     #[test]

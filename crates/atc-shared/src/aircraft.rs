@@ -1,6 +1,122 @@
+use std::str::FromStr;
+
 use crate::ground::{GroundState, PushbackPlan};
 use crate::ids::{AircraftId, GroundAnchorId};
 use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+/// Error returned when an ICAO aircraft code does not match a built-in [`AircraftModel`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[error("unknown aircraft model")]
+pub struct UnknownAircraftModel;
+
+/// Real-world metric planform dimensions of a supported aircraft.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AircraftDimensions {
+    pub length_m: f64,
+    pub wingspan_m: f64,
+}
+
+impl AircraftDimensions {
+    #[must_use]
+    pub const fn max_extent_m(self) -> f64 {
+        if self.length_m >= self.wingspan_m {
+            self.length_m
+        } else {
+            self.wingspan_m
+        }
+    }
+}
+
+/// Supported aircraft models across the trainer domain.
+///
+/// Unlisted ICAO type codes map cleanly via [`From<WakeTurbulenceCategory>`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AircraftModel {
+    /// Cessna 172 (`L`, 8.3 m × 11.0 m).
+    C172,
+    /// Boeing 737 family (`M`, 39.5 m × 35.8 m).
+    B737,
+    /// Airbus A320 family (`M`, 37.6 m × 35.8 m).
+    A320,
+    /// Boeing 777-300ER (`H`, 73.9 m × 64.8 m).
+    B77W,
+}
+
+const ICAO_ALIASES: &[(&str, AircraftModel)] = &[
+    ("C172", AircraftModel::C172),
+    ("B737", AircraftModel::B737),
+    ("B738", AircraftModel::B737),
+    ("B38M", AircraftModel::B737),
+    ("A320", AircraftModel::A320),
+    ("A20N", AircraftModel::A320),
+    ("B77W", AircraftModel::B77W),
+];
+
+impl FromStr for AircraftModel {
+    type Err = UnknownAircraftModel;
+
+    fn from_str(code: &str) -> Result<Self, Self::Err> {
+        let trimmed = code.trim();
+        ICAO_ALIASES
+            .iter()
+            .find_map(|&(alias, model)| trimmed.eq_ignore_ascii_case(alias).then_some(model))
+            .ok_or(UnknownAircraftModel)
+    }
+}
+
+impl From<WakeTurbulenceCategory> for AircraftModel {
+    fn from(wake: WakeTurbulenceCategory) -> Self {
+        match wake {
+            WakeTurbulenceCategory::Light => Self::C172,
+            WakeTurbulenceCategory::Medium => Self::A320,
+            WakeTurbulenceCategory::Heavy | WakeTurbulenceCategory::Super => Self::B77W,
+        }
+    }
+}
+
+impl AircraftModel {
+    /// Resolve an ICAO aircraft code into a supported model, falling back to its wake category.
+    #[must_use]
+    pub fn resolve(aircraft_type: &str, wake_turbulence: WakeTurbulenceCategory) -> Self {
+        aircraft_type
+            .parse()
+            .unwrap_or_else(|_| Self::from(wake_turbulence))
+    }
+
+    /// Real-world length and wingspan in metres.
+    #[must_use]
+    pub const fn dimensions(self) -> AircraftDimensions {
+        match self {
+            Self::C172 => AircraftDimensions {
+                length_m: 8.3,
+                wingspan_m: 11.0,
+            },
+            Self::B737 => AircraftDimensions {
+                length_m: 39.5,
+                wingspan_m: 35.8,
+            },
+            Self::A320 => AircraftDimensions {
+                length_m: 37.6,
+                wingspan_m: 35.8,
+            },
+            Self::B77W => AircraftDimensions {
+                length_m: 73.9,
+                wingspan_m: 64.8,
+            },
+        }
+    }
+
+    /// Representative wake turbulence category for this aircraft model.
+    #[must_use]
+    pub const fn wake_category(self) -> WakeTurbulenceCategory {
+        match self {
+            Self::C172 => WakeTurbulenceCategory::Light,
+            Self::B737 | Self::A320 => WakeTurbulenceCategory::Medium,
+            Self::B77W => WakeTurbulenceCategory::Heavy,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WakeTurbulenceCategory {
@@ -206,6 +322,96 @@ pub struct AircraftState {
     pub revision: u64,
 }
 
+impl AircraftState {
+    #[must_use]
+    pub fn model(&self) -> AircraftModel {
+        AircraftModel::resolve(&self.aircraft_type, self.wake_turbulence)
+    }
+}
+
 fn is_default<T: Default + PartialEq>(value: &T) -> bool {
     *value == T::default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_supported_icao_codes_case_insensitively() {
+        let cases = [
+            ("C172", WakeTurbulenceCategory::Light, AircraftModel::C172),
+            ("c172", WakeTurbulenceCategory::Light, AircraftModel::C172),
+            ("B737", WakeTurbulenceCategory::Medium, AircraftModel::B737),
+            ("B738", WakeTurbulenceCategory::Medium, AircraftModel::B737),
+            (
+                " b38m ",
+                WakeTurbulenceCategory::Medium,
+                AircraftModel::B737,
+            ),
+            ("A320", WakeTurbulenceCategory::Medium, AircraftModel::A320),
+            ("a20n", WakeTurbulenceCategory::Medium, AircraftModel::A320),
+            ("B77W", WakeTurbulenceCategory::Heavy, AircraftModel::B77W),
+        ];
+        for (icao, wake, expected) in cases {
+            assert_eq!(
+                AircraftModel::resolve(icao, wake),
+                expected,
+                "unexpected model for {icao}"
+            );
+        }
+    }
+
+    #[test]
+    fn resolves_unlisted_icao_codes_by_wake_turbulence_category() {
+        assert_eq!(
+            AircraftModel::resolve("PA28", WakeTurbulenceCategory::Light),
+            AircraftModel::C172
+        );
+        assert_eq!(
+            AircraftModel::resolve("E190", WakeTurbulenceCategory::Medium),
+            AircraftModel::A320
+        );
+        assert_eq!(
+            AircraftModel::resolve("A333", WakeTurbulenceCategory::Heavy),
+            AircraftModel::B77W
+        );
+        assert_eq!(
+            AircraftModel::resolve("A388", WakeTurbulenceCategory::Super),
+            AircraftModel::B77W
+        );
+        assert!("UNKNOWN".parse::<AircraftModel>().is_err());
+    }
+
+    #[test]
+    fn reports_exact_metric_dimensions_for_each_aircraft_model() {
+        assert_eq!(
+            AircraftModel::C172.dimensions(),
+            AircraftDimensions {
+                length_m: 8.3,
+                wingspan_m: 11.0,
+            }
+        );
+        assert_eq!(
+            AircraftModel::B737.dimensions(),
+            AircraftDimensions {
+                length_m: 39.5,
+                wingspan_m: 35.8,
+            }
+        );
+        assert_eq!(
+            AircraftModel::A320.dimensions(),
+            AircraftDimensions {
+                length_m: 37.6,
+                wingspan_m: 35.8,
+            }
+        );
+        assert_eq!(
+            AircraftModel::B77W.dimensions(),
+            AircraftDimensions {
+                length_m: 73.9,
+                wingspan_m: 64.8,
+            }
+        );
+    }
 }
