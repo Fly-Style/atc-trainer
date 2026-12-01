@@ -1,0 +1,23 @@
+scenario_id = "ukhh_stand_12"
+name = "UKHH Stand 12"
+sector = "UKBU"
+airport = "UKHH"
+student_position_type = "gnd"
+initial_active_runway = "07"
+
+[[aircraft]]
+aircraft_id = "ac_001"
+callsign = "AUI112"
+aircraft_type = "A320"
+wake_turbulence = "M"
+
+[aircraft.flight_plan]
+flight_rules = "ifr"
+departure_airfield = "UKHH"
+destination_airfield = "UKBB"
+
+[aircraft.physical]
+stand = "12"
+heading_deg = 61.0
+movement_mode = "parked"
+ground_state = "new"

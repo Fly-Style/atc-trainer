@@ -37,6 +37,29 @@ enum ActiveMotion {
 }
 
 impl GroundMotion {
+    /// Commit a new taxi trajectory only after checking the occupied-anchor standoff.
+    #[must_use]
+    pub(crate) fn start_taxi<'a>(
+        aircraft: &mut PhysicalAircraftState,
+        route: &[&GroundAnchor],
+        catalog: &[GroundAnchor],
+        others: impl Iterator<Item = &'a PhysicalAircraftState> + Clone,
+    ) -> Option<Self> {
+        let taxi = TaxiRoute::new(aircraft, route, catalog);
+        if taxi.first_occupied(others, OCCUPIED_STANDOFF_M).is_some() {
+            return None;
+        }
+        aircraft.active_ground_route.clear();
+        aircraft
+            .active_ground_route
+            .extend(route.iter().map(|anchor| anchor.id.clone()));
+        aircraft.auto_stopped_for_occupancy = false;
+        aircraft.movement_mode = MovementMode::Taxiing;
+        Some(Self {
+            active: ActiveMotion::Taxi(Box::new(taxi)),
+        })
+    }
+
     /// Replace both the active anchor list and its trajectory with already validated anchors.
     /// Clearing a moving route retains its trajectory until braking finishes.
     pub fn replace_route(

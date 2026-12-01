@@ -12,6 +12,7 @@ use atc_shared::role::StudentPositionType;
 use atc_shared::scenario::ResolvedScenario;
 use atc_shared::sector::SectorIdentity;
 use atc_shared::session::{ConnectionState, SessionStatus, StudentPosition};
+use atc_shared::GroundAnchor;
 use axum::Router;
 use thiserror::Error;
 use tokio::sync::oneshot;
@@ -60,6 +61,7 @@ pub fn prepare(
     bind_address: &str,
     identity: &SectorIdentity,
     scenario: Option<ResolvedScenario>,
+    anchors: Vec<GroundAnchor>,
 ) -> Result<HostStartup, HostError> {
     let listener = TcpListener::bind(bind_address).map_err(|source| HostError::Bind {
         address: bind_address.to_owned(),
@@ -89,6 +91,7 @@ pub fn prepare(
         trainer_id,
         identity.clone(),
         scenario,
+        anchors,
     )?;
     let (session_id, join_string) = {
         let mut record = session
@@ -125,6 +128,7 @@ pub fn prepare(
 pub fn spawn(
     identity: SectorIdentity,
     scenario: Option<ResolvedScenario>,
+    anchors: Vec<GroundAnchor>,
 ) -> Result<oneshot::Receiver<Result<HostInfo, HostError>>, HostError> {
     let (ready, receiver) = oneshot::channel();
     std::thread::Builder::new()
@@ -142,7 +146,7 @@ pub fn spawn(
                 }
             };
             runtime.block_on(async move {
-                let startup = match prepare("127.0.0.1:0", &identity, scenario) {
+                let startup = match prepare("127.0.0.1:0", &identity, scenario, anchors) {
                     Ok(startup) => startup,
                     Err(error) => {
                         let _ = ready.send(Err(error));
@@ -182,7 +186,11 @@ mod tests {
     }
 
     async fn start_hosted() -> HostInfo {
-        spawn(identity(), None).unwrap().await.unwrap().unwrap()
+        spawn(identity(), None, Vec::new())
+            .unwrap()
+            .await
+            .unwrap()
+            .unwrap()
     }
 
     async fn join_student(info: &HostInfo) -> JoinStudentResponse {
@@ -224,14 +232,14 @@ mod tests {
 
     #[test]
     fn startup_fails_when_the_bind_address_is_invalid() {
-        let error = prepare("not-an-address", &identity(), None).unwrap_err();
+        let error = prepare("not-an-address", &identity(), None, Vec::new()).unwrap_err();
         assert!(matches!(error, HostError::Bind { .. }), "{error}");
         assert!(error.to_string().contains("not-an-address"), "{error}");
     }
 
     #[test]
     fn startup_reports_a_loopback_address_and_join_string() {
-        let startup = prepare("127.0.0.1:0", &identity(), None).unwrap();
+        let startup = prepare("127.0.0.1:0", &identity(), None, Vec::new()).unwrap();
         assert!(
             startup.info.address.starts_with("http://127.0.0.1:"),
             "{}",
@@ -269,7 +277,7 @@ mod tests {
         let scenario = file
             .resolve(|_| panic!("this UKBB exercise uses explicit coordinates"))
             .unwrap();
-        let info = spawn(identity(), Some(scenario.clone()))
+        let info = spawn(identity(), Some(scenario.clone()), Vec::new())
             .unwrap()
             .await
             .unwrap()

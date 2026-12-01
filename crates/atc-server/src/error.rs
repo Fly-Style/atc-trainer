@@ -30,7 +30,7 @@ pub enum AppError {
 }
 
 impl AppError {
-    const fn code(&self) -> &'static str {
+    pub(crate) const fn code(&self) -> &'static str {
         match self {
             Self::Unauthorized => "unauthorized",
             Self::Forbidden => "forbidden",

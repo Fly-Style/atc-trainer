@@ -1,3 +1,5 @@
+pub(crate) mod ground;
+
 use std::fmt;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -73,6 +75,7 @@ fn handle_trainer_command(
                 let mut rec = lock_session(arc)?;
                 let idx = aircraft_index(&rec, &aircraft_id)?;
                 rec.aircraft.remove(idx);
+                rec.ground_motions.remove(&aircraft_id);
                 rec.revision = rec.revision.saturating_add(1);
                 PendingEmit {
                     log: Arc::clone(&rec.log),
@@ -97,7 +100,7 @@ fn handle_trainer_command(
         } => {
             let emit = {
                 let mut rec = lock_session(arc)?;
-                let idx = aircraft_index(&rec, &aircraft_id)?;
+                let idx = flight_aircraft_index(&rec, &aircraft_id)?;
                 let physical = &mut rec.aircraft[idx].physical;
                 if physical.movement_mode == MovementMode::Airborne {
                     physical.air_speed_kt = Some(target_speed_kt);
@@ -116,7 +119,7 @@ fn handle_trainer_command(
             let point_count = path.points.len();
             let emit = {
                 let mut rec = lock_session(arc)?;
-                let idx = aircraft_index(&rec, &aircraft_id)?;
+                let idx = flight_aircraft_index(&rec, &aircraft_id)?;
                 path.launched = false;
                 rec.aircraft[idx].draft_path = Some(path);
                 prepare_aircraft_updated(&mut rec, idx)
@@ -131,7 +134,7 @@ fn handle_trainer_command(
         TrainerCommand::LaunchPath { aircraft_id } => {
             let emit = {
                 let mut rec = lock_session(arc)?;
-                let idx = aircraft_index(&rec, &aircraft_id)?;
+                let idx = flight_aircraft_index(&rec, &aircraft_id)?;
                 let aircraft = &mut rec.aircraft[idx];
                 let path = aircraft
                     .draft_path
@@ -143,39 +146,72 @@ fn handle_trainer_command(
             emit.finish(actor, "launch_path", "movement started");
             Ok(())
         }
-        TrainerCommand::MarkClearanceReceived { .. }
-        | TrainerCommand::StartPushback { .. }
-        | TrainerCommand::ApproveStartup { .. }
-        | TrainerCommand::SetGroundRoute { .. }
-        | TrainerCommand::MoveGroundAircraft { .. }
-        | TrainerCommand::MarkDepReady { .. }
-        | TrainerCommand::MarkShutdown { .. } => Err(AppError::BadRequest(
-            "Phase 3 ground commands are not available yet".into(),
-        )),
-        TrainerCommand::StopGroundAircraft { aircraft_id } => {
-            let emit = {
-                let mut rec = lock_session(arc)?;
-                let idx = aircraft_index(&rec, &aircraft_id)?;
-                let aircraft = &mut rec.aircraft[idx];
-                if aircraft.physical.movement_mode == MovementMode::Airborne {
-                    None
-                } else {
-                    aircraft.active_path = None;
-                    aircraft.draft_path = None;
-                    aircraft.path_run_id = aircraft.path_run_id.saturating_add(1);
-                    aircraft.physical.ground_speed_kt = 0.0;
-                    Some(prepare_aircraft_updated(&mut rec, idx))
-                }
-            };
-            if let Some(emit) = emit {
-                emit.finish(actor, "stop_ground_aircraft", "stopped");
-            }
-            Ok(())
-        }
+        TrainerCommand::MarkClearanceReceived { aircraft_id } => apply_ground_command(
+            arc,
+            actor,
+            &aircraft_id,
+            ground::GroundCommand::MarkClearanceReceived,
+        ),
+        TrainerCommand::StartPushback {
+            aircraft_id,
+            anchor_id,
+            facing_deg,
+            with_startup,
+        } => apply_ground_command(
+            arc,
+            actor,
+            &aircraft_id,
+            ground::GroundCommand::StartPushback {
+                anchor_id: &anchor_id,
+                facing_deg,
+                with_startup,
+            },
+        ),
+        TrainerCommand::ApproveStartup { aircraft_id } => apply_ground_command(
+            arc,
+            actor,
+            &aircraft_id,
+            ground::GroundCommand::ApproveStartup,
+        ),
+        TrainerCommand::SetGroundRoute {
+            aircraft_id,
+            anchor_ids,
+        } => apply_ground_command(
+            arc,
+            actor,
+            &aircraft_id,
+            ground::GroundCommand::SetGroundRoute {
+                anchor_ids: &anchor_ids,
+            },
+        ),
+        TrainerCommand::MoveGroundAircraft { aircraft_id } => apply_ground_command(
+            arc,
+            actor,
+            &aircraft_id,
+            ground::GroundCommand::MoveGroundAircraft,
+        ),
+        TrainerCommand::StopGroundAircraft { aircraft_id } => apply_ground_command(
+            arc,
+            actor,
+            &aircraft_id,
+            ground::GroundCommand::StopGroundAircraft,
+        ),
+        TrainerCommand::MarkDepReady { aircraft_id } => apply_ground_command(
+            arc,
+            actor,
+            &aircraft_id,
+            ground::GroundCommand::MarkDepReady,
+        ),
+        TrainerCommand::MarkShutdown { aircraft_id } => apply_ground_command(
+            arc,
+            actor,
+            &aircraft_id,
+            ground::GroundCommand::MarkShutdown,
+        ),
         TrainerCommand::TriggerGoAround { aircraft_id } => {
             let emit = {
                 let mut rec = lock_session(arc)?;
-                let idx = aircraft_index(&rec, &aircraft_id)?;
+                let idx = flight_aircraft_index(&rec, &aircraft_id)?;
                 let path = go_around_path(&rec.aircraft[idx].physical, &rec.active_runway);
                 start_path(arc, &mut rec.aircraft[idx], path);
                 prepare_aircraft_updated(&mut rec, idx)
@@ -188,6 +224,13 @@ fn handle_trainer_command(
                 let mut rec = lock_session(arc)?;
                 let idx = aircraft_index(&rec, &aircraft_id)?;
                 let aircraft = &mut rec.aircraft[idx];
+                if aircraft.physical.active_pushback.is_some()
+                    || aircraft.physical.movement_mode == MovementMode::Taxiing
+                {
+                    return Err(AppError::BadRequest(
+                        "Cannot reject takeoff during ground movement".into(),
+                    ));
+                }
                 aircraft.active_path = None;
                 aircraft.draft_path = None;
                 aircraft.path_run_id = aircraft.path_run_id.saturating_add(1);
@@ -217,6 +260,22 @@ fn handle_trainer_command(
             Ok(())
         }
     }
+}
+
+fn apply_ground_command(
+    arc: &Arc<Mutex<SessionRecord>>,
+    actor: &str,
+    aircraft_id: &AircraftId,
+    command: ground::GroundCommand<'_>,
+) -> Result<(), AppError> {
+    let (emit, action) = {
+        let mut rec = lock_session(arc)?;
+        let idx = aircraft_index(&rec, aircraft_id)?;
+        let action = ground::apply(&mut rec, idx, command)?;
+        (prepare_aircraft_updated(&mut rec, idx), action)
+    };
+    emit.finish(actor, action, "accepted");
+    Ok(())
 }
 
 fn spawn_aircraft(
@@ -386,6 +445,16 @@ fn apply_student_changes(
         student.assigned_altitude_ft = altitude;
     }
     Ok(())
+}
+
+fn flight_aircraft_index(rec: &SessionRecord, aircraft_id: &AircraftId) -> Result<usize, AppError> {
+    let idx = aircraft_index(rec, aircraft_id)?;
+    if rec.aircraft[idx].physical.ground_state != GroundState::Flight {
+        return Err(AppError::BadRequest(
+            "Command requires an aircraft in flight".into(),
+        ));
+    }
+    Ok(idx)
 }
 
 fn aircraft_index(rec: &SessionRecord, aircraft_id: &AircraftId) -> Result<usize, AppError> {
@@ -618,6 +687,8 @@ mod tests {
     fn sample_record(position_type: StudentPositionType) -> Arc<Mutex<SessionRecord>> {
         let (broadcaster, _) = broadcast::channel(8);
         Arc::new(Mutex::new(SessionRecord {
+            anchors: Vec::new(),
+            ground_motions: Default::default(),
             session_id: SessionId::new("sess_t"),
             session_hash: SessionHash::new("join-T"),
             name: "test".into(),
@@ -717,6 +788,261 @@ mod tests {
         )
         .await;
         assert!(matches!(result, Err(AppError::Forbidden)));
+    }
+
+    #[test]
+    fn pushback_is_atomic_and_completes_with_the_requested_startup() {
+        use atc_shared::{AnchorCapability, GroundAnchor};
+        use TrainerCommand::{
+            ApproveStartup, MarkClearanceReceived, MoveGroundAircraft, SetGroundRoute,
+            StartPushback, StopGroundAircraft,
+        };
+        for with_startup in [false, true] {
+            let arc = sample_record(StudentPositionType::Gnd);
+            let aircraft_id = AircraftId::new("ac_t");
+            let id = || aircraft_id.clone();
+            let student = {
+                let mut rec = arc.lock().unwrap();
+                let p = &rec.aircraft[0].physical;
+                let anchor = GroundAnchor {
+                    id: "PB".into(),
+                    lat_deg: p.lat_deg,
+                    lon_deg: p.lon_deg - 0.0005,
+                    speed_class: Default::default(),
+                    capabilities: vec![AnchorCapability::PushbackFacing(90)],
+                };
+                rec.anchors.push(anchor);
+                rec.aircraft[0].student.clone()
+            };
+            let send = |cmd| handle_trainer_command(&arc, "trainer", cmd);
+            send(MarkClearanceReceived { aircraft_id: id() }).unwrap();
+            send(StartPushback {
+                aircraft_id: id(),
+                anchor_id: "pb".into(),
+                facing_deg: 90,
+                with_startup,
+            })
+            .unwrap();
+            let before = arc.lock().unwrap().aircraft[0].clone();
+            assert_eq!(before.physical.ground_state, GroundState::Pushback);
+            for cmd in [
+                StopGroundAircraft { aircraft_id: id() },
+                ApproveStartup { aircraft_id: id() },
+                MoveGroundAircraft { aircraft_id: id() },
+                SetGroundRoute {
+                    aircraft_id: id(),
+                    anchor_ids: vec![],
+                },
+            ] {
+                assert!(send(cmd).is_err());
+                assert_eq!(arc.lock().unwrap().aircraft[0], before);
+            }
+            {
+                let mut rec = arc.lock().unwrap();
+                let SessionRecord {
+                    aircraft,
+                    anchors,
+                    ground_motions,
+                    ..
+                } = &mut *rec;
+                let physical = &mut aircraft[0].physical;
+                let motion = ground_motions.get_mut(&aircraft_id).unwrap();
+                for _ in 0..100 {
+                    motion.step(physical, anchors, [].iter(), 1.0);
+                }
+                assert!(physical.active_pushback.is_none());
+                assert_eq!(
+                    physical.ground_state,
+                    if with_startup {
+                        GroundState::Startup
+                    } else {
+                        GroundState::Pushback
+                    }
+                );
+            }
+            if !with_startup {
+                send(ApproveStartup { aircraft_id: id() }).unwrap();
+            }
+            let rec = arc.lock().unwrap();
+            assert_eq!(rec.aircraft[0].physical.ground_state, GroundState::Startup);
+            assert_eq!(rec.aircraft[0].student, student);
+        }
+    }
+
+    #[test]
+    fn taxi_can_stop_edit_resume_and_finish_only_when_stationary() {
+        use atc_shared::{AnchorCapability, GroundAnchor};
+        use GroundState::{Arrived, DepReady, Shutdown, Startup, TaxiIn, TaxiOut};
+        use TrainerCommand::{
+            MarkDepReady, MarkShutdown, MoveGroundAircraft, SetGroundRoute, StopGroundAircraft,
+        };
+        for (initial, moving, terminal) in
+            [(Startup, TaxiOut, DepReady), (Arrived, TaxiIn, Shutdown)]
+        {
+            let arc = sample_record(StudentPositionType::Gnd);
+            let id = || AircraftId::new("ac_t");
+            let student = {
+                let mut rec = arc.lock().unwrap();
+                let p = &mut rec.aircraft[0].physical;
+                p.ground_state = initial;
+                let anchor = GroundAnchor {
+                    id: "B".into(),
+                    lat_deg: p.lat_deg + 0.001,
+                    lon_deg: p.lon_deg,
+                    speed_class: Default::default(),
+                    capabilities: vec![AnchorCapability::Taxi],
+                };
+                rec.anchors.push(anchor);
+                rec.aircraft[0].student.clone()
+            };
+            let send = |cmd| handle_trainer_command(&arc, "trainer", cmd);
+            let route = || SetGroundRoute {
+                aircraft_id: id(),
+                anchor_ids: vec!["b".into()],
+            };
+            let go = || MoveGroundAircraft { aircraft_id: id() };
+            let finish = || {
+                if terminal == Shutdown {
+                    MarkShutdown { aircraft_id: id() }
+                } else {
+                    MarkDepReady { aircraft_id: id() }
+                }
+            };
+            let step = || {
+                let mut rec = arc.lock().unwrap();
+                let SessionRecord {
+                    aircraft,
+                    anchors,
+                    ground_motions,
+                    ..
+                } = &mut *rec;
+                ground_motions.get_mut(&id()).unwrap().step(
+                    &mut aircraft[0].physical,
+                    anchors,
+                    [].iter(),
+                    1.0,
+                );
+            };
+            send(route()).unwrap();
+            send(SetGroundRoute {
+                aircraft_id: id(),
+                anchor_ids: vec![],
+            })
+            .unwrap();
+            assert!(send(go()).is_err());
+            send(route()).unwrap();
+            send(go()).unwrap();
+            assert_eq!(
+                arc.lock().unwrap().aircraft[0].physical.ground_state,
+                moving
+            );
+            assert!(send(go()).is_err());
+            assert!(send(finish()).is_err()); // Taxiing precedes the first nonzero speed sample.
+            step();
+            send(route()).unwrap();
+            send(StopGroundAircraft { aircraft_id: id() }).unwrap();
+            step();
+            assert_eq!(
+                arc.lock().unwrap().aircraft[0].physical.active_ground_route,
+                ["B".into()]
+            );
+            send(go()).unwrap();
+            send(SetGroundRoute {
+                aircraft_id: id(),
+                anchor_ids: vec![],
+            })
+            .unwrap();
+            step();
+            send(route()).unwrap();
+            send(finish()).unwrap();
+            let rec = arc.lock().unwrap();
+            assert_eq!(rec.aircraft[0].physical.ground_state, terminal);
+            assert!(rec.aircraft[0].physical.active_ground_route.is_empty());
+            assert_eq!(rec.aircraft[0].student, student);
+        }
+    }
+
+    #[test]
+    fn commands_outside_the_authorized_states_leave_aircraft_and_revision_unchanged() {
+        use GroundState::{
+            Arrived, Cleared, DepReady, Flight, New, Pushback, Shutdown, Startup, TaxiIn, TaxiOut,
+        };
+        use TrainerCommand::{
+            ApproveStartup, LaunchPath, MarkClearanceReceived, MarkDepReady, MarkShutdown,
+            MoveGroundAircraft, SetGroundRoute, SetPath, SetSpeed, StartPushback,
+            StopGroundAircraft, TriggerGoAround,
+        };
+        let arc = sample_record(StudentPositionType::Gnd);
+        let id = || AircraftId::new("ac_t");
+        let path = go_around_path(&arc.lock().unwrap().aircraft[0].physical, "18");
+        let commands: &[(TrainerCommand, &[GroundState])] = &[
+            (MarkClearanceReceived { aircraft_id: id() }, &[New]),
+            (
+                StartPushback {
+                    aircraft_id: id(),
+                    anchor_id: "PB".into(),
+                    facing_deg: 90,
+                    with_startup: true,
+                },
+                &[Cleared],
+            ),
+            (ApproveStartup { aircraft_id: id() }, &[Cleared, Pushback]),
+            (
+                SetGroundRoute {
+                    aircraft_id: id(),
+                    anchor_ids: vec![],
+                },
+                &[Startup, Arrived, TaxiOut, TaxiIn],
+            ),
+            (
+                MoveGroundAircraft { aircraft_id: id() },
+                &[Startup, Arrived, TaxiOut, TaxiIn],
+            ),
+            (StopGroundAircraft { aircraft_id: id() }, &[TaxiOut, TaxiIn]),
+            (MarkDepReady { aircraft_id: id() }, &[TaxiOut]),
+            (MarkShutdown { aircraft_id: id() }, &[TaxiIn]),
+            (
+                SetSpeed {
+                    aircraft_id: id(),
+                    target_speed_kt: 120.0,
+                },
+                &[Flight],
+            ),
+            (
+                SetPath {
+                    aircraft_id: id(),
+                    path: path.clone(),
+                },
+                &[Flight],
+            ),
+            (LaunchPath { aircraft_id: id() }, &[Flight]),
+            (TriggerGoAround { aircraft_id: id() }, &[Flight]),
+        ];
+        for state in [
+            New, Cleared, Pushback, Startup, TaxiOut, DepReady, Arrived, TaxiIn, Shutdown, Flight,
+        ] {
+            let (before, revision) = {
+                let mut rec = arc.lock().unwrap();
+                rec.aircraft[0].physical.ground_state = state;
+                rec.aircraft[0].draft_path = Some(path.clone());
+                (rec.aircraft[0].clone(), rec.revision)
+            };
+            for (cmd, allowed) in commands
+                .iter()
+                .filter(|(_, allowed)| !allowed.contains(&state))
+            {
+                assert!(
+                    matches!(
+                        handle_trainer_command(&arc, "trainer", cmd.clone()),
+                        Err(AppError::BadRequest(_))
+                    ),
+                    "{state:?}: {cmd:?} allowed only in {allowed:?}"
+                );
+                let rec = arc.lock().unwrap();
+                assert_eq!(rec.aircraft[0], before);
+                assert_eq!(rec.revision, revision);
+            }
+        }
     }
 
     #[test]
