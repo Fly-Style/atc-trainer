@@ -263,91 +263,86 @@ fn start_pushback_rebuilds_trajectory_when_plan_changes() {
 }
 
 #[test]
-fn pushback_to_straight_behind_anchor_rotates_smoothly_for_both_facings() {
-    let catalog = [
-        anchor("STAND-101", 0.0, 0.0, AnchorSpeedClass::Standard),
-        anchor("PB-101", 0.0, 56.0, AnchorSpeedClass::Standard),
-    ];
-    for (facing_deg, expected_sign) in [(90_u16, -1.0_f32), (270_u16, 1.0_f32)] {
-        let mut aircraft = aircraft_at(&catalog[0]);
-        aircraft.ground_state = GroundState::Pushback;
-        aircraft.heading_deg = 180.0;
-        let mut motion = GroundMotion::default();
-        motion.start_pushback(
-            &mut aircraft,
-            &catalog[1],
-            PushbackPlan {
-                anchor_id: catalog[1].id.clone(),
-                facing_deg,
-                with_startup: false,
-            },
-        );
-        for _ in 0..50 {
-            let prev_lat = aircraft.lat_deg;
-            let prev_heading = aircraft.heading_deg;
-            if !tick(&mut motion, &mut aircraft, &catalog, &[]) {
-                break;
-            }
-            let x = aircraft.lon_deg * METRES_PER_DEGREE;
-            let y = aircraft.lat_deg * METRES_PER_DEGREE;
-            assert!(x.abs() < 1e-6, "unexpected lateral drift: {x} m");
-            assert!(aircraft.lat_deg >= prev_lat - 1e-12);
-            assert!(y <= 56.0 + 1e-6, "overshot anchor: {y} m");
-            let turn = aircraft.heading_deg - prev_heading;
-            assert!(
-                turn * expected_sign >= -1e-4 && turn.abs() <= 12.0,
-                "heading moved wrong way or snapped: {prev_heading} -> {}",
-                aircraft.heading_deg
-            );
-        }
-        assert_eq!(aircraft.lat_deg, catalog[1].lat_deg);
-        assert_eq!(aircraft.lon_deg, catalog[1].lon_deg);
-        assert_eq!(aircraft.heading_deg, f32::from(facing_deg));
-        assert_eq!(aircraft.movement_mode, MovementMode::Holding);
-        assert!(aircraft.active_pushback.is_none());
+fn pushback_to_an_anchor_directly_behind_curves_tail_first_for_both_facings() {
+    for (facing_deg, side) in [(90, 1.0), (270, -1.0)] {
+        let track = reverse_tow_track(180.0, [0.0, 56.0], facing_deg);
+        assert!(track.iter().any(|[east, _]| side * east > 2.0));
+        let [east_before, north_before] = track[track.len() - 2];
+        assert!(east_before * side > 0.0);
+        assert!((north_before - 56.0).abs() < east_before.abs() * 0.1);
     }
 }
 
 #[test]
-fn pushback_to_offset_anchor_handles_opposite_facing_without_overshoot() {
+fn pushback_to_an_offset_anchor_approaches_tail_first_from_the_requested_side() {
+    let track = reverse_tow_track(0.0, [-55.0, -50.0], 270);
+    let [east_before, north_before] = track[track.len() - 2];
+    assert!(east_before < -55.0);
+    assert!((north_before + 50.0).abs() < (-55.0 - east_before) * 0.1);
+}
+
+fn reverse_tow_track(
+    heading: f32,
+    [target_east, target_north]: [f64; 2],
+    facing_deg: u16,
+) -> Vec<[f64; 2]> {
     let catalog = [
-        anchor("A", 0.0, 0.0, AnchorSpeedClass::Standard),
-        anchor("P", -55.0, -50.0, AnchorSpeedClass::Standard),
+        anchor("STAND-101", 0.0, 0.0, AnchorSpeedClass::Standard),
+        anchor(
+            "PB-101",
+            target_east,
+            target_north,
+            AnchorSpeedClass::Standard,
+        ),
     ];
     let mut aircraft = aircraft_at(&catalog[0]);
     aircraft.ground_state = GroundState::Pushback;
-    aircraft.heading_deg = 0.0;
+    aircraft.heading_deg = heading;
     let mut motion = GroundMotion::default();
     motion.start_pushback(
         &mut aircraft,
         &catalog[1],
         PushbackPlan {
             anchor_id: catalog[1].id.clone(),
-            facing_deg: 270,
+            facing_deg,
             with_startup: false,
         },
     );
-    for _ in 0..60 {
-        let prev_heading = aircraft.heading_deg;
-        if !tick(&mut motion, &mut aircraft, &catalog, &[]) {
+    let mut track = vec![[0.0; 2]];
+    let mut previous_heading = heading;
+    for _ in 0..100 {
+        assert!(tick(&mut motion, &mut aircraft, &catalog, &[]));
+        let point = [
+            aircraft.lon_deg * METRES_PER_DEGREE,
+            aircraft.lat_deg * METRES_PER_DEGREE,
+        ];
+        let [east, north] = track[track.len() - 1];
+        let [dx, dy] = [point[0] - east, point[1] - north];
+        let travel = dx.hypot(dy);
+        let nose = f64::from(aircraft.heading_deg).to_radians();
+        if travel > 0.00001 {
+            assert!(
+                dx * nose.sin() + dy * nose.cos() < -0.98 * travel,
+                "tow track must follow the tail at position {point:?}, heading {}",
+                aircraft.heading_deg
+            );
+            track.push(point);
+        }
+        let turn = (aircraft.heading_deg - previous_heading + 180.0).rem_euclid(360.0) - 180.0;
+        assert!(turn.abs() <= 12.0, "unexpected heading jump of {turn}°");
+        assert!(aircraft.ground_speed_kt <= 7.5);
+        previous_heading = aircraft.heading_deg;
+        if aircraft.movement_mode == MovementMode::Holding {
             break;
         }
-        let x = aircraft.lon_deg * METRES_PER_DEGREE;
-        let y = aircraft.lat_deg * METRES_PER_DEGREE;
-        assert!((-55.0 - 1e-6..=1e-6).contains(&x), "x out of bounds: {x} m");
-        assert!((-50.0 - 1e-6..=1e-6).contains(&y), "y out of bounds: {y} m");
-        let signed_turn = (aircraft.heading_deg - prev_heading + 540.0) % 360.0 - 180.0;
-        assert!(
-            (-12.0..=1e-4).contains(&signed_turn),
-            "unexpected turn {prev_heading} -> {} ({signed_turn}°)",
-            aircraft.heading_deg
-        );
     }
     assert_eq!(aircraft.lat_deg, catalog[1].lat_deg);
     assert_eq!(aircraft.lon_deg, catalog[1].lon_deg);
-    assert_eq!(aircraft.heading_deg, 270.0);
+    assert_eq!(aircraft.heading_deg, f32::from(facing_deg));
+    assert_eq!(aircraft.ground_speed_kt, 0.0);
     assert_eq!(aircraft.movement_mode, MovementMode::Holding);
     assert!(aircraft.active_pushback.is_none());
+    track
 }
 
 #[test]

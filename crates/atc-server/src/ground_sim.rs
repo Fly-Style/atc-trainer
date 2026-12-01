@@ -13,6 +13,7 @@ const TAXI_BRAKE_KT_PER_SEC: f64 = 3.5;
 const TURN_SPEED_KT: f64 = 10.0;
 const PUSHBACK_SPEED_KT: f64 = 4.0;
 const MAX_TOW_SPEED_KT: f64 = 7.5;
+const PUSHBACK_TURN_RADIUS_M: f64 = 12.0;
 const PUSHBACK_ACCEL_KT_PER_SEC: f64 = 2.0;
 const PUSHBACK_TURN_DEG_PER_SEC: f64 = 12.0;
 const OCCUPIED_SPEED_KT: f32 = 0.1;
@@ -289,7 +290,11 @@ impl Trajectory {
             .min(self.samples.len().saturating_sub(1))
     }
 
-    fn locate_position(&self, plane: LocalPlane, aircraft: &mut PhysicalAircraftState) -> Option<[f64; 2]> {
+    fn locate_position(
+        &self,
+        plane: LocalPlane,
+        aircraft: &mut PhysicalAircraftState,
+    ) -> Option<[f64; 2]> {
         let end = self.sample_end();
         if end == 0 {
             return None;
@@ -317,8 +322,7 @@ impl Trajectory {
             return;
         };
         let heading = east.atan2(north).to_degrees();
-        aircraft.heading_deg =
-            normalize_heading_f32(heading + if reverse { 180.0 } else { 0.0 });
+        aircraft.heading_deg = normalize_heading_f32(heading + if reverse { 180.0 } else { 0.0 });
     }
 }
 
@@ -537,18 +541,11 @@ fn occupied<'a>(
     })
 }
 
-#[derive(Debug, Clone, Copy)]
-enum PushbackHeading {
-    TailFirst,
-    ShortestArc { start_deg: f64, delta_deg: f64 },
-}
-
 #[derive(Debug)]
 struct PushbackMotion {
     plan: PushbackPlan,
     plane: LocalPlane,
     trajectory: Trajectory,
-    heading: PushbackHeading,
     final_lat_lon: [f64; 2],
 }
 
@@ -556,7 +553,7 @@ impl PushbackMotion {
     fn new(aircraft: &PhysicalAircraftState, anchor: &GroundAnchor, plan: PushbackPlan) -> Self {
         let plane = LocalPlane::at(aircraft.lat_deg, aircraft.lon_deg);
         let target = plane.project(anchor.lat_deg, anchor.lon_deg);
-        let (points, heading) = pushback_polyline(
+        let points = pushback_polyline(
             target,
             f64::from(aircraft.heading_deg),
             f64::from(plan.facing_deg % 360),
@@ -569,7 +566,6 @@ impl PushbackMotion {
             plan,
             plane,
             trajectory,
-            heading,
             final_lat_lon: [anchor.lat_deg, anchor.lon_deg],
         }
     }
@@ -609,20 +605,7 @@ impl PushbackMotion {
 
         if remaining > 0.0 && travel > 0.0 {
             self.trajectory.progress_m += travel.min(remaining);
-            match self.heading {
-                PushbackHeading::TailFirst => {
-                    self.trajectory.locate(self.plane, aircraft, true);
-                }
-                PushbackHeading::ShortestArc {
-                    start_deg,
-                    delta_deg,
-                } => {
-                    self.trajectory.locate_position(self.plane, aircraft);
-                    let progress =
-                        (self.trajectory.progress_m / self.trajectory.length()).clamp(0.0, 1.0);
-                    aircraft.heading_deg = normalize_heading_f32(start_deg + delta_deg * progress);
-                }
-            }
+            self.trajectory.locate(self.plane, aircraft, true);
         }
         if remaining - travel > ARRIVAL_TOLERANCE_M || speed > 0.0 {
             return;
@@ -632,8 +615,9 @@ impl PushbackMotion {
         let turn = wrap_longitude(facing - f64::from(aircraft.heading_deg));
         let turn_step = PUSHBACK_TURN_DEG_PER_SEC * dt_secs;
         if self.trajectory.length() == 0.0 && turn.abs() > turn_step {
-            aircraft.heading_deg =
-                normalize_heading_f32(f64::from(aircraft.heading_deg) + turn.clamp(-turn_step, turn_step));
+            aircraft.heading_deg = normalize_heading_f32(
+                f64::from(aircraft.heading_deg) + turn.clamp(-turn_step, turn_step),
+            );
             return;
         }
         [aircraft.lat_deg, aircraft.lon_deg] = self.final_lat_lon;
@@ -646,15 +630,11 @@ impl PushbackMotion {
     }
 }
 
-fn pushback_polyline(
-    target: [f64; 2],
-    heading: f64,
-    facing: f64,
-) -> (Vec<[f64; 2]>, PushbackHeading) {
+fn pushback_polyline(target: [f64; 2], heading: f64, facing: f64) -> Vec<[f64; 2]> {
     let start = [0.0; 2];
     let direct_m = distance(start, target);
     if direct_m <= ARRIVAL_TOLERANCE_M {
-        return (vec![start], PushbackHeading::TailFirst);
+        return vec![start];
     }
 
     let (east, north) = heading.to_radians().sin_cos();
@@ -669,7 +649,7 @@ fn pushback_polyline(
         && dot(out, target) > 0.0
         && dot(into, target) > 0.0
     {
-        return (vec![start, target], PushbackHeading::TailFirst);
+        return vec![start, target];
     }
 
     // Intersect the reverse ray from the stand with the required approach to the target.
@@ -682,22 +662,84 @@ fn pushback_polyline(
             && first_leg + last_leg <= 2.0 * direct_m
         {
             let corner = out.map(|axis| axis * first_leg);
-            return (
-                bounded_corner_fillet_polyline(&[start, corner, target]),
-                PushbackHeading::TailFirst,
-            );
+            return bounded_corner_fillet_polyline(&[start, corner, target]);
         }
     }
 
-    // Straight-behind and bidirectional anchors that cannot form a single nearby corner
-    // translate directly to the anchor while rotating smoothly along the shortest arc.
-    (
-        vec![start, target],
-        PushbackHeading::ShortestArc {
-            start_deg: heading,
-            delta_deg: wrap_longitude(facing - heading),
-        },
-    )
+    curved_pushback_polyline(target, out, into)
+}
+
+fn curved_pushback_polyline(target: [f64; 2], out: [f64; 2], into: [f64; 2]) -> Vec<[f64; 2]> {
+    use std::f64::consts::TAU;
+
+    let radius = PUSHBACK_TURN_RADIUS_M;
+    let initial = out[1].atan2(out[0]);
+    let final_bearing = into[1].atan2(into[0]);
+    let sweep = |from: f64, to: f64, sign: f64| {
+        let turn = (sign * (to - from)).rem_euclid(TAU);
+        if TAU - turn < 1e-9 {
+            0.0
+        } else {
+            turn
+        }
+    };
+
+    // Join the departure and arrival turns with a common tangent. Choose the shortest
+    // valid pair of left/right turns so the aircraft leaves and arrives tail-first.
+    let best = [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)]
+        .into_iter()
+        .filter_map(|(first, last)| {
+            let start_center = [-first * radius * out[1], first * radius * out[0]];
+            let end_center = [
+                target[0] - last * radius * into[1],
+                target[1] + last * radius * into[0],
+            ];
+            let dx = end_center[0] - start_center[0];
+            let dy = end_center[1] - start_center[1];
+            let separation = dx.hypot(dy);
+            let offset = (last - first) * radius;
+            if separation < offset.abs() {
+                return None;
+            }
+            let tangent = if separation <= ARRIVAL_TOLERANCE_M {
+                initial
+            } else {
+                dy.atan2(dx) - (offset / separation).asin()
+            };
+            let start_sweep = sweep(initial, tangent, first);
+            let end_sweep = sweep(tangent, final_bearing, last);
+            let length =
+                radius * (start_sweep + end_sweep) + (separation.powi(2) - offset.powi(2)).sqrt();
+            Some((
+                length,
+                [
+                    (start_center, initial, first * start_sweep),
+                    (end_center, tangent, last * end_sweep),
+                ],
+            ))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0));
+
+    let mut points = vec![[0.0; 2]];
+    if let Some((_, arcs)) = best {
+        for (center, bearing, turn) in arcs {
+            let samples = (turn.abs() / 2_f64.to_radians()).ceil().max(1.0) as u32;
+            for step in 0..=samples {
+                let (sin, cos) = (bearing + turn * f64::from(step) / f64::from(samples)).sin_cos();
+                let offset = radius.copysign(turn);
+                points.push([center[0] + offset * sin, center[1] - offset * cos]);
+            }
+        }
+    }
+    if let Some(last) = points
+        .last_mut()
+        .filter(|point| distance(**point, target) <= ARRIVAL_TOLERANCE_M)
+    {
+        *last = target;
+    } else {
+        points.push(target);
+    }
+    points
 }
 
 // Solve for the end-of-tick speed such that this tick's travel plus the
