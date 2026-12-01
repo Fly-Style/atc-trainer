@@ -1,0 +1,259 @@
+# UKHH ground anchors from the local UKBU Aurora sector.
+# Stand positions come from ukhh.gts. Taxi and holding points come from ukhh.geo.
+
+# Parking stands
+
+[[anchors]]
+id = "STAND-1"
+lat = 49.9231175000
+lon = 36.2801338889
+
+[[anchors]]
+id = "STAND-2"
+lat = 49.9226247222
+lon = 36.2804747222
+
+[[anchors]]
+id = "STAND-3"
+lat = 49.9222933333
+lon = 36.2808063889
+
+[[anchors]]
+id = "STAND-4"
+lat = 49.9219344444
+lon = 36.2811069444
+
+[[anchors]]
+id = "STAND-5"
+lat = 49.9215727778
+lon = 36.2813808333
+
+[[anchors]]
+id = "STAND-6"
+lat = 49.9212291667
+lon = 36.2817694444
+
+[[anchors]]
+id = "STAND-7"
+lat = 49.9208588889
+lon = 36.2820819444
+
+[[anchors]]
+id = "STAND-8"
+lat = 49.9205283333
+lon = 36.2824169444
+
+[[anchors]]
+id = "STAND-9"
+lat = 49.9201772222
+lon = 36.2827066667
+
+[[anchors]]
+id = "STAND-10"
+lat = 49.9198336111
+lon = 36.2830316667
+
+[[anchors]]
+id = "STAND-11"
+lat = 49.9227555556
+lon = 36.2828744444
+
+[[anchors]]
+id = "STAND-12"
+lat = 49.9223305556
+lon = 36.2832655556
+
+[[anchors]]
+id = "STAND-13"
+lat = 49.9219791667
+lon = 36.2835741667
+
+[[anchors]]
+id = "STAND-14"
+lat = 49.9216227778
+lon = 36.2839125000
+
+[[anchors]]
+id = "STAND-15"
+lat = 49.9212975000
+lon = 36.2842177778
+
+[[anchors]]
+id = "STAND-17"
+lat = 49.9229486111
+lon = 36.2843177778
+
+[[anchors]]
+id = "STAND-18"
+lat = 49.9226391667
+lon = 36.2846358333
+
+[[anchors]]
+id = "STAND-19"
+lat = 49.9223080556
+lon = 36.2849119444
+
+[[anchors]]
+id = "STAND-20"
+lat = 49.9219952778
+lon = 36.2851736111
+
+[[anchors]]
+id = "STAND-21"
+lat = 49.9216780556
+lon = 36.2854836111
+
+[[anchors]]
+id = "STAND-22"
+lat = 49.9207894444
+lon = 36.2858052778
+
+[[anchors]]
+id = "STAND-23"
+lat = 49.9205444444
+lon = 36.2860744444
+
+[[anchors]]
+id = "STAND-24"
+lat = 49.9202927778
+lon = 36.2863544444
+
+[[anchors]]
+id = "STAND-25"
+lat = 49.9200394444
+lon = 36.2865908333
+
+[[anchors]]
+id = "STAND-26"
+lat = 49.9197447222
+lon = 36.2868258333
+
+[[anchors]]
+id = "STAND-27"
+lat = 49.9194866667
+lon = 36.2871622222
+
+[[anchors]]
+id = "STAND-28"
+lat = 49.9192025000
+lon = 36.2874058333
+
+[[anchors]]
+id = "STAND-29"
+lat = 49.9208941667
+lon = 36.2891936111
+
+[[anchors]]
+id = "STAND-30"
+lat = 49.9209713889
+lon = 36.2897858333
+
+[[anchors]]
+id = "STAND-31"
+lat = 49.9221675000
+lon = 36.2887452778
+
+[[anchors]]
+id = "STAND-32"
+lat = 49.9223780556
+lon = 36.2884038889
+
+[[anchors]]
+id = "STAND-33"
+lat = 49.9226119444
+lon = 36.2880363889
+
+[[anchors]]
+id = "STAND-34"
+lat = 49.9228136111
+lon = 36.2877044444
+
+[[anchors]]
+id = "STAND-35"
+lat = 49.9230027778
+lon = 36.2873747222
+
+# Stand 12 pushback at the end of its lead-in on Apron L.
+# Facing options follow the apron centerline in each direction.
+
+[[anchors]]
+id = "PB-12"
+lat = 49.9219730556
+lon = 36.2822680556
+capabilities = ["TAXI", "PUSHBACK_FACING_150", "PUSHBACK_FACING_330"]
+
+# Apron L and C1 centerline waypoints
+
+[[anchors]]
+id = "APRON-L-NORTH"
+lat = 49.9229513889
+lon = 36.2813705556
+
+[[anchors]]
+id = "APRON-L-C1"
+lat = 49.9232050000
+lon = 36.2812280556
+
+[[anchors]]
+id = "TWY-C1"
+lat = 49.9242750000
+lon = 36.2810086111
+
+[[anchors]]
+id = "APRON-L-SOUTH"
+lat = 49.9209644444
+lon = 36.2831733333
+
+# C2 apron connector and Taxiway B on either side of the C3 junction
+
+[[anchors]]
+id = "TWY-C2"
+lat = 49.92394630
+lon = 36.28276994
+
+[[anchors]]
+id = "TWY-B-C3-WEST"
+lat = 49.92535505
+lon = 36.29113436
+
+[[anchors]]
+id = "TWY-B-C3-EAST"
+lat = 49.92561840
+lon = 36.29426452
+
+# Holding positions at the midpoints of marked STOPBAR segments
+
+[[anchors]]
+id = "HOLD-A1"
+lat = 49.9243450000
+lon = 36.2741516667
+
+[[anchors]]
+id = "HOLD-A2"
+lat = 49.9249427778
+lon = 36.2813661111
+
+[[anchors]]
+id = "HOLD-A3"
+lat = 49.9266680556
+lon = 36.3023581944
+
+[[anchors]]
+id = "HOLD-A4"
+lat = 49.9271427778
+lon = 36.3078425000
+
+[[anchors]]
+id = "HOLD-B1"
+lat = 49.9242895833
+lon = 36.2782387500
+
+[[anchors]]
+id = "HOLD-B2"
+lat = 49.9266319444
+lon = 36.3066504167
+
+[[anchors]]
+id = "HOLD-D"
+lat = 49.9271540278
+lon = 36.2805084722
