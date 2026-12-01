@@ -77,49 +77,61 @@ pub(crate) fn deserialize_facing_deg<'de, D: Deserializer<'de>>(
 /// Coincident legs and exact reversals keep their original vertex.
 #[must_use]
 pub fn bounded_corner_fillet_polyline(points: &[[f64; 2]]) -> Vec<[f64; 2]> {
-    if points.len() < 3 {
-        return points.to_vec();
-    }
-
     let mut rounded = Vec::with_capacity(points.len());
-    rounded.push(points[0]);
+    let Some(&start) = points.first() else {
+        return rounded;
+    };
+    rounded.push(start);
     for &[from, corner, to] in points.array_windows::<3>() {
-        let incoming = [corner[0] - from[0], corner[1] - from[1]];
-        let outgoing = [to[0] - corner[0], to[1] - corner[1]];
-        let incoming_len = incoming[0].hypot(incoming[1]);
-        let outgoing_len = outgoing[0].hypot(outgoing[1]);
-        let shorter_leg = incoming_len.min(outgoing_len);
-        if shorter_leg == 0.0 {
-            rounded.push(corner);
-            continue;
-        }
-        let [ix, iy] = incoming.map(|axis| axis / incoming_len);
-        let [ox, oy] = outgoing.map(|axis| axis / outgoing_len);
-        let turn = (ix * oy - iy * ox).atan2(ix * ox + iy * oy);
-        let angle = turn.abs();
-        if !angle.is_finite() || angle <= 8_f64.to_radians() || angle >= std::f64::consts::PI {
-            rounded.push(corner);
-            continue;
-        }
-
-        // Tangent distance is R * tan(turn / 2). Cap the distance before sampling the arc.
-        let half_turn_tan = (angle / 2.0).tan();
-        let trim = (20.0 * half_turn_tan).min(0.35 * shorter_leg);
-        let radius = trim / half_turn_tan;
-        let entry = [corner[0] - trim * ix, corner[1] - trim * iy];
-        let offset = [radius * turn.signum() * iy, -radius * turn.signum() * ix];
-        let segments = (angle / 5_f64.to_radians()).ceil() as u32;
-
-        rounded.push(entry);
-        for step in 1..segments {
-            let (sin, cos) = (turn * f64::from(step) / f64::from(segments)).sin_cos();
-            rounded.push([
-                entry[0] + offset[0] * (cos - 1.0) - offset[1] * sin,
-                entry[1] + offset[0] * sin + offset[1] * (cos - 1.0),
-            ]);
-        }
-        rounded.push([corner[0] + trim * ox, corner[1] + trim * oy]);
+        append_bounded_corner_fillet(from, corner, to, &mut rounded);
     }
-    rounded.push(points[points.len() - 1]);
+    if points.len() > 1 {
+        rounded.push(points[points.len() - 1]);
+    }
     rounded
+}
+
+/// Append the rounded points for one corner and report whether the arc turns more than 25°.
+pub fn append_bounded_corner_fillet(
+    from: [f64; 2],
+    corner: [f64; 2],
+    to: [f64; 2],
+    points: &mut Vec<[f64; 2]>,
+) -> bool {
+    let incoming = [corner[0] - from[0], corner[1] - from[1]];
+    let outgoing = [to[0] - corner[0], to[1] - corner[1]];
+    let incoming_len = incoming[0].hypot(incoming[1]);
+    let outgoing_len = outgoing[0].hypot(outgoing[1]);
+    let shorter_leg = incoming_len.min(outgoing_len);
+    if shorter_leg == 0.0 {
+        points.push(corner);
+        return false;
+    }
+    let [ix, iy] = incoming.map(|axis| axis / incoming_len);
+    let [ox, oy] = outgoing.map(|axis| axis / outgoing_len);
+    let turn = (ix * oy - iy * ox).atan2(ix * ox + iy * oy);
+    let angle = turn.abs();
+    if !angle.is_finite() || angle <= 8_f64.to_radians() || angle >= std::f64::consts::PI {
+        points.push(corner);
+        return false;
+    }
+
+    // Tangent distance is R * tan(turn / 2). Cap the distance before sampling the arc.
+    let half_turn_tan = (angle / 2.0).tan();
+    let trim = (20.0 * half_turn_tan).min(0.35 * shorter_leg);
+    let radius = trim / half_turn_tan;
+    let entry = [corner[0] - trim * ix, corner[1] - trim * iy];
+    let offset = [radius * turn.signum() * iy, -radius * turn.signum() * ix];
+    let segments = (angle / 5_f64.to_radians()).ceil() as u32;
+
+    points.push(entry);
+    for step in 1..segments {
+        let (sin, cos) = (turn * f64::from(step) / f64::from(segments)).sin_cos();
+        points.push([
+            entry[0] + offset[0] * (cos - 1.0) - offset[1] * sin,
+            entry[1] + offset[0] * sin + offset[1] * (cos - 1.0),
+        ]);
+    }
+    points.push([corner[0] + trim * ox, corner[1] + trim * oy]);
+    angle > 25_f64.to_radians()
 }
