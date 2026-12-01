@@ -11,7 +11,7 @@ use std::{
 use atc_shared::scenario::{
     AnchorLookupError, ResolvedScenario, ScenarioFile, ScenarioValidationError, StandLookupError,
 };
-use atc_shared::{ids::SectorId, sector::SectorIdentity};
+use atc_shared::{ids::SectorId, sector::SectorIdentity, GroundAnchor};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
@@ -105,6 +105,16 @@ pub struct Airport {
 }
 
 impl Airport {
+    /// Convert this airport's instructor anchor file into the authoritative session catalog.
+    pub fn ground_anchors(&self) -> Result<Vec<GroundAnchor>, &AnchorFileError> {
+        Ok(self
+            .anchors
+            .as_ref()?
+            .iter()
+            .map(Anchor::to_ground_anchor)
+            .collect())
+    }
+
     #[must_use]
     pub fn project_geo(&self, lat_deg: f64, lon_deg: f64) -> [f64; 2] {
         project_position(self.origin_lon_lat, self.scale_x, [lon_deg, lat_deg])
@@ -1432,7 +1442,10 @@ mod tests {
         fs::create_dir(&anchors).unwrap();
         fs::write(
             anchors.join("ZZBB.toml"),
-            "[[anchors]]\nid = \"STAND-100\"\nlat = 50.01\nlon = 9.99\n",
+            concat!(
+                "[[anchors]]\nid = \"STAND-100\"\nlat = 50.01\nlon = 9.99\n",
+                "speed_class = \"main\"\ncapabilities = [\"TAXI\", \"PUSHBACK_FACING_360\"]\n",
+            ),
         )
         .unwrap();
 
@@ -1451,6 +1464,19 @@ mod tests {
         let points = airport.anchors.as_ref().unwrap();
         assert_eq!(points.len(), 1);
         assert_eq!(points[0].id, "STAND-100");
+        assert_eq!(points[0].speed_class, atc_shared::AnchorSpeedClass::Main);
+        assert_eq!(
+            points[0].capabilities,
+            [
+                atc_shared::AnchorCapability::Taxi,
+                atc_shared::AnchorCapability::PushbackFacing(0),
+            ]
+        );
+        let catalog = airport.ground_anchors().unwrap();
+        assert_eq!(catalog[0].lat_deg, 50.01);
+        assert_eq!(catalog[0].lon_deg, 9.99);
+        assert_eq!(catalog[0].speed_class, atc_shared::AnchorSpeedClass::Main);
+        assert_eq!(catalog[0].capabilities, points[0].capabilities);
         assert!((points[0].position[0] - stand.position[0]).abs() < 1e-6);
         assert!((points[0].position[1] - stand.position[1]).abs() < 1e-6);
         let other = sector

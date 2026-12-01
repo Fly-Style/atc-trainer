@@ -399,6 +399,37 @@ id = "STAND-104"
 lat = 50.3344466667
 lon = 30.8848386111
 
+# Apron taxilane positions behind stands 100 through 104.
+[[anchors]]
+id = "PB-100"
+lat = 50.3347400000
+lon = 30.8881800000
+capabilities = ["TAXI", "PUSHBACK_FACING_090", "PUSHBACK_FACING_270"]
+
+[[anchors]]
+id = "PB-101"
+lat = 50.3347500000
+lon = 30.8873400000
+capabilities = ["TAXI", "PUSHBACK_FACING_090", "PUSHBACK_FACING_270"]
+
+[[anchors]]
+id = "PB-102"
+lat = 50.3347500000
+lon = 30.8865200000
+capabilities = ["TAXI", "PUSHBACK_FACING_090", "PUSHBACK_FACING_270"]
+
+[[anchors]]
+id = "PB-103"
+lat = 50.3347700000
+lon = 30.8856700000
+capabilities = ["TAXI", "PUSHBACK_FACING_090", "PUSHBACK_FACING_270"]
+
+[[anchors]]
+id = "PB-104"
+lat = 50.3347900000
+lon = 30.8848200000
+capabilities = ["TAXI", "PUSHBACK_FACING_090", "PUSHBACK_FACING_270"]
+
 [[anchors]]
 id = "STAND-S1"
 lat = 50.3375316667
@@ -690,46 +721,55 @@ lon = 30.9010295833
 id = "HOLD-B-01"
 lat = 50.3323337500
 lon = 30.9011350000
+speed_class = "main"
 
 [[anchors]]
 id = "HOLD-B-02"
 lat = 50.3341616667
 lon = 30.9012627778
+speed_class = "main"
 
 [[anchors]]
 id = "HOLD-B-03"
 lat = 50.3379226389
 lon = 30.9015416667
+speed_class = "main"
 
 [[anchors]]
 id = "HOLD-B-04"
 lat = 50.3381384722
 lon = 30.9015615278
+speed_class = "main"
 
 [[anchors]]
 id = "HOLD-B-05"
 lat = 50.3415766667
 lon = 30.9018058333
+speed_class = "main"
 
 [[anchors]]
 id = "HOLD-B-06"
 lat = 50.3437959722
 lon = 30.9019709722
+speed_class = "main"
 
 [[anchors]]
 id = "HOLD-B-07"
 lat = 50.3472331944
 lon = 30.9022286111
+speed_class = "main"
 
 [[anchors]]
 id = "HOLD-B-08"
 lat = 50.3476931944
 lon = 30.9022584722
+speed_class = "main"
 
 [[anchors]]
 id = "HOLD-B-09"
 lat = 50.3553097222
 lon = 30.9027981944
+speed_class = "main"
 
 [[anchors]]
 id = "HOLD-C"

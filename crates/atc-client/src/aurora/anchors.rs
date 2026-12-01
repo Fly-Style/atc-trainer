@@ -4,6 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use atc_shared::{AnchorCapability, AnchorSpeedClass, GroundAnchor, GroundAnchorId};
 use serde::Deserialize;
 use thiserror::Error;
 
@@ -14,6 +15,8 @@ pub struct Anchor {
     pub lon_deg: f64,
     /// East and north offsets in metres after airport projection.
     pub position: [f64; 2],
+    pub speed_class: AnchorSpeedClass,
+    pub capabilities: Vec<AnchorCapability>,
 }
 
 #[derive(Debug, Error)]
@@ -45,6 +48,8 @@ struct AnchorDefinition {
     id: String,
     lat: f64,
     lon: f64,
+    speed_class: Option<String>,
+    capabilities: Option<Vec<String>>,
 }
 
 pub(super) fn load(
@@ -97,13 +102,158 @@ fn load_file(path: &Path) -> Result<Option<Vec<Anchor>>, AnchorFileError> {
             if !atc_shared::validation::is_valid_coordinates(anchor.lat, anchor.lon) {
                 return Err(invalid("use valid WGS84 latitude and longitude in degrees"));
             }
+            let speed_class = match anchor.speed_class.as_deref().unwrap_or("standard") {
+                "standard" => AnchorSpeedClass::Standard,
+                "main" => AnchorSpeedClass::Main,
+                _ => return Err(invalid("set speed_class to \"standard\" or \"main\"")),
+            };
+            let capabilities = match anchor.capabilities {
+                None => vec![AnchorCapability::Taxi],
+                Some(tokens) if tokens.is_empty() => {
+                    return Err(invalid("capabilities must contain at least one token"));
+                }
+                Some(tokens) => parse_capabilities(tokens).map_err(invalid)?,
+            };
             Ok(Anchor {
                 id: id.to_owned(),
                 lat_deg: anchor.lat,
                 lon_deg: anchor.lon,
                 position: [anchor.lon, anchor.lat],
+                speed_class,
+                capabilities,
             })
         })
         .collect::<Result<_, _>>()
         .map(Some)
+}
+
+fn parse_capabilities(tokens: Vec<String>) -> Result<Vec<AnchorCapability>, &'static str> {
+    let mut capabilities = Vec::with_capacity(tokens.len());
+    let mut facing_headings = HashSet::with_capacity(tokens.len());
+    for token in tokens {
+        if token == "TAXI" {
+            capabilities.push(AnchorCapability::Taxi);
+            continue;
+        }
+        let Some(heading) = token.strip_prefix("PUSHBACK_FACING_") else {
+            return Err("use TAXI or PUSHBACK_FACING_XXX capability tokens");
+        };
+        if heading.len() != 3 || !heading.bytes().all(|byte| byte.is_ascii_digit()) {
+            return Err("use a three-digit PUSHBACK_FACING_XXX heading from 000 through 360");
+        }
+        let heading = heading
+            .parse::<u16>()
+            .map_err(|_| "use a PUSHBACK_FACING_XXX heading from 000 through 360")?;
+        if heading > 360 {
+            return Err("use a PUSHBACK_FACING_XXX heading from 000 through 360");
+        }
+        let heading = heading % 360;
+        if !facing_headings.insert(heading) {
+            return Err("use unique PUSHBACK_FACING_XXX headings on each anchor");
+        }
+        capabilities.push(AnchorCapability::PushbackFacing(heading));
+    }
+    Ok(capabilities)
+}
+
+impl Anchor {
+    pub(super) fn to_ground_anchor(&self) -> GroundAnchor {
+        GroundAnchor {
+            id: GroundAnchorId::from(self.id.as_str()),
+            lat_deg: self.lat_deg,
+            lon_deg: self.lon_deg,
+            speed_class: self.speed_class,
+            capabilities: self.capabilities.clone(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(data: &str) -> Result<Vec<Anchor>, AnchorFileError> {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let path = directory.path().join("ZZBB.toml");
+        fs::write(&path, data).expect("anchor fixture");
+        load_file(&path).map(|anchors| anchors.unwrap_or_default())
+    }
+
+    #[test]
+    fn parses_anchor_capabilities_and_defaults_into_shared_catalog_entries() {
+        let anchor = parse(concat!(
+            "[[anchors]]\nid = 'PB-100'\nlat = 50.0\nlon = 30.0\n",
+            "speed_class = 'main'\ncapabilities = ['TAXI', 'PUSHBACK_FACING_000', 'PUSHBACK_FACING_270']\n",
+        ))
+        .expect("valid anchor");
+        let anchor = &anchor[0];
+        assert_eq!(anchor.speed_class, AnchorSpeedClass::Main);
+        assert_eq!(
+            anchor.capabilities,
+            [
+                AnchorCapability::Taxi,
+                AnchorCapability::PushbackFacing(0),
+                AnchorCapability::PushbackFacing(270),
+            ]
+        );
+        let shared = anchor.to_ground_anchor();
+        assert_eq!(shared.id.as_str(), "PB-100");
+        assert_eq!(shared.speed_class, AnchorSpeedClass::Main);
+        let defaulted = parse("[[anchors]]\nid = 'HOLD-A'\nlat = 50.0\nlon = 30.0\n")
+            .expect("defaults are valid");
+        assert_eq!(defaulted[0].speed_class, AnchorSpeedClass::Standard);
+        assert_eq!(defaulted[0].capabilities, [AnchorCapability::Taxi]);
+    }
+
+    #[test]
+    fn rejects_invalid_anchor_speed_capabilities_and_toml_with_airport_path() {
+        for (data, expected) in [
+            (
+                "[[anchors]]\nid='A'\nlat=50.0\nlon=30.0\nspeed_class='fast'",
+                "speed_class",
+            ),
+            (
+                "[[anchors]]\nid='A'\nlat=50.0\nlon=30.0\ncapabilities=[]",
+                "at least one",
+            ),
+            (
+                "[[anchors]]\nid='A'\nlat=50.0\nlon=30.0\ncapabilities=['NOPE']",
+                "TAXI",
+            ),
+            (
+                "[[anchors]]\nid='A'\nlat=50.0\nlon=30.0\ncapabilities=['PUSHBACK_FACING_361']",
+                "000 through 360",
+            ),
+            (
+                "[[anchors]]\nid='A'\nlat=50.0\nlon=30.0\ncapabilities=['PUSHBACK_FACING_090','PUSHBACK_FACING_090']",
+                "unique",
+            ),
+            ("[[anchors]", "ZZBB.toml"),
+        ] {
+            let error = parse(data).expect_err("invalid anchor data").to_string();
+            assert!(error.contains(expected), "{error}");
+        }
+    }
+
+    #[test]
+    fn ukbb_reference_catalog_has_main_taxiway_and_pushback_anchors() {
+        let anchors = parse(include_str!("../../../../docs/anchors/UKBB.toml"))
+            .expect("UKBB anchor catalog");
+        assert!(anchors.iter().any(|anchor| {
+            anchor.id == "HOLD-B-01" && anchor.speed_class == AnchorSpeedClass::Main
+        }));
+        for id in ["PB-100", "PB-101", "PB-102", "PB-103", "PB-104"] {
+            let anchor = anchors
+                .iter()
+                .find(|anchor| anchor.id == id)
+                .unwrap_or_else(|| panic!("missing {id}"));
+            assert!(anchor.capabilities.contains(&AnchorCapability::Taxi));
+            assert!(anchor
+                .capabilities
+                .contains(&AnchorCapability::PushbackFacing(90)));
+            assert!(anchor
+                .capabilities
+                .contains(&AnchorCapability::PushbackFacing(270)));
+        }
+    }
 }
