@@ -704,7 +704,7 @@ fn curved_pushback_polyline(target: [f64; 2], out: [f64; 2], into: [f64; 2]) -> 
             let tangent = if separation <= ARRIVAL_TOLERANCE_M {
                 initial
             } else {
-                dy.atan2(dx) - (offset / separation).asin()
+                dy.atan2(dx) - (offset / separation).clamp(-1.0, 1.0).asin()
             };
             let start_sweep = sweep(initial, tangent, first);
             let end_sweep = sweep(tangent, final_bearing, last);
@@ -713,8 +713,8 @@ fn curved_pushback_polyline(target: [f64; 2], out: [f64; 2], into: [f64; 2]) -> 
             Some((
                 length,
                 [
-                    (start_center, initial, first * start_sweep),
-                    (end_center, tangent, last * end_sweep),
+                    (start_center, initial, first, start_sweep),
+                    (end_center, tangent, last, end_sweep),
                 ],
             ))
         })
@@ -722,11 +722,12 @@ fn curved_pushback_polyline(target: [f64; 2], out: [f64; 2], into: [f64; 2]) -> 
 
     let mut points = vec![[0.0; 2]];
     if let Some((_, arcs)) = best {
-        for (center, bearing, turn) in arcs {
-            let samples = (turn.abs() / 2_f64.to_radians()).ceil().max(1.0) as u32;
+        for (center, bearing, sign, arc_sweep) in arcs {
+            let turn = sign * arc_sweep;
+            let samples = (arc_sweep / 2_f64.to_radians()).ceil().max(1.0) as u32;
+            let offset = radius * sign;
             for step in 0..=samples {
                 let (sin, cos) = (bearing + turn * f64::from(step) / f64::from(samples)).sin_cos();
-                let offset = radius.copysign(turn);
                 points.push([center[0] + offset * sin, center[1] - offset * cos]);
             }
         }
