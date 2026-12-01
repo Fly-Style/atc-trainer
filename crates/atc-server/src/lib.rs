@@ -5,6 +5,7 @@ pub mod auth;
 pub mod commands;
 pub mod config;
 pub mod error;
+pub mod ground_sim;
 pub mod http;
 pub mod logging;
 pub mod scenario;
