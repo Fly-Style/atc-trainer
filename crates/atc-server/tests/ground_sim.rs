@@ -327,6 +327,68 @@ fn clearing_a_moving_route_brakes_before_holding() {
 }
 
 #[test]
+fn replacing_a_cleared_moving_route_before_stopping_continues_taxiing() {
+    let catalog = [
+        anchor("A", 0.0, 0.0, AnchorSpeedClass::Standard),
+        anchor("B", 200.0, 0.0, AnchorSpeedClass::Standard),
+        anchor("C", 400.0, 0.0, AnchorSpeedClass::Standard),
+    ];
+    let mut aircraft = aircraft_at(&catalog[0]);
+    let mut motion = taxi(&mut aircraft, &catalog[..2]);
+    for _ in 0..6 {
+        tick(&mut motion, &mut aircraft, &catalog, &[]);
+    }
+    motion.replace_route(&mut aircraft, &[], &catalog);
+    tick(&mut motion, &mut aircraft, &catalog, &[]);
+    assert_eq!(aircraft.ground_speed_kt, 11.5);
+    assert_eq!(aircraft.movement_mode, MovementMode::Taxiing);
+
+    motion.replace_route(&mut aircraft, &[&catalog[2]], &catalog);
+    tick(&mut motion, &mut aircraft, &catalog, &[]);
+    assert_eq!(aircraft.ground_speed_kt, 14.0);
+    for _ in 0..80 {
+        tick(&mut motion, &mut aircraft, &catalog, &[]);
+    }
+    assert_eq!(aircraft.lon_deg, catalog[2].lon_deg);
+    assert_eq!(aircraft.movement_mode, MovementMode::Holding);
+    assert!(aircraft.active_ground_route.is_empty());
+}
+
+#[test]
+fn replacing_a_route_clears_occupancy_auto_stop_flag() {
+    let catalog = [
+        anchor("A", 0.0, 0.0, AnchorSpeedClass::Standard),
+        anchor("B", 150.0, 0.0, AnchorSpeedClass::Standard),
+        anchor("C", 150.0, 100.0, AnchorSpeedClass::Standard),
+    ];
+    let mut aircraft = aircraft_at(&catalog[0]);
+    let mut motion = taxi(&mut aircraft, &catalog[..2]);
+    let blocker = aircraft_at(&catalog[1]);
+    for _ in 0..40 {
+        tick(
+            &mut motion,
+            &mut aircraft,
+            &catalog,
+            std::slice::from_ref(&blocker),
+        );
+    }
+    assert!(aircraft.auto_stopped_for_occupancy);
+    motion.replace_route(&mut aircraft, &[&catalog[2]], &catalog);
+    assert!(!aircraft.auto_stopped_for_occupancy);
+    assert!(motion.resume(&mut aircraft, std::slice::from_ref(&blocker).iter()));
+    for _ in 0..40 {
+        tick(
+            &mut motion,
+            &mut aircraft,
+            &catalog,
+            std::slice::from_ref(&blocker),
+        );
+    }
+    assert_eq!(aircraft.lat_deg, catalog[2].lat_deg);
+    assert_eq!(aircraft.lon_deg, catalog[2].lon_deg);
+}
+
+#[test]
 fn occupied_anchor_holds_thirty_five_metres_short_until_explicit_move() {
     let catalog = [
         anchor("A", 0.0, 0.0, AnchorSpeedClass::Main),

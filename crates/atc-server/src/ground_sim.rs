@@ -48,6 +48,7 @@ impl GroundMotion {
         aircraft
             .active_ground_route
             .extend(route.iter().map(|anchor| anchor.id.clone()));
+        aircraft.auto_stopped_for_occupancy = false;
         if route.is_empty() {
             if aircraft.movement_mode == MovementMode::Taxiing {
                 if let ActiveMotion::Taxi(active_route) = &mut self.active {
@@ -59,13 +60,7 @@ impl GroundMotion {
             return;
         }
 
-        let stop_requested = match &self.active {
-            ActiveMotion::Taxi(active_route) => active_route.stop_requested,
-            ActiveMotion::Idle | ActiveMotion::Pushback(_) => false,
-        };
-        let mut next_route = TaxiRoute::new(aircraft, route, catalog);
-        next_route.stop_requested = stop_requested;
-        self.active = ActiveMotion::Taxi(Box::new(next_route));
+        self.active = ActiveMotion::Taxi(Box::new(TaxiRoute::new(aircraft, route, catalog)));
     }
 
     /// Start an atomic pushback to an already validated anchor and facing heading.
@@ -164,10 +159,24 @@ impl GroundMotion {
                 }
                 true
             }
-            MovementMode::Taxiing => match &mut self.active {
-                ActiveMotion::Taxi(route) => route.step(aircraft, others, dt_secs),
-                ActiveMotion::Idle | ActiveMotion::Pushback(_) => false,
-            },
+            MovementMode::Taxiing => {
+                let changed = match &mut self.active {
+                    ActiveMotion::Taxi(route) => {
+                        let changed = route.step(aircraft, others, dt_secs);
+                        if aircraft.movement_mode == MovementMode::Holding {
+                            route.stop_requested = false;
+                        }
+                        changed
+                    }
+                    ActiveMotion::Idle | ActiveMotion::Pushback(_) => false,
+                };
+                if aircraft.movement_mode == MovementMode::Holding
+                    && aircraft.active_ground_route.is_empty()
+                {
+                    self.active = ActiveMotion::Idle;
+                }
+                changed
+            }
             _ => false,
         }
     }
