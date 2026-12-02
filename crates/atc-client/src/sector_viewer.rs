@@ -7,16 +7,20 @@ use std::{
 };
 
 use atc_shared::{
-    ids::SessionId,
-    protocol::{JoinStudentResponse, ServerEvent},
+    aircraft::AircraftState,
+    ids::{AircraftId, SessionId},
+    protocol::{
+        ClientEvent, JoinStudentResponse, ServerEvent, TrainerCommand, TrainerCommandEnvelope,
+    },
     scenario::{ResolvedScenario, ScenarioFile},
     AnchorCapability, AnchorSpeedClass,
 };
 use gpui::{
     actions, canvas, div, fill, point, prelude::*, px, rgb, size, App, Application, Bounds,
     Context, Entity, FocusHandle, Focusable, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, PathBuilder, PathPromptOptions, Pixels, Point, ScrollHandle, ScrollWheelEvent,
-    SharedString, Size, Task, TextRun, TitlebarOptions, Window, WindowBounds, WindowOptions,
+    MouseMoveEvent, MouseUpEvent, PathBuilder, PathPromptOptions, Pixels, Point, ScrollHandle,
+    ScrollWheelEvent, SharedString, Size, Task, TextRun, TitlebarOptions, Window, WindowBounds,
+    WindowOptions,
 };
 use tokio::sync::oneshot;
 
@@ -46,6 +50,7 @@ const SELECTED: u32 = 0x29443b;
 const ANCHOR_STANDARD: u32 = 0x79b6b4;
 const ANCHOR_MAIN: u32 = 0x5ec6e8;
 const ANCHOR_HOVERED: u32 = 0xffc15c;
+const AIRCRAFT_SELECTED: u32 = 0x71daa1;
 const ANCHOR_RADIUS: f32 = 3.5;
 const ANCHOR_DIAMOND_RADIUS: f32 = 4.5;
 const ANCHOR_HOVERED_RADIUS: f32 = 5.5;
@@ -110,10 +115,10 @@ pub fn run(path: Option<PathBuf>, scenario_path: Option<PathBuf>) {
                         airport_bounds: None,
                         camera: SectorCamera::default(),
                         canvas_bounds: Rc::default(),
-                        drag_from: None,
-                        label_offsets: Rc::default(),
-                        rendered_labels: Rc::default(),
+                        map_press: None,
+                        traffic_layout: Rc::default(),
                         label_drag: None,
+                        interaction: InstructorInteraction::default(),
                         busy: false,
                         error: None,
                         pending_scenario: scenario_path,
@@ -144,14 +149,64 @@ pub fn run(path: Option<PathBuf>, scenario_path: Option<PathBuf>) {
 
 struct WsHandle {
     // Field order matters: dropping `_close` first signals a clean WebSocket close frame
-    // before `_commands` drops the command channel.
+    // before `commands` drops the command channel.
     _close: oneshot::Sender<()>,
-    _commands: WsCommandSender,
+    commands: WsCommandSender,
 }
 
 enum TrafficSource {
     Session(Arc<CachedSession>),
     Scenario(Arc<ResolvedScenario>),
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+enum InteractionMode {
+    #[default]
+    Idle,
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "Used by the pushback picker in #60")
+    )]
+    PickPushback { with_startup: bool },
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "Entered by the Route Box in #47")
+    )]
+    PickRoute,
+}
+
+#[derive(Default)]
+struct InstructorInteraction {
+    selected_aircraft: Option<AircraftId>,
+    mode: InteractionMode,
+}
+
+impl InstructorInteraction {
+    fn select(&mut self, is_student: bool, aircraft: Option<AircraftId>) -> bool {
+        if is_student || (aircraft.is_some() && self.selected_aircraft == aircraft) {
+            return false;
+        }
+        let changed = self.selected_aircraft != aircraft || self.mode != InteractionMode::Idle;
+        self.selected_aircraft = aircraft;
+        self.mode = InteractionMode::Idle;
+        changed
+    }
+
+    fn retain_selection(&mut self, aircraft: &[AircraftState]) {
+        if self
+            .selected_aircraft
+            .as_ref()
+            .is_some_and(|selected| !aircraft.iter().any(|entry| &entry.aircraft_id == selected))
+        {
+            *self = Self::default();
+        }
+    }
+}
+
+struct MapPress {
+    start: Point<Pixels>,
+    last_pan: Option<Point<Pixels>>,
+    aircraft: Option<AircraftId>,
 }
 
 struct SectorViewer {
@@ -162,10 +217,10 @@ struct SectorViewer {
     airport_bounds: Option<MapBounds>,
     camera: SectorCamera,
     canvas_bounds: Rc<Cell<Bounds<Pixels>>>,
-    drag_from: Option<Point<Pixels>>,
-    label_offsets: Rc<RefCell<traffic::LabelOffsetStore>>,
-    rendered_labels: Rc<RefCell<Vec<traffic::RenderedAircraftLabel>>>,
+    map_press: Option<MapPress>,
+    traffic_layout: Rc<RefCell<traffic::TrafficLayout>>,
     label_drag: Option<traffic::LabelDrag>,
+    interaction: InstructorInteraction,
     busy: bool,
     error: Option<String>,
     pending_scenario: Option<PathBuf>,
@@ -275,7 +330,7 @@ impl SectorViewer {
                     Ok(sector) => {
                         viewer.sector = Some((file_name, Arc::new(sector)));
                         viewer.scenario = None;
-                        viewer.reset_label_offsets();
+                        viewer.reset_traffic_interaction();
                         viewer.select(0, cx);
                         if viewer.joined_student().is_some() {
                             viewer.pending_scenario = None;
@@ -317,6 +372,7 @@ impl SectorViewer {
                 viewer.busy = false;
                 match result {
                     Ok((airport, scenario)) => {
+                        viewer.interaction = InstructorInteraction::default();
                         viewer.scenario = Some(Arc::new(scenario));
                         viewer.select(airport, cx);
                         if viewer.host.is_none()
@@ -357,11 +413,41 @@ impl SectorViewer {
     }
 
     fn apply_server_event(&mut self, event: ServerEvent, cx: &mut Context<Self>) {
-        let (changed, airport_icao) = apply_cached_event(&mut self.session, event);
+        let (changed, airport_icao) = apply_viewer_event(
+            &mut self.session,
+            &mut self.interaction,
+            &mut self.error,
+            event,
+        );
         if let Some(icao) = airport_icao {
             self.select_airport_icao(&icao, cx);
         }
         if changed {
+            cx.notify();
+        }
+    }
+
+    #[expect(
+        dead_code,
+        reason = "Called by the instructor controls in #47, #48, #59 and #60"
+    )]
+    fn send_trainer_command(&mut self, command: TrainerCommand, cx: &mut Context<Self>) {
+        if self.student.is_some() {
+            return;
+        }
+        let message = match self.ws_handle.as_ref() {
+            Some(handle) => handle
+                .commands
+                .send(ClientEvent::TrainerCommand(TrainerCommandEnvelope {
+                    correlation_id: atc_server::sessions::prefixed_id("cli_", 16),
+                    command,
+                }))
+                .err()
+                .map(|error| format!("Could not send trainer command. {error}")),
+            None => Some("Connect to a session to send trainer commands.".into()),
+        };
+        if let Some(message) = message {
+            self.error = Some(message);
             cx.notify();
         }
     }
@@ -377,7 +463,7 @@ impl SectorViewer {
         self.ws_task = None;
         self.ws_connected = false;
         self.session = None;
-        self.reset_label_offsets();
+        self.reset_traffic_interaction();
         let runtime = match &self.http_runtime {
             Ok(runtime) => runtime,
             Err(error) => {
@@ -397,10 +483,7 @@ impl SectorViewer {
                     _close,
                 })) => {
                     let ok = this.update(cx, |viewer, cx| {
-                        viewer.ws_handle = Some(WsHandle {
-                            _close,
-                            _commands: commands,
-                        });
+                        viewer.ws_handle = Some(WsHandle { _close, commands });
                         viewer.ws_connected = true;
                         cx.notify();
                     });
@@ -569,7 +652,7 @@ impl SectorViewer {
                         cx.listener(|viewer, _, _, cx| {
                             viewer.scenario = None;
                             viewer.error = None;
-                            viewer.reset_label_offsets();
+                            viewer.reset_traffic_interaction();
                             cx.notify();
                         }),
                     ))
@@ -584,6 +667,8 @@ impl SectorViewer {
         let address = cx.new(|cx| TextInput::new("http://127.0.0.1:8080", cx));
         let invitation = cx.new(|cx| TextInput::new("join-XXXXXX", cx));
         address.read(cx).focus_handle(cx).focus(window);
+        self.interaction = InstructorInteraction::default();
+        self.cancel_map_press();
         self.student = Some(StudentMode::JoinForm {
             address,
             invitation,
@@ -784,6 +869,9 @@ impl SectorViewer {
         else {
             return;
         };
+        if self.selected != index {
+            self.interaction = InstructorInteraction::default();
+        }
         self.selected = index;
         self.airport_scroll.scroll_to_item(index);
         self.airport_bounds = MapBounds::from_points(
@@ -801,16 +889,19 @@ impl SectorViewer {
         self.fit(cx);
     }
 
-    fn reset_label_offsets(&mut self) {
-        self.label_offsets.borrow_mut().clear();
-        self.rendered_labels.borrow_mut().clear();
+    fn reset_traffic_interaction(&mut self) {
+        let mut layout = self.traffic_layout.borrow_mut();
+        layout.label_offsets.clear();
+        layout.labels.clear();
+        layout.markers.clear();
+        self.interaction = InstructorInteraction::default();
+        self.map_press = None;
         self.label_drag = None;
     }
 
     fn fit(&mut self, cx: &mut Context<Self>) {
         self.camera = SectorCamera::default();
-        self.drag_from = None;
-        self.label_drag = None;
+        self.cancel_map_press();
         cx.notify();
     }
 
@@ -821,71 +912,111 @@ impl SectorViewer {
         _: &mut Context<Self>,
     ) {
         self.focus.focus(window);
-        let hit = {
-            let labels = self.rendered_labels.borrow();
-            traffic::hit_test_label(&labels, event.position).map(|label| {
+        self.cancel_map_press();
+        let layout = self.traffic_layout.borrow();
+        match layout.hit_test(event.position) {
+            Some(traffic::AircraftHit::Label(label)) => {
                 let initial_offset = [
                     f32::from(label.bounds.origin.x - label.aircraft_center.x),
                     f32::from(label.bounds.origin.y - label.aircraft_center.y),
                 ];
-                (label.aircraft_id.clone(), initial_offset)
-            })
-        };
-        if let Some((aircraft_id, initial_offset)) = hit {
-            self.drag_from = None;
-            self.label_drag = Some(traffic::LabelDrag::begin(
-                aircraft_id,
-                event.position,
-                initial_offset,
-            ));
-            return;
-        }
-        self.label_drag = None;
-        if self.airport_bounds.is_some() {
-            self.drag_from = Some(event.position);
+                self.label_drag = Some(traffic::LabelDrag::begin(
+                    label.aircraft_id.clone(),
+                    event.position,
+                    initial_offset,
+                ));
+            }
+            hit if self.airport_bounds.is_some() => {
+                let aircraft = match hit {
+                    Some(traffic::AircraftHit::Silhouette(id)) if self.student.is_none() => {
+                        Some(id.clone())
+                    }
+                    _ => None,
+                };
+                self.map_press = Some(MapPress {
+                    start: event.position,
+                    last_pan: None,
+                    aircraft,
+                });
+            }
+            _ => {}
         }
     }
 
-    fn mouse_move(
-        &mut self,
-        event: &MouseMoveEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
+    fn mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) -> bool {
+        if !event.dragging() {
+            self.cancel_map_press();
+            return false;
+        }
         if let Some(drag) = self.label_drag.as_mut() {
-            if !event.dragging() {
-                let _ = self.finish_label_drag();
-                return false;
-            }
-            let updated = {
-                let mut offsets = self.label_offsets.borrow_mut();
-                drag.update(event.position, &mut offsets).is_some()
-            };
+            let updated = drag
+                .update(
+                    event.position,
+                    &mut self.traffic_layout.borrow_mut().label_offsets,
+                )
+                .is_some();
             if updated {
                 cx.notify();
             }
             return true;
         }
-        self.pan(event, window, cx);
+        if let Some(press) = self.map_press.as_mut() {
+            if press.last_pan.is_some()
+                || traffic::crossed_drag_threshold(press.start, event.position)
+            {
+                let previous = press
+                    .last_pan
+                    .replace(event.position)
+                    .unwrap_or(press.start);
+                let delta = event.position - previous;
+                self.camera.pan([delta.x.into(), delta.y.into()]);
+                cx.notify();
+            }
+        }
         false
     }
 
-    fn mouse_up_left(&mut self) {
-        let _ = self.finish_label_drag();
-        self.drag_from = None;
+    fn mouse_up_left(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(mut drag) = self.label_drag.take() {
+            if drag
+                .update(
+                    event.position,
+                    &mut self.traffic_layout.borrow_mut().label_offsets,
+                )
+                .is_some()
+            {
+                cx.notify();
+            }
+            if let traffic::LabelInteractionOutcome::Clicked(id) = drag.finish() {
+                self.select_aircraft(Some(id), cx);
+            }
+        } else if let Some(press) = self.map_press.take() {
+            if press.last_pan.is_none()
+                && !traffic::crossed_drag_threshold(press.start, event.position)
+            {
+                self.select_aircraft(press.aircraft, cx);
+            }
+        }
     }
 
-    fn finish_label_drag(&mut self) -> Option<traffic::LabelInteractionOutcome> {
-        self.label_drag.take().map(traffic::LabelDrag::finish)
+    fn cancel_map_press(&mut self) {
+        self.label_drag = None;
+        self.map_press = None;
     }
 
-    fn pan(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if !event.dragging() {
-            self.drag_from = None;
-        } else if let Some(previous) = self.drag_from.as_mut() {
-            let delta = event.position - *previous;
-            *previous = event.position;
-            self.camera.pan([delta.x.into(), delta.y.into()]);
+    fn select_aircraft(&mut self, aircraft: Option<AircraftId>, cx: &mut Context<Self>) {
+        // A session update can remove the aircraft between press and release.
+        if let (Some(id), Some(session)) = (&aircraft, &self.session) {
+            if !session
+                .state
+                .aircraft
+                .iter()
+                .any(|entry| &entry.aircraft_id == id)
+            {
+                return;
+            }
+        }
+        if self.interaction.select(self.student.is_some(), aircraft) {
             cx.notify();
         }
     }
@@ -920,6 +1051,11 @@ impl SectorViewer {
         }
 
         let key = &event.keystroke;
+        if key.key == "escape" && self.student.is_none() {
+            self.cancel_map_press();
+            self.select_aircraft(None, cx);
+            return;
+        }
         if self.airport_bounds.is_none()
             || key.modifiers.control
             || key.modifiers.platform
@@ -996,8 +1132,12 @@ impl Render for SectorViewer {
             .map(ToString::to_string);
         let map_bounds = self.airport_bounds;
         let canvas_bounds = Rc::clone(&self.canvas_bounds);
-        let label_offsets = Rc::clone(&self.label_offsets);
-        let rendered_labels = Rc::clone(&self.rendered_labels);
+        let traffic_layout = Rc::clone(&self.traffic_layout);
+        let selected_aircraft = if is_student {
+            None
+        } else {
+            self.interaction.selected_aircraft.clone()
+        };
         let camera = self.camera;
         let traffic_source = if let Some(session) = &self.session {
             Some(TrafficSource::Session(Arc::clone(session)))
@@ -1011,7 +1151,9 @@ impl Render for SectorViewer {
         let map = canvas(
             move |bounds, _, _| canvas_bounds.set(bounds),
             move |bounds, _, window, cx| {
-                rendered_labels.borrow_mut().clear();
+                let mut traffic_layout = traffic_layout.borrow_mut();
+                traffic_layout.labels.clear();
+                traffic_layout.markers.clear();
                 if let (Some(sector), Some(map_bounds)) = (&sector, map_bounds) {
                     let airport = &sector.airports[selected];
                     let transform = camera.layout(map_bounds, viewport(bounds));
@@ -1033,12 +1175,10 @@ impl Render for SectorViewer {
                         };
                         let traffic =
                             traffic::build_render_items(required_airport, airport, aircraft);
-                        let offsets = label_offsets.borrow();
-                        let mut painted_labels = rendered_labels.borrow_mut();
                         paint_aircraft(
                             traffic,
-                            &offsets,
-                            &mut painted_labels,
+                            &mut traffic_layout,
+                            selected_aircraft.as_ref(),
                             transform,
                             bounds,
                             window,
@@ -1246,10 +1386,10 @@ impl Render for SectorViewer {
                         .h_full()
                         .overflow_hidden()
                         .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down_left))
-                        .on_mouse_up(MouseButton::Left, cx.listener(|viewer, _, _, _| viewer.mouse_up_left()))
-                        .on_mouse_up_out(MouseButton::Left, cx.listener(|viewer, _, _, _| viewer.mouse_up_left()))
-                        .on_mouse_move(cx.listener(move |viewer, event, window, cx| {
-                            let dragging_label = viewer.mouse_move(event, window, cx);
+                        .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up_left))
+                        .on_mouse_up_out(MouseButton::Left, cx.listener(|viewer, _, _, _| viewer.cancel_map_press()))
+                        .on_mouse_move(cx.listener(move |viewer, event, _, cx| {
+                            let dragging_label = viewer.mouse_move(event, cx);
                             if !dragging_label && anchors_visible && !event.dragging() {
                                 cx.notify();
                             }
@@ -1290,18 +1430,24 @@ impl Render for SectorViewer {
                         .border_color(rgb(BORDER))
                         .text_xs()
                         .text_color(rgb(MUTED))
-                        .child(status_bar_hint(is_student)),
+                        .child(status_bar_hint(is_student))
+                        .children(picking_prompt(is_student, self.interaction.mode).map(|prompt| {
+                            div().text_color(rgb(AIRCRAFT_SELECTED)).child(prompt)
+                        })),
                 )
             })
     }
 }
 
-fn apply_cached_event(
+fn apply_viewer_event(
     session: &mut Option<Arc<CachedSession>>,
+    interaction: &mut InstructorInteraction,
+    error: &mut Option<String>,
     event: ServerEvent,
 ) -> (bool, Option<String>) {
     match event {
         ServerEvent::SessionState(snapshot) => {
+            interaction.retain_selection(&snapshot.aircraft);
             let airport = snapshot.airport_icao.clone();
             if let Some(existing) = session.as_mut() {
                 Arc::make_mut(existing).state = *snapshot;
@@ -1310,13 +1456,19 @@ fn apply_cached_event(
             }
             (true, airport)
         }
-        ServerEvent::Hello(_) | ServerEvent::CommandRejected(_) | ServerEvent::SystemNotice(_) => {
-            (false, None)
+        ServerEvent::CommandRejected(rejected) => {
+            *error = Some(format!("Command rejected: {}", rejected.message));
+            (true, None)
         }
+        ServerEvent::Hello(_) | ServerEvent::SystemNotice(_) => (false, None),
         other => {
-            let changed = session
-                .as_mut()
-                .is_some_and(|existing| Arc::make_mut(existing).apply_event(&other));
+            let Some(existing) = session.as_mut() else {
+                return (false, None);
+            };
+            let changed = Arc::make_mut(existing).apply_event(&other);
+            if changed && matches!(other, ServerEvent::AircraftRemoved(_)) {
+                interaction.retain_selection(&existing.state.aircraft);
+            }
             (changed, None)
         }
     }
@@ -1327,7 +1479,23 @@ const fn status_bar_hint(is_student: bool) -> &'static str {
     if is_student {
         "Drag labels to reposition · Drag to pan · Scroll to zoom"
     } else {
-        "Drag labels to reposition · Drag or Shift+arrows to pan · Scroll or +/− to zoom · ↑/↓ to change airport"
+        "Left-click aircraft to select · Right-click label for actions · Drag labels to reposition · Click anchors to append route · Drag to pan · Scroll to zoom"
+    }
+}
+
+const fn picking_prompt(is_student: bool, mode: InteractionMode) -> Option<&'static str> {
+    if is_student {
+        return None;
+    }
+    match mode {
+        InteractionMode::Idle => None,
+        InteractionMode::PickPushback {
+            with_startup: false,
+        } => Some("Click a pushback anchor · Esc to cancel"),
+        InteractionMode::PickPushback { with_startup: true } => {
+            Some("Click a pushback anchor for pushback and startup · Esc to cancel")
+        }
+        InteractionMode::PickRoute => Some("Click anchors to append route · Esc to cancel"),
     }
 }
 
@@ -1532,8 +1700,8 @@ fn anchor_tooltip(anchor: &Anchor) -> String {
 
 fn paint_aircraft<'a>(
     traffic: impl Iterator<Item = traffic::TrafficRenderItem<'a>>,
-    label_offsets: &traffic::LabelOffsetStore,
-    rendered_labels: &mut Vec<traffic::RenderedAircraftLabel>,
+    layout: &mut traffic::TrafficLayout,
+    selected_aircraft: Option<&AircraftId>,
     transform: SectorTransform,
     bounds: Bounds<Pixels>,
     window: &mut Window,
@@ -1618,12 +1786,15 @@ fn paint_aircraft<'a>(
     occupied.extend(prepared.iter().map(|entry| entry.silhouette_bounds));
 
     // Place user-positioned labels first so auto-placed labels stay clear of them.
-    if !label_offsets.is_empty() {
+    if !layout.label_offsets.is_empty() {
         for entry in &mut prepared {
-            if let Some(offset) = label_offsets.get(entry.item.aircraft_id()) {
-                if let Some(label) =
-                    traffic::placed_label_from_offset(entry.center, offset, entry.dimensions, bounds)
-                {
+            if let Some(offset) = layout.label_offsets.get(entry.item.aircraft_id()) {
+                if let Some(label) = traffic::placed_label_from_offset(
+                    entry.center,
+                    offset,
+                    entry.dimensions,
+                    bounds,
+                ) {
                     occupied.push(label);
                     entry.label = Some(label);
                 }
@@ -1663,7 +1834,28 @@ fn paint_aircraft<'a>(
         }
     }
 
+    // Paint the halo below all markers so it does not hide nearby traffic.
+    if let Some(selected) = selected_aircraft
+        .and_then(|id| prepared.iter().find(|entry| entry.item.aircraft_id() == id))
+    {
+        let radius = selected.vertices[..selected.vertex_count]
+            .iter()
+            .map(|vertex| {
+                let delta = *vertex - selected.center;
+                f32::from(delta.x).hypot(delta.y.into())
+            })
+            .fold(0.0_f32, f32::max);
+        let radius = px((radius + 5.0).max(14.0));
+        window.paint_quad(
+            fill(dot_bounds(selected.center, radius), gpui::rgba(0x71da_a166))
+                .corner_radii(radius)
+                .border_widths(px(1.5))
+                .border_color(rgb(AIRCRAFT_SELECTED)),
+        );
+    }
+
     // 2. Paint aircraft silhouettes / zoomed-out pentagons on top of leader lines.
+    layout.markers.reserve(prepared.len());
     for entry in &prepared {
         paint_closed_polygon(
             &entry.vertices[..entry.vertex_count],
@@ -1672,13 +1864,19 @@ fn paint_aircraft<'a>(
             px(1.0),
             window,
         );
+        layout.markers.push(traffic::RenderedAircraftMarker {
+            aircraft_id: entry.item.aircraft_id().clone(),
+            bounds: entry.silhouette_bounds,
+            vertices: entry.vertices,
+            vertex_count: entry.vertex_count,
+        });
     }
 
     // 3. Paint aircraft labels on top and record hit areas in paint order.
     let primary_line_height = px(traffic::LABEL_PRIMARY_LINE_HEIGHT_PX);
     let secondary_line_height = px(traffic::LABEL_SECONDARY_LINE_HEIGHT_PX);
-    let secondary_y_offset =
-        px(traffic::LABEL_PRIMARY_LINE_HEIGHT_PX + traffic::LABEL_LINE_GAP_PX);
+    let secondary_y_offset = px(traffic::LABEL_PRIMARY_LINE_HEIGHT_PX + traffic::LABEL_LINE_GAP_PX);
+    layout.labels.reserve(prepared.len());
     for entry in prepared {
         let Some(label) = entry.label else {
             continue;
@@ -1714,7 +1912,7 @@ fn paint_aircraft<'a>(
                 cx,
             );
         }
-        rendered_labels.push(traffic::RenderedAircraftLabel {
+        layout.labels.push(traffic::RenderedAircraftLabel {
             aircraft_id: entry.item.aircraft_id().clone(),
             aircraft_center: entry.center,
             bounds: label,
@@ -2005,7 +2203,7 @@ mod tests {
     use super::*;
     use atc_shared::{
         ids::{ConnectionId, SectorId, SessionHash},
-        protocol::{HelloPayload, SessionUpdatedPayload},
+        protocol::{CommandRejectedPayload, HelloPayload, SessionUpdatedPayload},
         role::Role,
         session::{SessionState, SessionStatus},
     };
@@ -2247,17 +2445,76 @@ mod tests {
     }
 
     #[test]
-    fn status_bar_hint_reflects_local_label_dragging_for_both_roles() {
+    fn footer_only_shows_instructor_actions_and_picking_prompts_to_instructors() {
         assert_eq!(
             status_bar_hint(true),
             "Drag labels to reposition · Drag to pan · Scroll to zoom"
         );
-        assert!(status_bar_hint(false).contains("Drag labels to reposition"));
+        assert_eq!(
+            status_bar_hint(false),
+            "Left-click aircraft to select · Right-click label for actions · Drag labels to reposition · Click anchors to append route · Drag to pan · Scroll to zoom"
+        );
+        assert_eq!(picking_prompt(true, InteractionMode::PickRoute), None);
+        assert_eq!(picking_prompt(false, InteractionMode::Idle), None);
+        assert_eq!(
+            picking_prompt(false, InteractionMode::PickRoute),
+            Some("Click anchors to append route · Esc to cancel")
+        );
+        assert_eq!(
+            picking_prompt(false, InteractionMode::PickPushback { with_startup: true }),
+            Some("Click a pushback anchor for pushback and startup · Esc to cancel")
+        );
     }
 
     #[test]
-    fn apply_cached_event_tracks_snapshots_updates_and_summary() {
+    fn selecting_and_deselecting_aircraft_resets_mode_for_instructors_only() {
+        let first = AircraftId::new("ac_1");
+        let second = AircraftId::new("ac_2");
+        let mut interaction = InstructorInteraction::default();
+
+        assert!(!interaction.select(true, Some(first.clone())));
+        assert_eq!(interaction.selected_aircraft, None);
+        assert!(interaction.select(false, Some(first.clone())));
+        assert_eq!(interaction.selected_aircraft.as_ref(), Some(&first));
+
+        interaction.mode = InteractionMode::PickRoute;
+        assert!(!interaction.select(false, Some(first)));
+        assert_eq!(interaction.mode, InteractionMode::PickRoute);
+        assert!(interaction.select(false, Some(second)));
+        assert_eq!(interaction.mode, InteractionMode::Idle);
+
+        interaction.mode = InteractionMode::PickPushback { with_startup: true };
+        assert!(interaction.select(false, None));
+        assert_eq!(interaction.selected_aircraft, None);
+        assert_eq!(interaction.mode, InteractionMode::Idle);
+    }
+
+    #[test]
+    fn command_rejection_sets_the_viewer_banner_without_requiring_a_snapshot() {
+        let mut error = None;
+        let (changed, airport) = apply_viewer_event(
+            &mut None,
+            &mut InstructorInteraction::default(),
+            &mut error,
+            ServerEvent::CommandRejected(CommandRejectedPayload {
+                correlation_id: "cli_1".into(),
+                code: "invalid_ground_state".into(),
+                message: "Clearance is required before pushback.".into(),
+            }),
+        );
+        assert!(changed);
+        assert_eq!(airport, None);
+        assert_eq!(
+            error.as_deref(),
+            Some("Command rejected: Clearance is required before pushback.")
+        );
+    }
+
+    #[test]
+    fn viewer_event_tracks_snapshots_updates_and_summary() {
         let mut session = None;
+        let mut error = None;
+        let mut interaction = InstructorInteraction::default();
         assert_eq!(
             session_summary(session.as_deref(), false, true),
             "Connecting…"
@@ -2267,8 +2524,10 @@ mod tests {
             "Disconnected"
         );
 
-        let (changed, airport) = apply_cached_event(
+        let (changed, airport) = apply_viewer_event(
             &mut session,
+            &mut interaction,
+            &mut error,
             ServerEvent::Hello(HelloPayload {
                 connection_id: ConnectionId::new("conn_1"),
                 role: Role::Student,
@@ -2294,17 +2553,27 @@ mod tests {
             server_time: OffsetDateTime::UNIX_EPOCH,
             revision: 1,
         };
-        let (changed, airport) =
-            apply_cached_event(&mut session, ServerEvent::SessionState(Box::new(snapshot)));
+        interaction.select(false, Some(AircraftId::new("removed")));
+        interaction.mode = InteractionMode::PickRoute;
+        let (changed, airport) = apply_viewer_event(
+            &mut session,
+            &mut interaction,
+            &mut error,
+            ServerEvent::SessionState(Box::new(snapshot)),
+        );
         assert!(changed);
+        assert_eq!(interaction.selected_aircraft, None);
+        assert_eq!(interaction.mode, InteractionMode::Idle);
         assert_eq!(airport.as_deref(), Some("ZZXY"));
         assert_eq!(
             session_summary(session.as_deref(), true, true),
             "ZZXY · 0 aircraft"
         );
 
-        let (changed, airport) = apply_cached_event(
+        let (changed, airport) = apply_viewer_event(
             &mut session,
+            &mut interaction,
+            &mut error,
             ServerEvent::SessionUpdated(SessionUpdatedPayload {
                 status: Some(SessionStatus::Running),
                 active_runway: Some("36".into()),
