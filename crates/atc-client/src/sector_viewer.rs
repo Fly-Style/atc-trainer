@@ -1558,6 +1558,7 @@ fn paint_aircraft<'a>(
         item: traffic::TrafficRenderItem<'a>,
         center: Point<Pixels>,
         vertices: [Point<Pixels>; silhouettes::SILHOUETTE_VERTEX_COUNT],
+        vertex_count: usize,
         silhouette_bounds: Bounds<Pixels>,
         color: gpui::Rgba,
         top: gpui::ShapedLine,
@@ -1574,9 +1575,13 @@ fn paint_aircraft<'a>(
                 item.heading_deg(),
                 transform,
             );
-            let vertices =
-                projected.map(|[x, y]| bounds.origin + point(px(x as f32), px(y as f32)));
-            let silhouette_bounds = polygon_bounds(&vertices, px(1.0));
+            let mut vertices = [Point::default(); silhouettes::SILHOUETTE_VERTEX_COUNT];
+            let projected_vertices = projected.vertices();
+            let vertex_count = projected_vertices.len();
+            for (slot, &[x, y]) in vertices.iter_mut().zip(projected_vertices) {
+                *slot = bounds.origin + point(px(x as f32), px(y as f32));
+            }
+            let silhouette_bounds = polygon_bounds(&vertices[..vertex_count], px(1.0));
             if !bounds.intersects(&silhouette_bounds) {
                 return None;
             }
@@ -1595,6 +1600,7 @@ fn paint_aircraft<'a>(
                 item,
                 center,
                 vertices,
+                vertex_count,
                 silhouette_bounds,
                 color,
                 top,
@@ -1657,9 +1663,15 @@ fn paint_aircraft<'a>(
         }
     }
 
-    // 2. Paint aircraft silhouettes on top of leader lines.
+    // 2. Paint aircraft silhouettes / zoomed-out pentagons on top of leader lines.
     for entry in &prepared {
-        paint_closed_polygon(&entry.vertices, entry.color, rgb(MAP), px(1.0), window);
+        paint_closed_polygon(
+            &entry.vertices[..entry.vertex_count],
+            entry.color,
+            rgb(MAP),
+            px(1.0),
+            window,
+        );
     }
 
     // 3. Paint aircraft labels on top and record hit areas in paint order.

@@ -112,8 +112,8 @@ status = "startup"
 [[aircraft]]
 aircraft_id = "ac_005"
 callsign = "AUI208"
-aircraft_type = "B738"
-wake_turbulence = "M"
+aircraft_type = "B77W"
+wake_turbulence = "H"
 
 [aircraft.flight_plan]
 flight_rules = "ifr"
