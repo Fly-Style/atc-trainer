@@ -1,6 +1,26 @@
-use atc_shared::aircraft::{AircraftModel, AircraftState, LabelControlState};
+use std::collections::HashMap;
+
+use atc_shared::{
+    aircraft::{AircraftModel, AircraftState, LabelControlState},
+    ids::AircraftId,
+};
+use gpui::{point, px, size, Bounds, Pixels, Point, Size};
 
 use crate::aurora::{self, Airport};
+
+/// Typography, padding, and interaction constants for aircraft labels (both roles).
+pub const LABEL_PRIMARY_FONT_PX: f32 = 13.0;
+pub const LABEL_SECONDARY_FONT_PX: f32 = 12.0;
+pub const LABEL_PRIMARY_LINE_HEIGHT_PX: f32 = 16.0;
+pub const LABEL_SECONDARY_LINE_HEIGHT_PX: f32 = 15.0;
+pub const LABEL_LINE_GAP_PX: f32 = 1.0;
+pub const LABEL_ACCENT_WIDTH_PX: f32 = 2.0;
+pub const LABEL_TEXT_LEFT_INSET_PX: f32 = 10.0;
+pub const LABEL_TEXT_RIGHT_INSET_PX: f32 = 9.0;
+pub const LABEL_TEXT_VERTICAL_PAD_PX: f32 = 5.0;
+pub const LABEL_DEFAULT_GAP_PX: f32 = 18.0;
+pub const LABEL_MAX_OFFSET_PX: f32 = 240.0;
+pub const LABEL_DRAG_THRESHOLD_PX: f32 = 4.0;
 
 pub struct TrafficRenderItem<'a> {
     pub position_m: [f64; 2],
@@ -9,6 +29,11 @@ pub struct TrafficRenderItem<'a> {
 }
 
 impl TrafficRenderItem<'_> {
+    #[must_use]
+    pub fn aircraft_id(&self) -> &AircraftId {
+        &self.aircraft.aircraft_id
+    }
+
     #[must_use]
     pub fn heading_deg(&self) -> f64 {
         f64::from(self.aircraft.physical.heading_deg)
@@ -87,16 +112,296 @@ pub fn build_render_items<'a>(
     })
 }
 
+/// Local per-client screen-space offsets for aircraft labels, keyed by [`AircraftId`].
+///
+/// Offsets are stored as `[dx, dy]` in pixels from the aircraft's projected center to the
+/// label box's top-left origin, and are never synchronized over WebSocket.
+#[derive(Debug, Default)]
+pub struct LabelOffsetStore {
+    offsets: HashMap<AircraftId, [f32; 2]>,
+}
+
+impl LabelOffsetStore {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.offsets.is_empty()
+    }
+
+    #[must_use]
+    pub fn get(&self, aircraft_id: &AircraftId) -> Option<[f32; 2]> {
+        self.offsets.get(aircraft_id).copied()
+    }
+
+    pub fn set(&mut self, aircraft_id: &AircraftId, offset: [f32; 2]) -> [f32; 2] {
+        let clamped = clamp_label_offset(offset);
+        if let Some(existing) = self.offsets.get_mut(aircraft_id) {
+            *existing = clamped;
+        } else {
+            self.offsets.insert(aircraft_id.clone(), clamped);
+        }
+        clamped
+    }
+
+    pub fn clear(&mut self) {
+        self.offsets.clear();
+    }
+}
+
+/// Clamps a screen-space label offset to finite pixels within `[-LABEL_MAX_OFFSET_PX, LABEL_MAX_OFFSET_PX]`.
+#[must_use]
+pub fn clamp_label_offset(offset: [f32; 2]) -> [f32; 2] {
+    offset.map(|axis| {
+        if axis.is_finite() {
+            axis.clamp(-LABEL_MAX_OFFSET_PX, LABEL_MAX_OFFSET_PX)
+        } else {
+            0.0
+        }
+    })
+}
+
+/// Screen-space geometry of a rendered aircraft label for hit-testing and dragging.
+#[derive(Debug, Clone)]
+pub struct RenderedAircraftLabel {
+    pub aircraft_id: AircraftId,
+    pub aircraft_center: Point<Pixels>,
+    pub bounds: Bounds<Pixels>,
+}
+
+/// Returns the topmost painted label containing `position`, respecting paint order.
+#[must_use]
+pub fn hit_test_label(
+    labels: &[RenderedAircraftLabel],
+    position: Point<Pixels>,
+) -> Option<&RenderedAircraftLabel> {
+    labels
+        .iter()
+        .rev()
+        .find(|label| label.bounds.contains(&position))
+}
+
+/// Computes the outer dimensions of an aircraft label box from its widest shaped text line.
+#[must_use]
+pub fn label_box_dimensions(text_width: Pixels, has_second_line: bool) -> Size<Pixels> {
+    let text_height = if has_second_line {
+        LABEL_PRIMARY_LINE_HEIGHT_PX + LABEL_LINE_GAP_PX + LABEL_SECONDARY_LINE_HEIGHT_PX
+    } else {
+        LABEL_PRIMARY_LINE_HEIGHT_PX
+    };
+    size(
+        text_width + px(LABEL_TEXT_LEFT_INSET_PX + LABEL_TEXT_RIGHT_INSET_PX),
+        px(text_height + LABEL_TEXT_VERTICAL_PAD_PX * 2.0),
+    )
+}
+
+/// Places a label from a custom per-aircraft screen-space offset, clamping the box inside `map`.
+#[must_use]
+pub fn placed_label_from_offset(
+    aircraft_center: Point<Pixels>,
+    offset: [f32; 2],
+    dimensions: Size<Pixels>,
+    map: Bounds<Pixels>,
+) -> Option<Bounds<Pixels>> {
+    if dimensions.width > map.size.width || dimensions.height > map.size.height {
+        return None;
+    }
+    let [dx, dy] = clamp_label_offset(offset);
+    let max_x = map.bottom_right().x - dimensions.width;
+    let max_y = map.bottom_right().y - dimensions.height;
+    let origin = point(
+        (aircraft_center.x + px(dx)).clamp(map.origin.x, max_x),
+        (aircraft_center.y + px(dy)).clamp(map.origin.y, max_y),
+    );
+    Some(Bounds::new(origin, dimensions))
+}
+
+/// Computes a sensible default placement around `anchor_bounds` without overlapping `occupied`,
+/// falling back to the first in-bounds candidate when the apron is crowded so labels remain usable.
+#[must_use]
+pub fn default_label_placement(
+    anchor_bounds: Bounds<Pixels>,
+    dimensions: Size<Pixels>,
+    gap: Pixels,
+    map: Bounds<Pixels>,
+    occupied: &[Bounds<Pixels>],
+) -> Option<Bounds<Pixels>> {
+    if dimensions.height > map.size.height || dimensions.width > map.size.width {
+        return None;
+    }
+    let center = anchor_bounds.center();
+    let half_w = dimensions.width / 2.0;
+    let half_h = dimensions.height / 2.0;
+    let cx = center
+        .x
+        .clamp(map.origin.x + half_w, map.bottom_right().x - half_w)
+        - half_w;
+    let cy = center
+        .y
+        .clamp(map.origin.y + half_h, map.bottom_right().y - half_h)
+        - half_h;
+    let right_x = anchor_bounds.right() + gap;
+    let left_x = anchor_bounds.left() - gap - dimensions.width;
+    let above_y = anchor_bounds.top() - gap - dimensions.height;
+    let below_y = anchor_bounds.bottom() + gap;
+
+    let candidates = [
+        point(right_x, cy),
+        point(left_x, cy),
+        point(cx, above_y),
+        point(cx, below_y),
+        point(right_x, above_y),
+        point(left_x, above_y),
+        point(right_x, below_y),
+        point(left_x, below_y),
+    ];
+
+    let mut fallback = None;
+    for origin in candidates {
+        let candidate = Bounds::new(origin, dimensions);
+        let in_map = map.contains(&candidate.origin) && map.contains(&candidate.bottom_right());
+        if !in_map {
+            continue;
+        }
+        if fallback.is_none() {
+            fallback = Some(candidate);
+        }
+        if !occupied.iter().any(|other| candidate.intersects(other)) {
+            return Some(candidate);
+        }
+    }
+
+    fallback.or_else(|| {
+        let max_x = map.bottom_right().x - dimensions.width;
+        let max_y = map.bottom_right().y - dimensions.height;
+        Some(Bounds::new(
+            point(
+                right_x.clamp(map.origin.x, max_x),
+                above_y.clamp(map.origin.y, max_y),
+            ),
+            dimensions,
+        ))
+    })
+}
+
+/// Computes the endpoints `(aircraft_center, label_edge_point)` of a leader line connecting an
+/// aircraft silhouette center to the facing edge of `label_bounds`.
+///
+/// Returns `None` when `aircraft_center` lies on or inside `label_bounds`.
+#[must_use]
+pub fn leader_line_endpoints(
+    aircraft_center: Point<Pixels>,
+    label_bounds: Bounds<Pixels>,
+) -> Option<(Point<Pixels>, Point<Pixels>)> {
+    let half_w = f32::from(label_bounds.size.width) * 0.5;
+    let half_h = f32::from(label_bounds.size.height) * 0.5;
+    if half_w <= 0.0 || half_h <= 0.0 {
+        return None;
+    }
+    let center = label_bounds.center();
+    let dx = f32::from(aircraft_center.x - center.x);
+    let dy = f32::from(aircraft_center.y - center.y);
+    if !dx.is_finite() || !dy.is_finite() || (dx == 0.0 && dy == 0.0) {
+        return None;
+    }
+    let tx = if dx.abs() > f32::EPSILON {
+        half_w / dx.abs()
+    } else {
+        f32::INFINITY
+    };
+    let ty = if dy.abs() > f32::EPSILON {
+        half_h / dy.abs()
+    } else {
+        f32::INFINITY
+    };
+    let t = tx.min(ty);
+    if !t.is_finite() || t >= 1.0 {
+        return None;
+    }
+    let edge_point = center + point(px(dx * t), px(dy * t));
+    Some((aircraft_center, edge_point))
+}
+
+/// Outcome of a left-button press/release interaction on an aircraft label.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LabelInteractionOutcome {
+    Clicked(AircraftId),
+    Dragged(AircraftId),
+}
+
+/// Tracks an in-progress left-button interaction on an aircraft label, distinguishing a short
+/// click from a drag using [`LABEL_DRAG_THRESHOLD_PX`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct LabelDrag {
+    pub aircraft_id: AircraftId,
+    press_position: Point<Pixels>,
+    initial_offset: [f32; 2],
+    dragging: bool,
+}
+
+impl LabelDrag {
+    #[must_use]
+    pub fn begin(
+        aircraft_id: AircraftId,
+        press_position: Point<Pixels>,
+        initial_offset: [f32; 2],
+    ) -> Self {
+        Self {
+            aircraft_id,
+            press_position,
+            initial_offset: clamp_label_offset(initial_offset),
+            dragging: false,
+        }
+    }
+
+    #[must_use]
+    pub const fn is_dragging(&self) -> bool {
+        self.dragging
+    }
+
+    /// Advances the pointer interaction. Once movement reaches [`LABEL_DRAG_THRESHOLD_PX`],
+    /// transitions into dragging and persists the clamped offset for this aircraft in `offsets`.
+    pub fn update(
+        &mut self,
+        current_position: Point<Pixels>,
+        offsets: &mut LabelOffsetStore,
+    ) -> Option<[f32; 2]> {
+        let dx = f32::from(current_position.x - self.press_position.x);
+        let dy = f32::from(current_position.y - self.press_position.y);
+        if !self.dragging && dx.hypot(dy) < LABEL_DRAG_THRESHOLD_PX {
+            return None;
+        }
+        self.dragging = true;
+        let next = [self.initial_offset[0] + dx, self.initial_offset[1] + dy];
+        Some(offsets.set(&self.aircraft_id, next))
+    }
+
+    #[must_use]
+    pub fn finish(self) -> LabelInteractionOutcome {
+        if self.dragging {
+            LabelInteractionOutcome::Dragged(self.aircraft_id)
+        } else {
+            LabelInteractionOutcome::Clicked(self.aircraft_id)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
 
     use atc_shared::{
         aircraft::{AircraftState, LabelControlState, StudentStatus},
+        ids::AircraftId,
         scenario::ScenarioFile,
     };
+    use gpui::{point, px, size, Bounds};
 
-    use super::{build_render_items, control_color};
+    use super::{
+        build_render_items, clamp_label_offset, control_color, default_label_placement,
+        hit_test_label, label_box_dimensions, leader_line_endpoints, placed_label_from_offset,
+        LabelDrag, LabelInteractionOutcome, LabelOffsetStore, RenderedAircraftLabel,
+        LABEL_DRAG_THRESHOLD_PX, LABEL_MAX_OFFSET_PX, LABEL_PRIMARY_FONT_PX,
+        LABEL_SECONDARY_FONT_PX,
+    };
     use crate::aurora::{self, Sector};
 
     fn sector_with_stand() -> Sector {
@@ -194,5 +499,158 @@ mod tests {
             .unwrap();
 
         assert_eq!(item.position_m, airport.stands[0].position);
+    }
+
+    #[test]
+    fn label_offset_store_clamps_extreme_and_non_finite_offsets_and_isolates_aircraft() {
+        let mut store = LabelOffsetStore::default();
+        let ac1 = AircraftId::new("ac_001");
+        let ac2 = AircraftId::new("ac_002");
+
+        let clamped = store.set(&ac1, [500.0, -900.0]);
+        assert_eq!(clamped, [LABEL_MAX_OFFSET_PX, -LABEL_MAX_OFFSET_PX]);
+        assert_eq!(
+            store.get(&ac1),
+            Some([LABEL_MAX_OFFSET_PX, -LABEL_MAX_OFFSET_PX])
+        );
+        assert_eq!(store.get(&ac2), None);
+
+        assert_eq!(clamp_label_offset([f32::NAN, f32::INFINITY]), [0.0, 0.0]);
+        assert_eq!(clamp_label_offset([-42.5, 18.0]), [-42.5, 18.0]);
+    }
+
+    #[test]
+    fn placed_label_from_offset_tracks_moving_aircraft_and_clamps_to_viewport() {
+        let map = Bounds::new(point(px(0.0), px(0.0)), size(px(800.0), px(600.0)));
+        let dims = label_box_dimensions(px(120.0), true);
+        let offset = [24.0, -56.0];
+
+        let first = placed_label_from_offset(point(px(200.0), px(200.0)), offset, dims, map)
+            .expect("label fits inside map");
+        let second = placed_label_from_offset(point(px(340.0), px(260.0)), offset, dims, map)
+            .expect("label still fits after aircraft moves");
+        assert_eq!(second.origin.x - first.origin.x, px(140.0));
+        assert_eq!(second.origin.y - first.origin.y, px(60.0));
+
+        let edge = placed_label_from_offset(point(px(795.0), px(5.0)), [100.0, -100.0], dims, map)
+            .expect("label near corner clamps inside viewport");
+        assert!(edge.origin.x >= map.origin.x);
+        assert!(edge.origin.y >= map.origin.y);
+        assert!(edge.bottom_right().x <= map.bottom_right().x);
+        assert!(edge.bottom_right().y <= map.bottom_right().y);
+    }
+
+    #[test]
+    fn default_label_placement_falls_back_in_bounds_when_apron_is_crowded() {
+        let map = Bounds::new(point(px(0.0), px(0.0)), size(px(400.0), px(300.0)));
+        let anchor = Bounds::new(point(px(190.0), px(140.0)), size(px(20.0), px(20.0)));
+        let dims = label_box_dimensions(px(100.0), true);
+        let placed = default_label_placement(anchor, dims, px(18.0), map, &[map])
+            .expect("crowded apron should still produce a visible in-bounds label");
+        assert!(map.contains(&placed.origin));
+        assert!(map.contains(&placed.bottom_right()));
+    }
+
+    #[test]
+    fn leader_line_endpoints_connect_aircraft_center_to_facing_label_edge() {
+        let label = Bounds::new(point(px(100.0), px(100.0)), size(px(120.0), px(42.0)));
+
+        // Aircraft directly left of label -> terminates on left edge (x = 100, y = 121).
+        let (start, end) = leader_line_endpoints(point(px(50.0), px(121.0)), label).unwrap();
+        assert_eq!(start, point(px(50.0), px(121.0)));
+        assert!((f32::from(end.x) - 100.0).abs() < 1e-3);
+        assert!((f32::from(end.y) - 121.0).abs() < 1e-3);
+
+        // Aircraft directly below label -> terminates on bottom edge (x = 160, y = 142).
+        let (_, end) = leader_line_endpoints(point(px(160.0), px(200.0)), label).unwrap();
+        assert!((f32::from(end.x) - 160.0).abs() < 1e-3);
+        assert!((f32::from(end.y) - 142.0).abs() < 1e-3);
+
+        // Aircraft diagonally above-right -> terminates strictly on label perimeter.
+        let (_, end) = leader_line_endpoints(point(px(280.0), px(40.0)), label).unwrap();
+        let on_top = (f32::from(end.y) - 100.0).abs() < 1e-3
+            && f32::from(end.x) >= 100.0
+            && f32::from(end.x) <= 220.0;
+        let on_right = (f32::from(end.x) - 220.0).abs() < 1e-3
+            && f32::from(end.y) >= 100.0
+            && f32::from(end.y) <= 142.0;
+        assert!(
+            on_top || on_right,
+            "diagonal edge point {end:?} not on top/right perimeter"
+        );
+
+        // Aircraft inside or on border of label -> no leader line.
+        assert!(leader_line_endpoints(point(px(160.0), px(121.0)), label).is_none());
+        assert!(leader_line_endpoints(point(px(100.0), px(121.0)), label).is_none());
+    }
+
+    #[test]
+    fn label_drag_distinguishes_click_from_drag_and_persists_only_target_aircraft() {
+        let mut store = LabelOffsetStore::default();
+        let ac1 = AircraftId::new("ac_001");
+        let ac2 = AircraftId::new("ac_002");
+
+        // Short click below threshold does not mutate stored offsets.
+        let mut click = LabelDrag::begin(ac1.clone(), point(px(100.0), px(100.0)), [20.0, -30.0]);
+        assert!(click
+            .update(
+                point(px(100.0 + LABEL_DRAG_THRESHOLD_PX - 1.0), px(100.0)),
+                &mut store,
+            )
+            .is_none());
+        assert!(!click.is_dragging());
+        assert_eq!(store.get(&ac1), None);
+        assert_eq!(
+            click.finish(),
+            LabelInteractionOutcome::Clicked(ac1.clone())
+        );
+
+        // Drag crossing threshold latches as Dragged and updates only ac1.
+        let mut drag = LabelDrag::begin(ac1.clone(), point(px(100.0), px(100.0)), [20.0, -30.0]);
+        let updated = drag
+            .update(point(px(130.0), px(85.0)), &mut store)
+            .expect("movement beyond threshold should update offset");
+        assert!(drag.is_dragging());
+        assert_eq!(updated, [50.0, -45.0]);
+        assert_eq!(store.get(&ac1), Some([50.0, -45.0]));
+        assert_eq!(store.get(&ac2), None);
+
+        // Moving back near press origin keeps drag latched instead of turning into a click.
+        let returned = drag
+            .update(point(px(101.0), px(100.0)), &mut store)
+            .expect("latched drag continues tracking");
+        assert_eq!(returned, [21.0, -30.0]);
+        assert_eq!(drag.finish(), LabelInteractionOutcome::Dragged(ac1));
+    }
+
+    #[test]
+    fn hit_test_label_prefers_topmost_painted_label_and_scales_larger_typography() {
+        assert_eq!(LABEL_PRIMARY_FONT_PX, 13.0);
+        assert_eq!(LABEL_SECONDARY_FONT_PX, 12.0);
+
+        let dims = label_box_dimensions(px(110.0), true);
+        let lower = RenderedAircraftLabel {
+            aircraft_id: AircraftId::new("ac_lower"),
+            aircraft_center: point(px(100.0), px(100.0)),
+            bounds: Bounds::new(point(px(120.0), px(100.0)), dims),
+        };
+        let upper = RenderedAircraftLabel {
+            aircraft_id: AircraftId::new("ac_upper"),
+            aircraft_center: point(px(140.0), px(120.0)),
+            bounds: Bounds::new(point(px(150.0), px(110.0)), dims),
+        };
+        let labels = [lower, upper];
+
+        assert_eq!(
+            hit_test_label(&labels, point(px(160.0), px(120.0)))
+                .map(|label| label.aircraft_id.as_str()),
+            Some("ac_upper")
+        );
+        assert_eq!(
+            hit_test_label(&labels, point(px(125.0), px(105.0)))
+                .map(|label| label.aircraft_id.as_str()),
+            Some("ac_lower")
+        );
+        assert!(hit_test_label(&labels, point(px(10.0), px(10.0))).is_none());
     }
 }

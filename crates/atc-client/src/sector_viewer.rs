@@ -1,4 +1,10 @@
-use std::{cell::Cell, fmt::Write as _, path::PathBuf, rc::Rc, sync::Arc};
+use std::{
+    cell::{Cell, RefCell},
+    fmt::Write as _,
+    path::PathBuf,
+    rc::Rc,
+    sync::Arc,
+};
 
 use atc_shared::{
     ids::SessionId,
@@ -105,6 +111,9 @@ pub fn run(path: Option<PathBuf>, scenario_path: Option<PathBuf>) {
                         camera: SectorCamera::default(),
                         canvas_bounds: Rc::default(),
                         drag_from: None,
+                        label_offsets: Rc::default(),
+                        rendered_labels: Rc::default(),
+                        label_drag: None,
                         busy: false,
                         error: None,
                         pending_scenario: scenario_path,
@@ -154,6 +163,9 @@ struct SectorViewer {
     camera: SectorCamera,
     canvas_bounds: Rc<Cell<Bounds<Pixels>>>,
     drag_from: Option<Point<Pixels>>,
+    label_offsets: Rc<RefCell<traffic::LabelOffsetStore>>,
+    rendered_labels: Rc<RefCell<Vec<traffic::RenderedAircraftLabel>>>,
+    label_drag: Option<traffic::LabelDrag>,
     busy: bool,
     error: Option<String>,
     pending_scenario: Option<PathBuf>,
@@ -263,6 +275,7 @@ impl SectorViewer {
                     Ok(sector) => {
                         viewer.sector = Some((file_name, Arc::new(sector)));
                         viewer.scenario = None;
+                        viewer.reset_label_offsets();
                         viewer.select(0, cx);
                         if viewer.joined_student().is_some() {
                             viewer.pending_scenario = None;
@@ -364,6 +377,7 @@ impl SectorViewer {
         self.ws_task = None;
         self.ws_connected = false;
         self.session = None;
+        self.reset_label_offsets();
         let runtime = match &self.http_runtime {
             Ok(runtime) => runtime,
             Err(error) => {
@@ -555,6 +569,7 @@ impl SectorViewer {
                         cx.listener(|viewer, _, _, cx| {
                             viewer.scenario = None;
                             viewer.error = None;
+                            viewer.reset_label_offsets();
                             cx.notify();
                         }),
                     ))
@@ -786,17 +801,82 @@ impl SectorViewer {
         self.fit(cx);
     }
 
+    fn reset_label_offsets(&mut self) {
+        self.label_offsets.borrow_mut().clear();
+        self.rendered_labels.borrow_mut().clear();
+        self.label_drag = None;
+    }
+
     fn fit(&mut self, cx: &mut Context<Self>) {
         self.camera = SectorCamera::default();
         self.drag_from = None;
+        self.label_drag = None;
         cx.notify();
     }
 
-    fn start_pan(&mut self, event: &MouseDownEvent, window: &mut Window, _: &mut Context<Self>) {
+    fn mouse_down_left(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        _: &mut Context<Self>,
+    ) {
         self.focus.focus(window);
+        let hit = {
+            let labels = self.rendered_labels.borrow();
+            traffic::hit_test_label(&labels, event.position).map(|label| {
+                let initial_offset = [
+                    f32::from(label.bounds.origin.x - label.aircraft_center.x),
+                    f32::from(label.bounds.origin.y - label.aircraft_center.y),
+                ];
+                (label.aircraft_id.clone(), initial_offset)
+            })
+        };
+        if let Some((aircraft_id, initial_offset)) = hit {
+            self.drag_from = None;
+            self.label_drag = Some(traffic::LabelDrag::begin(
+                aircraft_id,
+                event.position,
+                initial_offset,
+            ));
+            return;
+        }
+        self.label_drag = None;
         if self.airport_bounds.is_some() {
             self.drag_from = Some(event.position);
         }
+    }
+
+    fn mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if let Some(drag) = self.label_drag.as_mut() {
+            if !event.dragging() {
+                let _ = self.finish_label_drag();
+                return false;
+            }
+            let updated = {
+                let mut offsets = self.label_offsets.borrow_mut();
+                drag.update(event.position, &mut offsets).is_some()
+            };
+            if updated {
+                cx.notify();
+            }
+            return true;
+        }
+        self.pan(event, window, cx);
+        false
+    }
+
+    fn mouse_up_left(&mut self) {
+        let _ = self.finish_label_drag();
+        self.drag_from = None;
+    }
+
+    fn finish_label_drag(&mut self) -> Option<traffic::LabelInteractionOutcome> {
+        self.label_drag.take().map(traffic::LabelDrag::finish)
     }
 
     fn pan(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -916,6 +996,8 @@ impl Render for SectorViewer {
             .map(ToString::to_string);
         let map_bounds = self.airport_bounds;
         let canvas_bounds = Rc::clone(&self.canvas_bounds);
+        let label_offsets = Rc::clone(&self.label_offsets);
+        let rendered_labels = Rc::clone(&self.rendered_labels);
         let camera = self.camera;
         let traffic_source = if let Some(session) = &self.session {
             Some(TrafficSource::Session(Arc::clone(session)))
@@ -929,6 +1011,7 @@ impl Render for SectorViewer {
         let map = canvas(
             move |bounds, _, _| canvas_bounds.set(bounds),
             move |bounds, _, window, cx| {
+                rendered_labels.borrow_mut().clear();
                 if let (Some(sector), Some(map_bounds)) = (&sector, map_bounds) {
                     let airport = &sector.airports[selected];
                     let transform = camera.layout(map_bounds, viewport(bounds));
@@ -950,7 +1033,17 @@ impl Render for SectorViewer {
                         };
                         let traffic =
                             traffic::build_render_items(required_airport, airport, aircraft);
-                        paint_aircraft(traffic, transform, bounds, window, cx);
+                        let offsets = label_offsets.borrow();
+                        let mut painted_labels = rendered_labels.borrow_mut();
+                        paint_aircraft(
+                            traffic,
+                            &offsets,
+                            &mut painted_labels,
+                            transform,
+                            bounds,
+                            window,
+                            cx,
+                        );
                     }
                 }
             },
@@ -1152,12 +1245,12 @@ impl Render for SectorViewer {
                         .min_w_0()
                         .h_full()
                         .overflow_hidden()
-                        .on_mouse_down(MouseButton::Left, cx.listener(Self::start_pan))
-                        .on_mouse_up(MouseButton::Left, cx.listener(|viewer, _, _, _| viewer.drag_from = None))
-                        .on_mouse_up_out(MouseButton::Left, cx.listener(|viewer, _, _, _| viewer.drag_from = None))
+                        .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down_left))
+                        .on_mouse_up(MouseButton::Left, cx.listener(|viewer, _, _, _| viewer.mouse_up_left()))
+                        .on_mouse_up_out(MouseButton::Left, cx.listener(|viewer, _, _, _| viewer.mouse_up_left()))
                         .on_mouse_move(cx.listener(move |viewer, event, window, cx| {
-                            viewer.pan(event, window, cx);
-                            if anchors_visible && !event.dragging() {
+                            let dragging_label = viewer.mouse_move(event, window, cx);
+                            if !dragging_label && anchors_visible && !event.dragging() {
                                 cx.notify();
                             }
                         }))
@@ -1188,9 +1281,16 @@ impl Render for SectorViewer {
             )
             .when(self.sector.is_some(), |root| {
                 root.child(
-                    div().px_3().py_1().flex_shrink_0().bg(rgb(PANEL)).border_t_1()
-                        .border_color(rgb(BORDER)).text_xs().text_color(rgb(MUTED))
-                        .child("Drag or Shift+arrows to pan · Scroll or +/− to zoom · ↑/↓ to change airport"),
+                    div()
+                        .px_3()
+                        .py_1()
+                        .flex_shrink_0()
+                        .bg(rgb(PANEL))
+                        .border_t_1()
+                        .border_color(rgb(BORDER))
+                        .text_xs()
+                        .text_color(rgb(MUTED))
+                        .child(status_bar_hint(is_student)),
                 )
             })
     }
@@ -1219,6 +1319,15 @@ fn apply_cached_event(
                 .is_some_and(|existing| Arc::make_mut(existing).apply_event(&other));
             (changed, None)
         }
+    }
+}
+
+#[must_use]
+const fn status_bar_hint(is_student: bool) -> &'static str {
+    if is_student {
+        "Drag labels to reposition · Drag to pan · Scroll to zoom"
+    } else {
+        "Drag labels to reposition · Drag or Shift+arrows to pan · Scroll or +/− to zoom · ↑/↓ to change airport"
     }
 }
 
@@ -1423,12 +1532,41 @@ fn anchor_tooltip(anchor: &Anchor) -> String {
 
 fn paint_aircraft<'a>(
     traffic: impl Iterator<Item = traffic::TrafficRenderItem<'a>>,
+    label_offsets: &traffic::LabelOffsetStore,
+    rendered_labels: &mut Vec<traffic::RenderedAircraftLabel>,
     transform: SectorTransform,
     bounds: Bounds<Pixels>,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let visible: Vec<_> = traffic
+    let font = window.text_style().font();
+    let shape = |text: String, font_size: Pixels, text_color: gpui::Rgba| {
+        let run = TextRun {
+            len: text.len(),
+            font: font.clone(),
+            color: text_color.into(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        window
+            .text_system()
+            .shape_line(text.into(), font_size, &[run], None)
+    };
+
+    struct PreparedAircraft<'a> {
+        item: traffic::TrafficRenderItem<'a>,
+        center: Point<Pixels>,
+        vertices: [Point<Pixels>; silhouettes::SILHOUETTE_VERTEX_COUNT],
+        silhouette_bounds: Bounds<Pixels>,
+        color: gpui::Rgba,
+        top: gpui::ShapedLine,
+        bottom: Option<gpui::ShapedLine>,
+        dimensions: Size<Pixels>,
+        label: Option<Bounds<Pixels>>,
+    }
+
+    let mut prepared: Vec<PreparedAircraft<'a>> = traffic
         .filter_map(|item| {
             let projected = silhouettes::project(
                 item.aircraft_model(),
@@ -1439,81 +1577,136 @@ fn paint_aircraft<'a>(
             let vertices =
                 projected.map(|[x, y]| bounds.origin + point(px(x as f32), px(y as f32)));
             let silhouette_bounds = polygon_bounds(&vertices, px(1.0));
-            bounds
-                .intersects(&silhouette_bounds)
-                .then_some((item, vertices, silhouette_bounds))
+            if !bounds.intersects(&silhouette_bounds) {
+                return None;
+            }
+            let [cx_px, cy_px] = transform.project(item.position_m);
+            let center = bounds.origin + point(px(cx_px as f32), px(cy_px as f32));
+            let color = rgb(item.accent_rgb);
+            let (first_line, second_line) = item.label_lines();
+            let top = shape(first_line, px(traffic::LABEL_PRIMARY_FONT_PX), color);
+            let bottom = (!second_line.is_empty())
+                .then(|| shape(second_line, px(traffic::LABEL_SECONDARY_FONT_PX), rgb(TEXT)));
+            let text_width = bottom
+                .as_ref()
+                .map_or(top.width, |line| top.width.max(line.width));
+            let dimensions = traffic::label_box_dimensions(text_width, bottom.is_some());
+            Some(PreparedAircraft {
+                item,
+                center,
+                vertices,
+                silhouette_bounds,
+                color,
+                top,
+                bottom,
+                dimensions,
+                label: None,
+            })
         })
         .collect();
-    if visible.is_empty() {
+    if prepared.is_empty() {
         return;
     }
-    let mut occupied = Vec::with_capacity(visible.len() * 2);
-    occupied.extend(
-        visible
-            .iter()
-            .map(|(_, _, silhouette_bounds)| *silhouette_bounds),
-    );
-    let font = window.text_style().font();
-    for (item, vertices, silhouette_bounds) in visible {
-        let color = rgb(item.accent_rgb);
-        paint_closed_polygon(&vertices, color, rgb(MAP), px(1.0), window);
 
-        let (first_line, second_line) = item.label_lines();
-        let shape = |text: String, font_size, text_color: gpui::Rgba| {
-            let run = TextRun {
-                len: text.len(),
-                font: font.clone(),
-                color: text_color.into(),
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            };
-            window
-                .text_system()
-                .shape_line(text.into(), font_size, &[run], None)
-        };
-        let top = shape(first_line, px(11.0), color);
-        let bottom = (!second_line.is_empty()).then(|| shape(second_line, px(10.0), rgb(TEXT)));
-        let line_height = px(12.0);
-        let text_width = bottom
-            .as_ref()
-            .map_or(top.width, |line| top.width.max(line.width));
-        let dimensions = size(
-            text_width + px(11.0),
-            if bottom.is_some() {
-                line_height * 2.0 + px(4.0)
-            } else {
-                line_height + px(4.0)
-            },
-        );
-        let Some(label) =
-            traffic_label_placement(silhouette_bounds, dimensions, px(4.0), bounds, &occupied)
-        else {
+    let mut occupied = Vec::with_capacity(prepared.len() * 2);
+    occupied.extend(prepared.iter().map(|entry| entry.silhouette_bounds));
+
+    // Place user-positioned labels first so auto-placed labels stay clear of them.
+    if !label_offsets.is_empty() {
+        for entry in &mut prepared {
+            if let Some(offset) = label_offsets.get(entry.item.aircraft_id()) {
+                if let Some(label) =
+                    traffic::placed_label_from_offset(entry.center, offset, entry.dimensions, bounds)
+                {
+                    occupied.push(label);
+                    entry.label = Some(label);
+                }
+            }
+        }
+    }
+    for entry in &mut prepared {
+        if entry.label.is_none() {
+            if let Some(label) = traffic::default_label_placement(
+                entry.silhouette_bounds,
+                entry.dimensions,
+                px(traffic::LABEL_DEFAULT_GAP_PX),
+                bounds,
+                &occupied,
+            ) {
+                occupied.push(label);
+                entry.label = Some(label);
+            }
+        }
+    }
+
+    // 1. Paint all leader lines beneath silhouettes and label boxes in a single stroke batch.
+    let mut leaders = PathBuilder::stroke(px(1.0));
+    let mut has_leaders = false;
+    for entry in &prepared {
+        if let Some(label) = entry.label {
+            if let Some((start, end)) = traffic::leader_line_endpoints(entry.center, label) {
+                leaders.move_to(start);
+                leaders.line_to(end);
+                has_leaders = true;
+            }
+        }
+    }
+    if has_leaders {
+        if let Ok(path) = leaders.build() {
+            window.paint_path(path, gpui::rgba(0xa3ad_aac8));
+        }
+    }
+
+    // 2. Paint aircraft silhouettes on top of leader lines.
+    for entry in &prepared {
+        paint_closed_polygon(&entry.vertices, entry.color, rgb(MAP), px(1.0), window);
+    }
+
+    // 3. Paint aircraft labels on top and record hit areas in paint order.
+    let primary_line_height = px(traffic::LABEL_PRIMARY_LINE_HEIGHT_PX);
+    let secondary_line_height = px(traffic::LABEL_SECONDARY_LINE_HEIGHT_PX);
+    let secondary_y_offset =
+        px(traffic::LABEL_PRIMARY_LINE_HEIGHT_PX + traffic::LABEL_LINE_GAP_PX);
+    for entry in prepared {
+        let Some(label) = entry.label else {
             continue;
         };
-        occupied.push(label);
         window.paint_quad(
-            fill(label, gpui::rgba(0x101617f5))
+            fill(label, gpui::rgba(0x171a_1bf2))
                 .border_widths(px(1.0))
                 .border_color(rgb(BORDER)),
         );
         window.paint_quad(fill(
             Bounds::new(
                 label.origin + point(px(1.0), px(1.0)),
-                size(px(2.0), label.size.height - px(2.0)),
+                size(
+                    px(traffic::LABEL_ACCENT_WIDTH_PX),
+                    label.size.height - px(2.0),
+                ),
             ),
-            color,
+            entry.color,
         ));
-        let text_origin = label.origin + point(px(6.0), px(2.0));
-        let _ = top.paint(text_origin, line_height, window, cx);
-        if let Some(bottom) = bottom {
+        let text_origin = label.origin
+            + point(
+                px(traffic::LABEL_TEXT_LEFT_INSET_PX),
+                px(traffic::LABEL_TEXT_VERTICAL_PAD_PX),
+            );
+        let _ = entry
+            .top
+            .paint(text_origin, primary_line_height, window, cx);
+        if let Some(bottom) = entry.bottom {
             let _ = bottom.paint(
-                text_origin + point(px(0.0), line_height),
-                line_height,
+                text_origin + point(px(0.0), secondary_y_offset),
+                secondary_line_height,
                 window,
                 cx,
             );
         }
+        rendered_labels.push(traffic::RenderedAircraftLabel {
+            aircraft_id: entry.item.aircraft_id().clone(),
+            aircraft_center: entry.center,
+            bounds: label,
+        });
     }
 }
 
@@ -1770,51 +1963,6 @@ fn paint_labels(
     }
 }
 
-fn traffic_label_placement(
-    anchor_bounds: Bounds<Pixels>,
-    dimensions: Size<Pixels>,
-    gap: Pixels,
-    map: Bounds<Pixels>,
-    occupied: &[Bounds<Pixels>],
-) -> Option<Bounds<Pixels>> {
-    if dimensions.height > map.size.height || dimensions.width > map.size.width {
-        return None;
-    }
-    let center = anchor_bounds.center();
-    let half_w = dimensions.width / 2.0;
-    let half_h = dimensions.height / 2.0;
-    let cx = center
-        .x
-        .clamp(map.origin.x + half_w, map.bottom_right().x - half_w)
-        - half_w;
-    let cy = center
-        .y
-        .clamp(map.origin.y + half_h, map.bottom_right().y - half_h)
-        - half_h;
-    let right_x = anchor_bounds.right() + gap;
-    let left_x = anchor_bounds.left() - gap - dimensions.width;
-    let above_y = anchor_bounds.top() - gap - dimensions.height;
-    let below_y = anchor_bounds.bottom() + gap;
-
-    [
-        point(right_x, cy),
-        point(left_x, cy),
-        point(cx, above_y),
-        point(cx, below_y),
-        point(right_x, above_y),
-        point(left_x, above_y),
-        point(right_x, below_y),
-        point(left_x, below_y),
-    ]
-    .into_iter()
-    .map(|origin| Bounds::new(origin, dimensions))
-    .find(|candidate| {
-        map.contains(&candidate.origin)
-            && map.contains(&candidate.bottom_right())
-            && !occupied.iter().any(|other| candidate.intersects(other))
-    })
-}
-
 fn label_placement(
     anchor: Point<Pixels>,
     dimensions: Size<Pixels>,
@@ -1909,7 +2057,7 @@ mod tests {
 
         let mut placed = Vec::new();
         for anchor in anchors {
-            let label = traffic_label_placement(anchor, dimensions, px(3.), map, &occupied)
+            let label = traffic::default_label_placement(anchor, dimensions, px(3.), map, &occupied)
                 .expect("adjacent parked aircraft should each receive a non-overlapping label");
             for existing in &occupied {
                 assert!(!label.intersects(existing));
@@ -1924,7 +2072,7 @@ mod tests {
     fn traffic_label_clears_large_zoomed_in_silhouette_bounds() {
         let map = Bounds::new(point(px(0.), px(0.)), size(px(800.), px(600.)));
         let b77w_bounds = Bounds::new(point(px(363.), px(267.)), size(px(74.), px(66.)));
-        let label = traffic_label_placement(
+        let label = traffic::default_label_placement(
             b77w_bounds,
             size(px(108.), px(28.)),
             px(4.),
@@ -2084,6 +2232,15 @@ mod tests {
             .next()
             .expect("student session still produces aircraft render items");
         assert_eq!(item.aircraft_model(), atc_shared::AircraftModel::B737);
+    }
+
+    #[test]
+    fn status_bar_hint_reflects_local_label_dragging_for_both_roles() {
+        assert_eq!(
+            status_bar_hint(true),
+            "Drag labels to reposition · Drag to pan · Scroll to zoom"
+        );
+        assert!(status_bar_hint(false).contains("Drag labels to reposition"));
     }
 
     #[test]
