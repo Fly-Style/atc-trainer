@@ -6,6 +6,7 @@ use atc_shared::{
 };
 use gpui::{point, px, size, Bounds, Pixels, Point, Size};
 
+use super::silhouettes::SILHOUETTE_VERTEX_COUNT;
 use crate::aurora::{self, Airport};
 
 /// Typography, padding, and interaction constants for aircraft labels (both roles).
@@ -165,6 +166,66 @@ pub struct RenderedAircraftLabel {
     pub aircraft_id: AircraftId,
     pub aircraft_center: Point<Pixels>,
     pub bounds: Bounds<Pixels>,
+}
+
+pub(super) struct RenderedAircraftMarker {
+    pub aircraft_id: AircraftId,
+    pub bounds: Bounds<Pixels>,
+    pub vertices: [Point<Pixels>; SILHOUETTE_VERTEX_COUNT],
+    pub vertex_count: usize,
+}
+
+impl RenderedAircraftMarker {
+    fn contains(&self, position: Point<Pixels>) -> bool {
+        if !self.bounds.contains(&position) {
+            return false;
+        }
+        let vertices = &self.vertices[..self.vertex_count];
+        let mut inside = false;
+        for (&start, &end) in vertices.iter().zip(vertices.iter().cycle().skip(1)) {
+            let offset = position - start;
+            let edge = end - start;
+            let (x, y) = (f32::from(offset.x), f32::from(offset.y));
+            let (dx, dy) = (f32::from(edge.x), f32::from(edge.y));
+            let length_squared = dx * dx + dy * dy;
+            if length_squared > 0.0 {
+                let along = ((x * dx + y * dy) / length_squared).clamp(0.0, 1.0);
+                // Include the half-pixel outline used when painting the marker.
+                if (x - along * dx).powi(2) + (y - along * dy).powi(2) <= 0.25 {
+                    return true;
+                }
+            }
+            if (start.y > position.y) != (end.y > position.y) && x < y * dx / dy {
+                inside = !inside;
+            }
+        }
+        inside
+    }
+}
+
+pub(super) enum AircraftHit<'a> {
+    Label(&'a RenderedAircraftLabel),
+    Silhouette(&'a AircraftId),
+}
+
+#[derive(Default)]
+pub(super) struct TrafficLayout {
+    pub label_offsets: LabelOffsetStore,
+    pub labels: Vec<RenderedAircraftLabel>,
+    pub markers: Vec<RenderedAircraftMarker>,
+}
+
+impl TrafficLayout {
+    pub fn hit_test(&self, position: Point<Pixels>) -> Option<AircraftHit<'_>> {
+        if let Some(label) = hit_test_label(&self.labels, position) {
+            return Some(AircraftHit::Label(label));
+        }
+        self.markers
+            .iter()
+            .rev()
+            .find(|marker| marker.contains(position))
+            .map(|marker| AircraftHit::Silhouette(&marker.aircraft_id))
+    }
 }
 
 /// Returns the topmost painted label containing `position`, respecting paint order.
@@ -327,6 +388,11 @@ pub enum LabelInteractionOutcome {
     Dragged(AircraftId),
 }
 
+pub(super) fn crossed_drag_threshold(start: Point<Pixels>, position: Point<Pixels>) -> bool {
+    let delta = position - start;
+    f32::from(delta.x).hypot(delta.y.into()) >= LABEL_DRAG_THRESHOLD_PX
+}
+
 /// Tracks an in-progress left-button interaction on an aircraft label, distinguishing a short
 /// click from a drag using [`LABEL_DRAG_THRESHOLD_PX`].
 #[derive(Debug, Clone, PartialEq)]
@@ -364,12 +430,12 @@ impl LabelDrag {
         current_position: Point<Pixels>,
         offsets: &mut LabelOffsetStore,
     ) -> Option<[f32; 2]> {
-        let dx = f32::from(current_position.x - self.press_position.x);
-        let dy = f32::from(current_position.y - self.press_position.y);
-        if !self.dragging && dx.hypot(dy) < LABEL_DRAG_THRESHOLD_PX {
+        if !self.dragging && !crossed_drag_threshold(self.press_position, current_position) {
             return None;
         }
         self.dragging = true;
+        let dx = f32::from(current_position.x - self.press_position.x);
+        let dy = f32::from(current_position.y - self.press_position.y);
         let next = [self.initial_offset[0] + dx, self.initial_offset[1] + dy];
         Some(offsets.set(&self.aircraft_id, next))
     }
@@ -652,5 +718,50 @@ mod tests {
             Some("ac_lower")
         );
         assert!(hit_test_label(&labels, point(px(10.0), px(10.0))).is_none());
+    }
+
+    #[test]
+    fn aircraft_hit_test_prefers_a_label_over_an_overlapping_silhouette() {
+        use super::{AircraftHit, RenderedAircraftMarker, TrafficLayout, SILHOUETTE_VERTEX_COUNT};
+
+        let label_id = AircraftId::new("label");
+        let marker_id = AircraftId::new("marker");
+        let vertex = |x, y| point(px(x), px(y));
+        let mut vertices = [vertex(0.0, 0.0); SILHOUETTE_VERTEX_COUNT];
+        vertices[..5].copy_from_slice(&[
+            vertex(60.0, 25.0),
+            vertex(65.0, 29.0),
+            vertex(65.0, 35.0),
+            vertex(55.0, 35.0),
+            vertex(55.0, 29.0),
+        ]);
+        let layout = TrafficLayout {
+            labels: vec![RenderedAircraftLabel {
+                aircraft_id: label_id.clone(),
+                aircraft_center: point(px(5.0), px(5.0)),
+                bounds: Bounds::new(point(px(20.0), px(20.0)), size(px(39.0), px(20.0))),
+            }],
+            markers: vec![RenderedAircraftMarker {
+                aircraft_id: marker_id.clone(),
+                bounds: Bounds::new(point(px(55.0), px(25.0)), size(px(10.0), px(10.0))),
+                vertices,
+                vertex_count: 5,
+            }],
+            ..TrafficLayout::default()
+        };
+        assert!(matches!(
+            layout.hit_test(point(px(58.0), px(30.0))),
+            Some(AircraftHit::Label(label)) if label.aircraft_id == label_id
+        ));
+        assert!(matches!(
+            layout.hit_test(point(px(63.0), px(30.0))),
+            Some(AircraftHit::Silhouette(id)) if id == &marker_id
+        ));
+        assert!(layout.hit_test(point(px(80.0), px(80.0))).is_none());
+        assert!(layout.hit_test(point(px(64.0), px(26.0))).is_none());
+        assert!(matches!(
+            layout.hit_test(point(px(60.0), px(25.0))),
+            Some(AircraftHit::Silhouette(id)) if id == &marker_id
+        ));
     }
 }
