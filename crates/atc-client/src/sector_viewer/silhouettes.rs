@@ -4,9 +4,10 @@
 //! Above [`SILHOUETTE_BREAKPOINT_PX`], aircraft render as exact metric-scale 20-vertex top-down
 //! silhouettes rotated clockwise from true north. Once zoomed out past the readability breakpoint,
 //! they switch to a non-scalable screen-space directional pentagon (square body with its nose edge
-//! replaced by a pointed `^` apex) rotated along `heading_deg`.
+//! replaced by a pointed `^` apex) sized by wake category (`L`, `M`, `H`/`J`) and rotated along
+//! `heading_deg`.
 
-use atc_shared::aircraft::AircraftModel;
+use atc_shared::aircraft::{AircraftModel, WakeTurbulenceCategory};
 
 use crate::sector_camera::SectorTransform;
 
@@ -22,11 +23,17 @@ pub const SILHOUETTE_VERTEX_COUNT: usize = (HALF_VERTEX_COUNT - 1) * 2;
 /// Number of vertices in the zoomed-out directional pentagon marker.
 pub const PENTAGON_VERTEX_COUNT: usize = 5;
 
-/// Screen-space width (px) of the non-scalable directional pentagon body.
-pub const PENTAGON_WIDTH_PX: f64 = 10.0;
+/// Screen-space width and length (px) of the non-scalable Heavy (`H`/`J`) directional pentagon.
+pub const PENTAGON_HEAVY_WIDTH_PX: f64 = 10.0;
+pub const PENTAGON_HEAVY_LENGTH_PX: f64 = 12.0;
 
-/// Screen-space nose-to-tail length (px) of the non-scalable directional pentagon.
-pub const PENTAGON_LENGTH_PX: f64 = 12.0;
+/// Screen-space width and length (px) of the non-scalable Medium (`M`) directional pentagon.
+pub const PENTAGON_MEDIUM_WIDTH_PX: f64 = 8.0;
+pub const PENTAGON_MEDIUM_LENGTH_PX: f64 = 10.0;
+
+/// Screen-space width and length (px) of the non-scalable Light (`L`) directional pentagon.
+pub const PENTAGON_LIGHT_WIDTH_PX: f64 = 6.0;
+pub const PENTAGON_LIGHT_LENGTH_PX: f64 = 8.0;
 
 /// Visual marker shape selected for an aircraft at the active camera zoom.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,6 +70,11 @@ pub trait AircraftSilhouette: Copy {
     #[must_use]
     fn contour(self) -> &'static [[f64; 2]; SILHOUETTE_VERTEX_COUNT];
 
+    /// Fixed screen-space pentagon contour (`[right_px, forward_px]`) used below
+    /// [`SILHOUETTE_BREAKPOINT_PX`], sized by aircraft wake category.
+    #[must_use]
+    fn pentagon_contour(self) -> &'static [[f64; 2]; PENTAGON_VERTEX_COUNT];
+
     /// Returns `true` when the aircraft's natural metric extent at `pixels_per_meter` is smaller
     /// than [`SILHOUETTE_BREAKPOINT_PX`] and should render as a fixed-size directional pentagon.
     #[must_use]
@@ -83,6 +95,14 @@ impl AircraftSilhouette for AircraftModel {
         match self {
             Self::C172 => &PROP_CONTOUR,
             Self::B737 | Self::A320 | Self::B77W => &JET_CONTOUR,
+        }
+    }
+
+    fn pentagon_contour(self) -> &'static [[f64; 2]; PENTAGON_VERTEX_COUNT] {
+        match self.wake_category() {
+            WakeTurbulenceCategory::Light => &LIGHT_PENTAGON_PX,
+            WakeTurbulenceCategory::Medium => &MEDIUM_PENTAGON_PX,
+            WakeTurbulenceCategory::Heavy | WakeTurbulenceCategory::Super => &HEAVY_PENTAGON_PX,
         }
     }
 
@@ -123,7 +143,7 @@ pub(crate) fn project(
 ) -> ProjectedMarker {
     if model.uses_pentagon(transform.pixels_per_meter()) {
         let center_px = transform.project(center_m);
-        let pentagon = pentagon_screen_polygon(center_px, heading_deg);
+        let pentagon = pentagon_screen_polygon(model, center_px, heading_deg);
         let mut vertices = [[0.0; 2]; SILHOUETTE_VERTEX_COUNT];
         vertices[..PENTAGON_VERTEX_COUNT].copy_from_slice(&pentagon);
         ProjectedMarker {
@@ -143,15 +163,16 @@ pub(crate) fn project(
     }
 }
 
-/// Builds the non-scalable screen-space directional pentagon (`[x, y]` px, `+y` down) centered at
-/// `center_px` and rotated clockwise from true north (`-y`) by `heading_deg`.
+/// Builds the non-scalable screen-space directional pentagon (`[x, y]` px, `+y` down) for `model`,
+/// centered at `center_px` and rotated clockwise from true north (`-y`) by `heading_deg`.
 #[must_use]
 pub fn pentagon_screen_polygon(
+    model: impl AircraftSilhouette,
     center_px: [f64; 2],
     heading_deg: f64,
 ) -> [[f64; 2]; PENTAGON_VERTEX_COUNT] {
     let (sin_h, cos_h) = heading_sin_cos(heading_deg);
-    PENTAGON_CONTOUR_PX.map(|[right_px, forward_px]| {
+    model.pentagon_contour().map(|[right_px, forward_px]| {
         [
             center_px[0] + right_px * cos_h + forward_px * sin_h,
             center_px[1] + right_px * sin_h - forward_px * cos_h,
@@ -168,6 +189,31 @@ fn heading_sin_cos(heading_deg: f64) -> (f64, f64) {
     };
     heading_rad.sin_cos()
 }
+
+/// Builds a centered screen-space directional pentagon (`[right_px, forward_px]`): square body
+/// with its forward edge replaced by a 45° `^` nose apex.
+const fn pentagon_contour_for_size(
+    width_px: f64,
+    length_px: f64,
+) -> [[f64; 2]; PENTAGON_VERTEX_COUNT] {
+    let half_w = width_px / 2.0;
+    let half_l = length_px / 2.0;
+    let shoulder = half_l - half_w;
+    [
+        [0.0, half_l],       // nose apex (^)
+        [half_w, shoulder],  // front-right shoulder
+        [half_w, -half_l],   // rear-right corner
+        [-half_w, -half_l],  // rear-left corner
+        [-half_w, shoulder], // front-left shoulder
+    ]
+}
+
+const HEAVY_PENTAGON_PX: [[f64; 2]; PENTAGON_VERTEX_COUNT] =
+    pentagon_contour_for_size(PENTAGON_HEAVY_WIDTH_PX, PENTAGON_HEAVY_LENGTH_PX);
+const MEDIUM_PENTAGON_PX: [[f64; 2]; PENTAGON_VERTEX_COUNT] =
+    pentagon_contour_for_size(PENTAGON_MEDIUM_WIDTH_PX, PENTAGON_MEDIUM_LENGTH_PX);
+const LIGHT_PENTAGON_PX: [[f64; 2]; PENTAGON_VERTEX_COUNT] =
+    pentagon_contour_for_size(PENTAGON_LIGHT_WIDTH_PX, PENTAGON_LIGHT_LENGTH_PX);
 
 /// Mirrors a nose-to-tail starboard half-contour (`[right_frac, forward_frac]`) across the
 /// centerline at compile time into a symmetric closed polygon.
@@ -189,17 +235,6 @@ const fn mirror_starboard_contour(
     }
     polygon
 }
-
-/// Fixed screen-space pentagon (`[right_px, forward_px]`): a 10 px wide square body with its
-/// forward edge replaced by a 45° `^` nose apex (total length 12 px, slightly larger than anchor
-/// dots/diamonds).
-const PENTAGON_CONTOUR_PX: [[f64; 2]; PENTAGON_VERTEX_COUNT] = [
-    [0.0, 6.5],   // nose apex (^)
-    [5.0, 1.5],   // front-right shoulder
-    [5.0, -5.5],  // rear-right corner
-    [-5.0, -5.5], // rear-left corner
-    [-5.0, 1.5],  // front-left shoulder
-];
 
 const JET_CONTOUR: [[f64; 2]; SILHOUETTE_VERTEX_COUNT] = mirror_starboard_contour(&[
     [0.0, 0.50],    // nose tip
@@ -276,17 +311,34 @@ mod tests {
     }
 
     #[test]
-    fn switches_to_fixed_size_directional_pentagon_below_breakpoint() {
+    fn switches_to_category_sized_non_scalable_pentagon_below_breakpoint() {
         let overview_bounds =
-            MapBounds::from_points([[-2000.0, -2000.0], [2000.0, 2000.0]]).unwrap();
+            MapBounds::from_points([[-3000.0, -3000.0], [3000.0, 3000.0]]).unwrap();
         let overview = SectorCamera::default().layout(overview_bounds, [800.0, 800.0]);
-        let medium_bounds = MapBounds::from_points([[-800.0, -800.0], [800.0, 800.0]]).unwrap();
+        let medium_bounds = MapBounds::from_points([[-1500.0, -1500.0], [1500.0, 1500.0]]).unwrap();
         let medium = SectorCamera::default().layout(medium_bounds, [800.0, 800.0]);
 
-        for model in [
-            AircraftModel::C172,
-            AircraftModel::A320,
-            AircraftModel::B737,
+        for (model, expected_w, expected_h) in [
+            (
+                AircraftModel::C172,
+                PENTAGON_LIGHT_WIDTH_PX,
+                PENTAGON_LIGHT_LENGTH_PX,
+            ),
+            (
+                AircraftModel::A320,
+                PENTAGON_MEDIUM_WIDTH_PX,
+                PENTAGON_MEDIUM_LENGTH_PX,
+            ),
+            (
+                AircraftModel::B737,
+                PENTAGON_MEDIUM_WIDTH_PX,
+                PENTAGON_MEDIUM_LENGTH_PX,
+            ),
+            (
+                AircraftModel::B77W,
+                PENTAGON_HEAVY_WIDTH_PX,
+                PENTAGON_HEAVY_LENGTH_PX,
+            ),
         ] {
             let far = project(model, [0.0, 0.0], 0.0, overview);
             let mid = project(model, [0.0, 0.0], 0.0, medium);
@@ -298,11 +350,17 @@ mod tests {
             // Non-scalable: identical screen-space width & length across zoom levels.
             let [far_w, far_h] = bounding_size(far.vertices());
             let [mid_w, mid_h] = bounding_size(mid.vertices());
-            assert!((far_w - PENTAGON_WIDTH_PX).abs() < 1e-6);
-            assert!((far_h - PENTAGON_LENGTH_PX).abs() < 1e-6);
-            assert!((mid_w - PENTAGON_WIDTH_PX).abs() < 1e-6);
-            assert!((mid_h - PENTAGON_LENGTH_PX).abs() < 1e-6);
+            assert!((far_w - expected_w).abs() < 1e-6);
+            assert!((far_h - expected_h).abs() < 1e-6);
+            assert!((mid_w - expected_w).abs() < 1e-6);
+            assert!((mid_h - expected_h).abs() < 1e-6);
         }
+
+        // Verify strict 2 px step down from Heavy -> Medium -> Light.
+        assert_eq!(PENTAGON_HEAVY_WIDTH_PX - PENTAGON_MEDIUM_WIDTH_PX, 2.0);
+        assert_eq!(PENTAGON_MEDIUM_WIDTH_PX - PENTAGON_LIGHT_WIDTH_PX, 2.0);
+        assert_eq!(PENTAGON_HEAVY_LENGTH_PX - PENTAGON_MEDIUM_LENGTH_PX, 2.0);
+        assert_eq!(PENTAGON_MEDIUM_LENGTH_PX - PENTAGON_LIGHT_LENGTH_PX, 2.0);
     }
 
     #[test]
@@ -388,7 +446,7 @@ mod tests {
         assert!(model.uses_pentagon(-1.0));
         let poly = model.world_polygon([10.0, 20.0], f64::NAN);
         assert!(poly.iter().all(|[x, y]| x.is_finite() && y.is_finite()));
-        let pent = pentagon_screen_polygon([100.0, 200.0], f64::NAN);
+        let pent = pentagon_screen_polygon(model, [100.0, 200.0], f64::NAN);
         assert!(pent.iter().all(|[x, y]| x.is_finite() && y.is_finite()));
     }
 }
