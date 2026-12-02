@@ -1,20 +1,61 @@
-//! Metric-scale top-down silhouette rendering for [`AircraftModel`].
+//! Metric-scale top-down silhouette rendering and zoomed-out directional pentagon fallback for
+//! [`AircraftModel`].
 //!
-//! Specializes [`AircraftSilhouette`] for the domain's [`AircraftModel`] enum, pairing each
-//! aircraft with a compile-time mirrored normalized contour, clockwise true-north rotation,
-//! and camera projection with a [`MIN_SILHOUETTE_PX`] zoomed-out readability floor.
+//! Above [`SILHOUETTE_BREAKPOINT_PX`], aircraft render as exact metric-scale 20-vertex top-down
+//! silhouettes rotated clockwise from true north. Once zoomed out past the readability breakpoint,
+//! they switch to a non-scalable screen-space directional pentagon (square body with its nose edge
+//! replaced by a pointed `^` apex) rotated along `heading_deg`.
 
 use atc_shared::aircraft::AircraftModel;
 
 use crate::sector_camera::SectorTransform;
 
-/// Minimum screen-space major extent (px) when zoomed out so small aircraft remain visible.
-pub const MIN_SILHOUETTE_PX: f64 = 8.0;
+/// Minimum natural screen-space major extent (px) required to render the detailed metric
+/// silhouette; below this breakpoint, aircraft render as a fixed-size directional pentagon.
+pub const SILHOUETTE_BREAKPOINT_PX: f64 = 24.0;
 
 const HALF_VERTEX_COUNT: usize = 11;
 
 /// Number of vertices in a closed top-down aircraft silhouette polygon.
 pub const SILHOUETTE_VERTEX_COUNT: usize = (HALF_VERTEX_COUNT - 1) * 2;
+
+/// Number of vertices in the zoomed-out directional pentagon marker.
+pub const PENTAGON_VERTEX_COUNT: usize = 5;
+
+/// Screen-space width (px) of the non-scalable directional pentagon body.
+pub const PENTAGON_WIDTH_PX: f64 = 10.0;
+
+/// Screen-space nose-to-tail length (px) of the non-scalable directional pentagon.
+pub const PENTAGON_LENGTH_PX: f64 = 12.0;
+
+/// Visual marker shape selected for an aircraft at the active camera zoom.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MarkerKind {
+    /// Exact metric-scale 20-vertex top-down aircraft silhouette.
+    Silhouette,
+    /// Fixed screen-size directional pentagon (square base + pointed `^` nose).
+    Pentagon,
+}
+
+/// Stack-allocated projected screen-space polygon for a single aircraft.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ProjectedMarker {
+    vertices: [[f64; 2]; SILHOUETTE_VERTEX_COUNT],
+    len: usize,
+    kind: MarkerKind,
+}
+
+impl ProjectedMarker {
+    #[must_use]
+    pub fn vertices(&self) -> &[[f64; 2]] {
+        &self.vertices[..self.len]
+    }
+
+    #[must_use]
+    pub const fn kind(&self) -> MarkerKind {
+        self.kind
+    }
+}
 
 /// Specialized top-down silhouette geometry for a supported aircraft model.
 pub trait AircraftSilhouette: Copy {
@@ -22,19 +63,18 @@ pub trait AircraftSilhouette: Copy {
     #[must_use]
     fn contour(self) -> &'static [[f64; 2]; SILHOUETTE_VERTEX_COUNT];
 
-    /// Uniform world-space scale multiplier that enforces [`MIN_SILHOUETTE_PX`] when zoomed out
-    /// and returns `1.0` (exact metric scale) otherwise.
+    /// Returns `true` when the aircraft's natural metric extent at `pixels_per_meter` is smaller
+    /// than [`SILHOUETTE_BREAKPOINT_PX`] and should render as a fixed-size directional pentagon.
     #[must_use]
-    fn scale_for_zoom(self, pixels_per_meter: f64) -> f64;
+    fn uses_pentagon(self, pixels_per_meter: f64) -> bool;
 
-    /// Build the closed top-down polygon in local airport `[east, north]` metres, rotated
-    /// clockwise from true north by `heading_deg`.
+    /// Build the closed exact-metric top-down polygon in local airport `[east, north]` metres,
+    /// rotated clockwise from true north by `heading_deg`.
     #[must_use]
     fn world_polygon(
         self,
         center_m: [f64; 2],
         heading_deg: f64,
-        scale: f64,
     ) -> [[f64; 2]; SILHOUETTE_VERTEX_COUNT];
 }
 
@@ -46,42 +86,24 @@ impl AircraftSilhouette for AircraftModel {
         }
     }
 
-    fn scale_for_zoom(self, pixels_per_meter: f64) -> f64 {
+    fn uses_pentagon(self, pixels_per_meter: f64) -> bool {
         if !pixels_per_meter.is_finite() || pixels_per_meter <= 0.0 {
-            return 1.0;
+            return true;
         }
-        let natural_px = self.dimensions().max_extent_m() * pixels_per_meter;
-        if natural_px < MIN_SILHOUETTE_PX {
-            MIN_SILHOUETTE_PX / natural_px
-        } else {
-            1.0
-        }
+        self.dimensions().max_extent_m() * pixels_per_meter < SILHOUETTE_BREAKPOINT_PX
     }
 
     fn world_polygon(
         self,
         center_m: [f64; 2],
         heading_deg: f64,
-        scale: f64,
     ) -> [[f64; 2]; SILHOUETTE_VERTEX_COUNT] {
-        let heading_rad = if heading_deg.is_finite() {
-            heading_deg.to_radians()
-        } else {
-            0.0
-        };
-        let (sin_h, cos_h) = heading_rad.sin_cos();
-        let scale = if scale.is_finite() && scale > 0.0 {
-            scale
-        } else {
-            1.0
-        };
+        let (sin_h, cos_h) = heading_sin_cos(heading_deg);
         let dims = self.dimensions();
-        let span = dims.wingspan_m * scale;
-        let length = dims.length_m * scale;
 
         self.contour().map(|[right_frac, forward_frac]| {
-            let right = right_frac * span;
-            let forward = forward_frac * length;
+            let right = right_frac * dims.wingspan_m;
+            let forward = forward_frac * dims.length_m;
             [
                 center_m[0] + right * cos_h + forward * sin_h,
                 center_m[1] - right * sin_h + forward * cos_h,
@@ -90,19 +112,61 @@ impl AircraftSilhouette for AircraftModel {
     }
 }
 
-/// Project an aircraft's silhouette directly in metres through `transform`, applying the
-/// zoomed-out readability floor when needed.
+/// Project an aircraft through `transform`, returning an exact metric silhouette above
+/// [`SILHOUETTE_BREAKPOINT_PX`] or a fixed-size directional pentagon below it.
 #[must_use]
 pub(crate) fn project(
     model: impl AircraftSilhouette,
     center_m: [f64; 2],
     heading_deg: f64,
     transform: SectorTransform,
-) -> [[f64; 2]; SILHOUETTE_VERTEX_COUNT] {
-    let scale = model.scale_for_zoom(transform.pixels_per_meter());
-    model
-        .world_polygon(center_m, heading_deg, scale)
-        .map(|vertex| transform.project(vertex))
+) -> ProjectedMarker {
+    if model.uses_pentagon(transform.pixels_per_meter()) {
+        let center_px = transform.project(center_m);
+        let pentagon = pentagon_screen_polygon(center_px, heading_deg);
+        let mut vertices = [[0.0; 2]; SILHOUETTE_VERTEX_COUNT];
+        vertices[..PENTAGON_VERTEX_COUNT].copy_from_slice(&pentagon);
+        ProjectedMarker {
+            vertices,
+            len: PENTAGON_VERTEX_COUNT,
+            kind: MarkerKind::Pentagon,
+        }
+    } else {
+        let vertices = model
+            .world_polygon(center_m, heading_deg)
+            .map(|vertex| transform.project(vertex));
+        ProjectedMarker {
+            vertices,
+            len: SILHOUETTE_VERTEX_COUNT,
+            kind: MarkerKind::Silhouette,
+        }
+    }
+}
+
+/// Builds the non-scalable screen-space directional pentagon (`[x, y]` px, `+y` down) centered at
+/// `center_px` and rotated clockwise from true north (`-y`) by `heading_deg`.
+#[must_use]
+pub fn pentagon_screen_polygon(
+    center_px: [f64; 2],
+    heading_deg: f64,
+) -> [[f64; 2]; PENTAGON_VERTEX_COUNT] {
+    let (sin_h, cos_h) = heading_sin_cos(heading_deg);
+    PENTAGON_CONTOUR_PX.map(|[right_px, forward_px]| {
+        [
+            center_px[0] + right_px * cos_h + forward_px * sin_h,
+            center_px[1] + right_px * sin_h - forward_px * cos_h,
+        ]
+    })
+}
+
+#[must_use]
+fn heading_sin_cos(heading_deg: f64) -> (f64, f64) {
+    let heading_rad = if heading_deg.is_finite() {
+        heading_deg.to_radians()
+    } else {
+        0.0
+    };
+    heading_rad.sin_cos()
 }
 
 /// Mirrors a nose-to-tail starboard half-contour (`[right_frac, forward_frac]`) across the
@@ -125,6 +189,17 @@ const fn mirror_starboard_contour(
     }
     polygon
 }
+
+/// Fixed screen-space pentagon (`[right_px, forward_px]`): a 10 px wide square body with its
+/// forward edge replaced by a 45° `^` nose apex (total length 12 px, slightly larger than anchor
+/// dots/diamonds).
+const PENTAGON_CONTOUR_PX: [[f64; 2]; PENTAGON_VERTEX_COUNT] = [
+    [0.0, 6.5],   // nose apex (^)
+    [5.0, 1.5],   // front-right shoulder
+    [5.0, -5.5],  // rear-right corner
+    [-5.0, -5.5], // rear-left corner
+    [-5.0, 1.5],  // front-left shoulder
+];
 
 const JET_CONTOUR: [[f64; 2]; SILHOUETTE_VERTEX_COUNT] = mirror_starboard_contour(&[
     [0.0, 0.50],    // nose tip
@@ -184,7 +259,7 @@ mod tests {
             (270.0, [-half_len, 0.0], [dims.length_m, dims.wingspan_m]),
         ];
         for (heading, expected_nose, expected_extent) in cases {
-            let poly = model.world_polygon([0.0, 0.0], heading, 1.0);
+            let poly = model.world_polygon([0.0, 0.0], heading);
             let nose = poly[0];
             assert!(
                 (nose[0] - expected_nose[0]).abs() < 1e-9
@@ -201,69 +276,119 @@ mod tests {
     }
 
     #[test]
-    fn enforces_eight_pixel_floor_uniformly_when_zoomed_out() {
-        let c172 = AircraftModel::C172;
-        let dims = c172.dimensions();
+    fn switches_to_fixed_size_directional_pentagon_below_breakpoint() {
         let overview_bounds =
             MapBounds::from_points([[-2000.0, -2000.0], [2000.0, 2000.0]]).unwrap();
         let overview = SectorCamera::default().layout(overview_bounds, [800.0, 800.0]);
+        let medium_bounds = MapBounds::from_points([[-800.0, -800.0], [800.0, 800.0]]).unwrap();
+        let medium = SectorCamera::default().layout(medium_bounds, [800.0, 800.0]);
 
-        let [width, height] = bounding_size(&project(c172, [0.0, 0.0], 0.0, overview));
-        assert!(
-            (width - MIN_SILHOUETTE_PX).abs() < 1e-6,
-            "C172 wingspan should clamp to 8 px floor, got {width}"
-        );
-        assert!(
-            (height / width - dims.length_m / dims.wingspan_m).abs() < 1e-6,
-            "8 px floor must preserve aspect ratio"
-        );
+        for model in [
+            AircraftModel::C172,
+            AircraftModel::A320,
+            AircraftModel::B737,
+        ] {
+            let far = project(model, [0.0, 0.0], 0.0, overview);
+            let mid = project(model, [0.0, 0.0], 0.0, medium);
+            assert_eq!(far.kind(), MarkerKind::Pentagon);
+            assert_eq!(mid.kind(), MarkerKind::Pentagon);
+            assert_eq!(far.vertices().len(), PENTAGON_VERTEX_COUNT);
+            assert_eq!(mid.vertices().len(), PENTAGON_VERTEX_COUNT);
+
+            // Non-scalable: identical screen-space width & length across zoom levels.
+            let [far_w, far_h] = bounding_size(far.vertices());
+            let [mid_w, mid_h] = bounding_size(mid.vertices());
+            assert!((far_w - PENTAGON_WIDTH_PX).abs() < 1e-6);
+            assert!((far_h - PENTAGON_LENGTH_PX).abs() < 1e-6);
+            assert!((mid_w - PENTAGON_WIDTH_PX).abs() < 1e-6);
+            assert!((mid_h - PENTAGON_LENGTH_PX).abs() < 1e-6);
+        }
     }
 
     #[test]
-    fn preserves_exact_metric_scale_above_the_eight_pixel_floor() {
-        let overview_bounds =
-            MapBounds::from_points([[-2000.0, -2000.0], [2000.0, 2000.0]]).unwrap();
-        let overview = SectorCamera::default().layout(overview_bounds, [800.0, 800.0]);
-        let b77w = AircraftModel::B77W;
-        let [w, h] = bounding_size(&project(b77w, [0.0, 0.0], 0.0, overview));
-        assert!((h - b77w.dimensions().length_m * overview.pixels_per_meter()).abs() < 1e-6);
-        assert!((w - b77w.dimensions().wingspan_m * overview.pixels_per_meter()).abs() < 1e-6);
+    fn pentagon_nose_points_along_heading_with_square_body() {
+        let bounds = MapBounds::from_points([[-2000.0, -2000.0], [2000.0, 2000.0]]).unwrap();
+        let transform = SectorCamera::default().layout(bounds, [800.0, 800.0]);
+        let center = transform.project([0.0, 0.0]);
 
+        let north = project(AircraftModel::B737, [0.0, 0.0], 0.0, transform);
+        assert_eq!(north.kind(), MarkerKind::Pentagon);
+        let verts = north.vertices();
+        assert_eq!(verts.len(), 5);
+        // Nose apex points straight up (-y), flat aft edge spans full width at bottom.
+        assert!((verts[0][0] - center[0]).abs() < 1e-6);
+        assert!(verts[0][1] < verts[1][1] && verts[0][1] < verts[4][1]);
+        assert!((verts[1][1] - verts[4][1]).abs() < 1e-6);
+        assert!((verts[2][1] - verts[3][1]).abs() < 1e-6);
+        assert!((verts[1][0] - verts[2][0]).abs() < 1e-6);
+        assert!((verts[3][0] - verts[4][0]).abs() < 1e-6);
+
+        let east = project(AircraftModel::B737, [0.0, 0.0], 90.0, transform);
+        assert!(east.vertices()[0][0] > center[0]);
+        assert!((east.vertices()[0][1] - center[1]).abs() < 1e-6);
+
+        let south = project(AircraftModel::B737, [0.0, 0.0], 180.0, transform);
+        assert!(south.vertices()[0][1] > center[1]);
+        assert!((south.vertices()[0][0] - center[0]).abs() < 1e-6);
+
+        let west = project(AircraftModel::B737, [0.0, 0.0], 270.0, transform);
+        assert!(west.vertices()[0][0] < center[0]);
+        assert!((west.vertices()[0][1] - center[1]).abs() < 1e-6);
+    }
+
+    #[test]
+    fn renders_exact_metric_silhouette_above_breakpoint() {
         let apron_bounds = MapBounds::from_points([[-100.0, -100.0], [100.0, 100.0]]).unwrap();
         let apron = SectorCamera::default().layout(apron_bounds, [800.0, 800.0]);
+
+        let b737 = AircraftModel::B737;
+        let marker = project(b737, [0.0, 0.0], 0.0, apron);
+        assert_eq!(marker.kind(), MarkerKind::Silhouette);
+        assert_eq!(marker.vertices().len(), SILHOUETTE_VERTEX_COUNT);
+        let [w, h] = bounding_size(marker.vertices());
+        assert!((h - b737.dimensions().length_m * apron.pixels_per_meter()).abs() < 1e-6);
+        assert!((w - b737.dimensions().wingspan_m * apron.pixels_per_meter()).abs() < 1e-6);
+
         let c172 = AircraftModel::C172;
-        let [w, h] = bounding_size(&project(c172, [0.0, 0.0], 90.0, apron));
+        let marker = project(c172, [0.0, 0.0], 90.0, apron);
+        assert_eq!(marker.kind(), MarkerKind::Silhouette);
+        let [w, h] = bounding_size(marker.vertices());
         assert!((w - c172.dimensions().length_m * apron.pixels_per_meter()).abs() < 1e-6);
         assert!((h - c172.dimensions().wingspan_m * apron.pixels_per_meter()).abs() < 1e-6);
     }
 
     #[test]
-    fn projects_heading_zero_upward_and_heading_ninety_rightward() {
+    fn projects_silhouette_heading_zero_upward_and_heading_ninety_rightward() {
         let bounds = MapBounds::from_points([[-100.0, -100.0], [100.0, 100.0]]).unwrap();
         let transform = SectorCamera::default().layout(bounds, [400.0, 400.0]);
         let center = transform.project([0.0, 0.0]);
 
         let north = project(AircraftModel::B737, [0.0, 0.0], 0.0, transform);
+        assert_eq!(north.kind(), MarkerKind::Silhouette);
         assert!(
-            north[0][1] < center[1],
+            north.vertices()[0][1] < center[1],
             "heading 0° nose should point up (-y)"
         );
-        assert!((north[0][0] - center[0]).abs() < 1e-6);
+        assert!((north.vertices()[0][0] - center[0]).abs() < 1e-6);
 
         let east = project(AircraftModel::B737, [0.0, 0.0], 90.0, transform);
+        assert_eq!(east.kind(), MarkerKind::Silhouette);
         assert!(
-            east[0][0] > center[0],
+            east.vertices()[0][0] > center[0],
             "heading 90° nose should point right (+x)"
         );
-        assert!((east[0][1] - center[1]).abs() < 1e-6);
+        assert!((east.vertices()[0][1] - center[1]).abs() < 1e-6);
     }
 
     #[test]
     fn guards_non_finite_inputs_without_producing_nan_vertices() {
         let model = AircraftModel::A320;
-        assert_eq!(model.scale_for_zoom(f64::NAN), 1.0);
-        assert_eq!(model.scale_for_zoom(0.0), 1.0);
-        let poly = model.world_polygon([10.0, 20.0], f64::NAN, f64::INFINITY);
+        assert!(model.uses_pentagon(f64::NAN));
+        assert!(model.uses_pentagon(0.0));
+        assert!(model.uses_pentagon(-1.0));
+        let poly = model.world_polygon([10.0, 20.0], f64::NAN);
         assert!(poly.iter().all(|[x, y]| x.is_finite() && y.is_finite()));
+        let pent = pentagon_screen_polygon([100.0, 200.0], f64::NAN);
+        assert!(pent.iter().all(|[x, y]| x.is_finite() && y.is_finite()));
     }
 }
