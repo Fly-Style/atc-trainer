@@ -34,6 +34,7 @@ use crate::{
     sector_camera::{MapBounds, SectorCamera, SectorTransform},
 };
 
+mod context_menu;
 pub mod silhouettes;
 pub mod student;
 mod text_input;
@@ -163,15 +164,9 @@ enum TrafficSource {
 enum InteractionMode {
     #[default]
     Idle,
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Used by the pushback picker in #60")
-    )]
-    PickPushback { with_startup: bool },
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Entered by the Route Box in #47")
-    )]
+    PickPushback {
+        with_startup: bool,
+    },
     PickRoute,
 }
 
@@ -179,6 +174,7 @@ enum InteractionMode {
 struct InstructorInteraction {
     selected_aircraft: Option<AircraftId>,
     mode: InteractionMode,
+    menu_anchor: Option<Point<Pixels>>,
 }
 
 impl InstructorInteraction {
@@ -189,6 +185,7 @@ impl InstructorInteraction {
         let changed = self.selected_aircraft != aircraft || self.mode != InteractionMode::Idle;
         self.selected_aircraft = aircraft;
         self.mode = InteractionMode::Idle;
+        self.menu_anchor = None;
         changed
     }
 
@@ -427,10 +424,6 @@ impl SectorViewer {
         }
     }
 
-    #[expect(
-        dead_code,
-        reason = "Called by the instructor controls in #47, #48, #59 and #60"
-    )]
     fn send_trainer_command(&mut self, command: TrainerCommand, cx: &mut Context<Self>) {
         if self.student.is_some() {
             return;
@@ -1053,7 +1046,9 @@ impl SectorViewer {
         let key = &event.keystroke;
         if key.key == "escape" && self.student.is_none() {
             self.cancel_map_press();
-            self.select_aircraft(None, cx);
+            if !self.dismiss_aircraft_menu(cx) {
+                self.select_aircraft(None, cx);
+            }
             return;
         }
         if self.airport_bounds.is_none()
@@ -1132,6 +1127,7 @@ impl Render for SectorViewer {
             .map(ToString::to_string);
         let map_bounds = self.airport_bounds;
         let canvas_bounds = Rc::clone(&self.canvas_bounds);
+        let menu_viewer = self.interaction.menu_anchor.map(|_| cx.entity_id());
         let traffic_layout = Rc::clone(&self.traffic_layout);
         let selected_aircraft = if is_student {
             None
@@ -1149,7 +1145,12 @@ impl Render for SectorViewer {
             None
         };
         let map = canvas(
-            move |bounds, _, _| canvas_bounds.set(bounds),
+            move |bounds, window, _| {
+                let previous = canvas_bounds.replace(bounds);
+                if let Some(viewer) = menu_viewer.filter(|_| previous != bounds) {
+                    window.on_next_frame(move |_, cx| cx.notify(viewer));
+                }
+            },
             move |bounds, _, window, cx| {
                 let mut traffic_layout = traffic_layout.borrow_mut();
                 traffic_layout.labels.clear();
@@ -1386,6 +1387,9 @@ impl Render for SectorViewer {
                         .h_full()
                         .overflow_hidden()
                         .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down_left))
+                        .when(!is_student, |map| {
+                            map.on_mouse_down(MouseButton::Right, cx.listener(Self::open_aircraft_menu))
+                        })
                         .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up_left))
                         .on_mouse_up_out(MouseButton::Left, cx.listener(|viewer, _, _, _| viewer.cancel_map_press()))
                         .on_mouse_move(cx.listener(move |viewer, event, _, cx| {
@@ -1416,7 +1420,8 @@ impl Render for SectorViewer {
                                     .text_color(rgb(MUTED))
                                     .child("Choose a local Aurora .isc file to view its airport layout."),
                             )
-                        }),
+                        })
+                        .children(self.render_aircraft_menu(cx)),
                 ),
             )
             .when(self.sector.is_some(), |root| {
@@ -1479,7 +1484,7 @@ const fn status_bar_hint(is_student: bool) -> &'static str {
     if is_student {
         "Drag labels to reposition · Drag to pan · Scroll to zoom"
     } else {
-        "Left-click aircraft to select · Right-click label for actions · Drag labels to reposition · Click anchors to append route · Drag to pan · Scroll to zoom"
+        "Left-click aircraft to select · Right-click aircraft for actions · Drag labels to reposition · Click anchors to append route · Drag to pan · Scroll to zoom"
     }
 }
 
@@ -2452,7 +2457,7 @@ mod tests {
         );
         assert_eq!(
             status_bar_hint(false),
-            "Left-click aircraft to select · Right-click label for actions · Drag labels to reposition · Click anchors to append route · Drag to pan · Scroll to zoom"
+            "Left-click aircraft to select · Right-click aircraft for actions · Drag labels to reposition · Click anchors to append route · Drag to pan · Scroll to zoom"
         );
         assert_eq!(picking_prompt(true, InteractionMode::PickRoute), None);
         assert_eq!(picking_prompt(false, InteractionMode::Idle), None);
