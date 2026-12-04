@@ -14,7 +14,7 @@ use reqwest::StatusCode;
 
 fn loaded_sector() -> SectorIdentity {
     SectorIdentity {
-        sector_id: SectorId::new("aurora-0123456789abcdef"),
+        sector_id: SectorId::new("sector-0123456789abcdef"),
         name: "UKBU".into(),
     }
 }

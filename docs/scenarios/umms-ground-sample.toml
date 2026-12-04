@@ -1,7 +1,7 @@
 # Belavia flight numbers and destinations from its published timetable:
 # https://belavia.by/webroot/delivery/files/TimeTable_ru_s21.pdf
 # Aircraft variants, parking assignments and clearances are exercise settings.
-# Positions come from the UMMV Aurora sector's UMMS.gts (AIRAC 2610).
+# Positions come from the UMMV sector's UMMS.gts (AIRAC 2610).
 
 scenario_id = "umms_ground_sample"
 name = "Minsk Ground RWY 31L"

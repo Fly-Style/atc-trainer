@@ -1,13 +1,14 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 use atc_shared::{
     aircraft::{AircraftModel, AircraftState, LabelControlState},
     ids::AircraftId,
+    scenario::ResolvedScenario,
 };
 use gpui::{point, px, size, Bounds, Pixels, Point, Size};
 
-use super::silhouettes::SILHOUETTE_VERTEX_COUNT;
-use crate::aurora::{self, Airport};
+use super::{session::CachedSession, silhouettes::SILHOUETTE_VERTEX_COUNT};
+use crate::sector::{self, Airport};
 
 /// Typography, padding, and interaction constants for aircraft labels (both roles).
 pub const LABEL_PRIMARY_FONT_PX: f32 = 13.0;
@@ -99,7 +100,7 @@ pub fn build_render_items<'a>(
     viewed_airport: &'a Airport,
     aircraft: &'a [AircraftState],
 ) -> impl Iterator<Item = TrafficRenderItem<'a>> + 'a {
-    let aircraft = if required_airport.is_none_or(|icao| aurora::matches_icao(viewed_airport, icao))
+    let aircraft = if required_airport.is_none_or(|icao| sector::matches_icao(viewed_airport, icao))
     {
         aircraft
     } else {
@@ -168,7 +169,7 @@ pub struct RenderedAircraftLabel {
     pub bounds: Bounds<Pixels>,
 }
 
-pub(super) struct RenderedAircraftMarker {
+pub(crate) struct RenderedAircraftMarker {
     pub aircraft_id: AircraftId,
     pub bounds: Bounds<Pixels>,
     pub vertices: [Point<Pixels>; SILHOUETTE_VERTEX_COUNT],
@@ -203,13 +204,13 @@ impl RenderedAircraftMarker {
     }
 }
 
-pub(super) enum AircraftHit<'a> {
+pub(crate) enum AircraftHit<'a> {
     Label(&'a RenderedAircraftLabel),
     Silhouette(&'a AircraftId),
 }
 
 #[derive(Default)]
-pub(super) struct TrafficLayout {
+pub(crate) struct TrafficLayout {
     pub label_offsets: LabelOffsetStore,
     pub labels: Vec<RenderedAircraftLabel>,
     pub markers: Vec<RenderedAircraftMarker>,
@@ -388,7 +389,7 @@ pub enum LabelInteractionOutcome {
     Dragged(AircraftId),
 }
 
-pub(super) fn crossed_drag_threshold(start: Point<Pixels>, position: Point<Pixels>) -> bool {
+pub(crate) fn crossed_drag_threshold(start: Point<Pixels>, position: Point<Pixels>) -> bool {
     let delta = position - start;
     f32::from(delta.x).hypot(delta.y.into()) >= LABEL_DRAG_THRESHOLD_PX
 }
@@ -450,6 +451,64 @@ impl LabelDrag {
     }
 }
 
+pub(crate) enum TrafficSource {
+    Session(Arc<CachedSession>),
+    Scenario(Arc<ResolvedScenario>),
+}
+
+pub(crate) fn label_placement(
+    anchor: Point<Pixels>,
+    dimensions: Size<Pixels>,
+    gap: Pixels,
+    map: Bounds<Pixels>,
+    occupied: &[Bounds<Pixels>],
+) -> Option<Bounds<Pixels>> {
+    if dimensions.height > map.size.height || dimensions.width > map.size.width {
+        return None;
+    }
+    let vertical_margin = dimensions.height / 2.0;
+    let y = anchor.y.clamp(
+        map.origin.y + vertical_margin,
+        map.bottom_right().y - vertical_margin,
+    ) - vertical_margin;
+    [anchor.x + gap, anchor.x - gap - dimensions.width]
+        .into_iter()
+        .map(|x| Bounds::new(point(x, y), dimensions))
+        .find(|candidate| {
+            map.contains(&candidate.origin)
+                && map.contains(&candidate.bottom_right())
+                && !occupied.iter().any(|other| candidate.intersects(other))
+        })
+}
+
+pub(crate) fn dot_bounds(center: Point<Pixels>, radius: Pixels) -> Bounds<Pixels> {
+    let diameter = radius * 2.0;
+    Bounds::new(center - point(radius, radius), size(diameter, diameter))
+}
+
+pub(crate) fn polygon_bounds(points: &[Point<Pixels>], padding: Pixels) -> Bounds<Pixels> {
+    let Some((&first, rest)) = points.split_first() else {
+        return Bounds::default();
+    };
+    let mut min_x = first.x;
+    let mut max_x = first.x;
+    let mut min_y = first.y;
+    let mut max_y = first.y;
+    for &vertex in rest {
+        min_x = min_x.min(vertex.x);
+        max_x = max_x.max(vertex.x);
+        min_y = min_y.min(vertex.y);
+        max_y = max_y.max(vertex.y);
+    }
+    Bounds::new(
+        point(min_x - padding, min_y - padding),
+        size(
+            (max_x - min_x) + padding * 2.0,
+            (max_y - min_y) + padding * 2.0,
+        ),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -468,7 +527,7 @@ mod tests {
         LABEL_DRAG_THRESHOLD_PX, LABEL_MAX_OFFSET_PX, LABEL_PRIMARY_FONT_PX,
         LABEL_SECONDARY_FONT_PX,
     };
-    use crate::aurora::{self, Sector};
+    use crate::sector::{self, Sector};
 
     fn sector_with_stand() -> Sector {
         let directory = tempfile::tempdir().unwrap();
@@ -482,7 +541,7 @@ mod tests {
         )
         .unwrap();
         fs::write(include.join("ukbb.gts"), "100;UKBB;50.335;30.887;\n").unwrap();
-        aurora::load(&manifest).unwrap()
+        sector::load(&manifest).unwrap()
     }
 
     fn stand_scenario(sector: &Sector) -> Vec<AircraftState> {
@@ -763,5 +822,78 @@ mod tests {
             layout.hit_test(point(px(60.0), px(25.0))),
             Some(AircraftHit::Silhouette(id)) if id == &marker_id
         ));
+    }
+}
+
+#[cfg(test)]
+mod label_layout_tests {
+    use super::*;
+    #[test]
+    fn labels_fit_on_either_side_and_never_overlap() {
+        let map = Bounds::new(point(px(0.), px(0.)), size(px(100.), px(100.)));
+        let anchor = point(px(65.), px(25.));
+        let dimensions = size(px(24.), px(12.));
+        let pick = |occupied: &[Bounds<Pixels>]| {
+            label_placement(anchor, dimensions, px(4.), map, occupied)
+        };
+        let right = pick(&[]).unwrap();
+        assert_eq!(right.origin.x, px(69.));
+        let left = pick(&[right]).unwrap();
+        assert_eq!(left.origin.x, px(37.));
+        assert!(pick(&[right, left]).is_none());
+        let edge = point(px(96.), px(25.));
+        assert_eq!(
+            label_placement(edge, dimensions, px(4.), map, &[])
+                .unwrap()
+                .origin
+                .x,
+            px(68.)
+        );
+        let top = point(px(20.), px(1.));
+        let top_label = label_placement(top, dimensions, px(4.), map, &[]).unwrap();
+        assert_eq!(top_label.origin.y, px(0.));
+        let bottom = point(px(20.), px(99.));
+        let bottom_label = label_placement(bottom, dimensions, px(4.), map, &[]).unwrap();
+        assert_eq!(bottom_label.bottom_right().y, px(100.));
+        assert!(label_placement(top, size(px(101.), px(12.)), px(4.), map, &[]).is_none());
+    }
+
+    #[test]
+    fn traffic_labels_place_adjacent_parked_aircraft_without_overlapping() {
+        let map = Bounds::new(point(px(0.), px(0.)), size(px(800.), px(600.)));
+        let anchors = [
+            dot_bounds(point(px(442.), px(300.)), px(4.)),
+            dot_bounds(point(px(421.), px(300.)), px(4.)),
+            dot_bounds(point(px(400.), px(300.)), px(4.)),
+        ];
+        let dimensions = size(px(96.), px(28.));
+        let mut occupied = anchors.to_vec();
+
+        let mut placed = Vec::new();
+        for anchor in anchors {
+            let label = default_label_placement(anchor, dimensions, px(3.), map, &occupied)
+                .expect("adjacent parked aircraft should each receive a non-overlapping label");
+            for existing in &occupied {
+                assert!(!label.intersects(existing));
+            }
+            occupied.push(label);
+            placed.push(label);
+        }
+        assert_eq!(placed.len(), 3);
+    }
+
+    #[test]
+    fn traffic_label_clears_large_zoomed_in_silhouette_bounds() {
+        let map = Bounds::new(point(px(0.), px(0.)), size(px(800.), px(600.)));
+        let b77w_bounds = Bounds::new(point(px(363.), px(267.)), size(px(74.), px(66.)));
+        let label = default_label_placement(
+            b77w_bounds,
+            size(px(108.), px(28.)),
+            px(4.),
+            map,
+            &[b77w_bounds],
+        )
+        .expect("zoomed-in heavy silhouette should still place a non-overlapping label");
+        assert!(!label.intersects(&b77w_bounds));
     }
 }

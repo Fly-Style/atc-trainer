@@ -57,6 +57,10 @@ pub struct HostStartup {
 
 /// Bind the listener and create the session in-process so any failure is
 /// reported before an invitation is shown.
+///
+/// # Errors
+///
+/// Returns an error if binding, listener setup, or initial session creation fails.
 pub fn prepare(
     bind_address: &str,
     identity: &SectorIdentity,
@@ -125,6 +129,10 @@ pub fn prepare(
 
 /// Serve for the process lifetime on a thread owning its runtime. The startup
 /// outcome is reported through the returned receiver before accepting traffic.
+///
+/// # Errors
+///
+/// Returns an error if the host thread cannot start. Startup errors are sent through the receiver.
 pub fn spawn(
     identity: SectorIdentity,
     scenario: Option<ResolvedScenario>,
@@ -171,7 +179,7 @@ pub fn spawn(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::ws;
+    use crate::transport::ws;
     use atc_shared::ids::{SectorId, SessionHash};
     use atc_shared::protocol::{JoinStudentRequest, JoinStudentResponse, ServerEvent};
     use atc_shared::scenario::ScenarioFile;
@@ -180,7 +188,7 @@ mod tests {
 
     fn identity() -> SectorIdentity {
         SectorIdentity {
-            sector_id: SectorId::new("aurora-0123456789abcdef"),
+            sector_id: SectorId::new("sector-0123456789abcdef"),
             name: "UKBU".into(),
         }
     }
@@ -265,7 +273,11 @@ mod tests {
         )
         .await;
         assert_eq!(snapshot.airport_icao, None);
-        assert!(snapshot.aircraft.is_empty());
+        assert_eq!(
+            snapshot.aircraft.len(),
+            0,
+            "a new empty session must not contain traffic"
+        );
     }
 
     #[tokio::test]

@@ -1,7 +1,9 @@
-//! Desktop client for ATC training sessions and local Aurora sector inspection.
+//! Desktop client for ATC training sessions and local sector inspection.
 
-pub mod aurora;
 pub mod core;
 pub mod host;
-mod sector_camera;
-pub mod sector_viewer;
+pub mod sector;
+pub mod shell;
+pub mod transport;
+
+mod ui;

@@ -1,0 +1,331 @@
+use std::sync::Arc;
+
+use atc_shared::{
+    ids::SessionId,
+    protocol::{ClientEvent, TrainerCommand, TrainerCommandEnvelope},
+    scenario::{ResolvedScenario, ScenarioFile},
+    sector::SectorIdentity,
+    GroundAnchor,
+};
+use gpui::{
+    AppContext, ClipboardItem, Context, Focusable, PathPromptOptions, SharedString, Window,
+};
+use tokio::sync::oneshot;
+
+use crate::{
+    core::{
+        traffic::TrafficLayout,
+        workspace::{
+            ConnectWebSocketEffect, FileKind, HostStartedPayload, StartHostEffect, WorkspaceEffect,
+            WorkspaceIntent,
+        },
+    },
+    host, sector,
+    transport::{
+        session,
+        ws::{WsCommandSender, WsSession},
+    },
+    ui::{text_input::TextInput, JoinFormInputs},
+};
+
+use super::controller::WorkspaceController;
+
+pub(super) struct WsHandle {
+    // Signal a clean close before dropping the command channel.
+    _close: oneshot::Sender<()>,
+    commands: WsCommandSender,
+}
+
+impl WorkspaceController {
+    pub(super) fn execute_effect(
+        &mut self,
+        effect: WorkspaceEffect,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        use WorkspaceEffect as Effect;
+        use WorkspaceIntent as Intent;
+        match effect {
+            Effect::PromptSectorFile => {
+                Self::prompt_file(FileKind::Sector, "Open sector (.isc)", cx);
+            }
+            Effect::PromptScenarioFile => {
+                Self::prompt_file(FileKind::Scenario, "Load training scenario (.toml)", cx);
+            }
+            Effect::LoadSector { path } => {
+                let file_name: SharedString = path
+                    .file_name()
+                    .map_or_else(
+                        || path.display().to_string(),
+                        |name| name.to_string_lossy().into_owned(),
+                    )
+                    .into();
+                let load = cx.background_executor().spawn(async move {
+                    if !path
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("isc"))
+                    {
+                        return Err(format!(
+                            "Choose a sector .isc file (selected {}).",
+                            path.display()
+                        ));
+                    }
+                    sector::load(&path)
+                        .map(Box::new)
+                        .map_err(|error| error.to_string())
+                });
+                cx.spawn(async move |this, cx| {
+                    let result = load.await;
+                    let _ = this.update(cx, |controller, cx| {
+                        controller.dispatch(Intent::SectorLoaded { file_name, result }, None, cx);
+                    });
+                })
+                .detach();
+            }
+            Effect::LoadScenario { path, sector } => {
+                let load = cx.background_executor().spawn(async move {
+                    let file = ScenarioFile::from_path(path).map_err(|error| error.to_string())?;
+                    sector
+                        .resolve_scenario(&file)
+                        .map(|(airport, resolved)| (airport, Box::new(resolved)))
+                        .map_err(|error| error.to_string())
+                });
+                cx.spawn(async move |this, cx| {
+                    let result = load.await;
+                    let _ = this.update(cx, |controller, cx| {
+                        controller.dispatch(Intent::ScenarioLoaded(result), None, cx);
+                    });
+                })
+                .detach();
+            }
+            Effect::StartHost(start) => {
+                let StartHostEffect {
+                    identity,
+                    scenario,
+                    anchors,
+                } = *start;
+                Self::start_host(identity, scenario, anchors, cx);
+            }
+            Effect::JoinStudent {
+                address,
+                invitation,
+            } => {
+                self.join_student(address, invitation, window, cx);
+            }
+            Effect::ConnectWebSocket(connect) => {
+                let ConnectWebSocketEffect {
+                    address,
+                    token,
+                    session_id,
+                } = *connect;
+                self.connect_ws(address, token, session_id, cx);
+            }
+            Effect::SendTrainerCommand(command) => self.send_command(*command, cx),
+            Effect::CopyToClipboard(text) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
+            }
+            Effect::ScrollAirportIntoView(index) => self.airport_scroll.scroll_to_item(index),
+            Effect::ResetTrafficLayout => {
+                *self.traffic_layout.borrow_mut() = TrafficLayout::default();
+                self.cancel_map_press();
+            }
+            Effect::CancelPointerGesture => self.cancel_map_press(),
+            Effect::OpenJoinFormInputs => {
+                let address = cx.new(|cx| TextInput::new("http://127.0.0.1:8080", cx));
+                let invitation = cx.new(|cx| TextInput::new("join-XXXXXX", cx));
+                if let Some(window) = window {
+                    address.read(cx).focus_handle(cx).focus(window);
+                }
+                self.join_inputs = Some(JoinFormInputs {
+                    address,
+                    invitation,
+                });
+            }
+            Effect::SubmitJoinForm => self.submit_join_inputs(window, cx),
+            Effect::CloseJoinFormInputs => self.join_inputs = None,
+            Effect::FocusWorkspace => {
+                if let Some(window) = window {
+                    self.focus.focus(window);
+                }
+            }
+        }
+    }
+
+    fn start_host(
+        identity: SectorIdentity,
+        scenario: Option<Arc<ResolvedScenario>>,
+        anchors: Vec<GroundAnchor>,
+        cx: &mut Context<Self>,
+    ) {
+        use WorkspaceIntent as Intent;
+        let start = cx
+            .background_executor()
+            .spawn(async move { host::spawn(identity, scenario.as_deref().cloned(), anchors) });
+        cx.spawn(async move |this, cx| {
+            let result = match start.await {
+                Ok(ready) => match ready.await {
+                    Ok(Ok(info)) => Ok(Box::new(HostStartedPayload {
+                        address: info.address,
+                        join_string: info.join_string,
+                        session_id: info.session_id,
+                        trainer_token: info.trainer_token.as_str().to_owned(),
+                    })),
+                    Ok(Err(error)) => Err(format!("Could not start the session server. {error}")),
+                    Err(_) => {
+                        Err("The session server stopped before reporting its address.".into())
+                    }
+                },
+                Err(error) => Err(format!("Could not start the session server. {error}")),
+            };
+            let _ = this.update(cx, |controller, cx| {
+                controller.dispatch(Intent::HostStarted(result), None, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn join_student(
+        &mut self,
+        address: String,
+        invitation: String,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        use WorkspaceIntent as Intent;
+        let Some(window) = window else {
+            self.dispatch(
+                Intent::JoinCompleted {
+                    address,
+                    result: Err("The join form is unavailable.".into()),
+                },
+                None,
+                cx,
+            );
+            return;
+        };
+        let runtime = match &self.http_runtime {
+            Ok(runtime) => runtime,
+            Err(error) => {
+                let result = Err(format!("Could not start the network runtime. {error}"));
+                self.dispatch(Intent::JoinCompleted { address, result }, Some(window), cx);
+                return;
+            }
+        };
+        let join = runtime.spawn(session::join(address.clone(), invitation));
+        cx.spawn_in(window, async move |this, cx| {
+            let result = join
+                .await
+                .unwrap_or_else(|_| Err("The join request stopped unexpectedly.".into()))
+                .map(Box::new);
+            let _ = this.update_in(cx, |controller, window, cx| {
+                controller.dispatch(Intent::JoinCompleted { address, result }, Some(window), cx);
+            });
+        })
+        .detach();
+    }
+
+    fn prompt_file(kind: FileKind, prompt: &'static str, cx: &mut Context<Self>) {
+        let picker = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(prompt.into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let result = match picker.await {
+                Ok(Ok(paths)) => Ok(paths.and_then(|paths| paths.into_iter().next())),
+                Ok(Err(error)) => Err(error.to_string()),
+                Err(_) => Err("The file picker closed unexpectedly.".into()),
+            };
+            let _ = this.update(cx, |controller, cx| {
+                controller.dispatch(
+                    WorkspaceIntent::FilePickerFinished { kind, result },
+                    None,
+                    cx,
+                );
+            });
+        })
+        .detach();
+    }
+
+    fn connect_ws(
+        &mut self,
+        address: String,
+        token: String,
+        session_id: SessionId,
+        cx: &mut Context<Self>,
+    ) {
+        use WorkspaceIntent as Intent;
+        self.ws_handle = None;
+        self.ws_task = None;
+        let runtime = match &self.http_runtime {
+            Ok(runtime) => runtime,
+            Err(error) => {
+                let error = Some(format!("Could not start the network runtime. {error}"));
+                self.dispatch(Intent::WebSocketDisconnected { error }, None, cx);
+                return;
+            }
+        };
+        let connect = runtime.spawn(session::connect_ws(address, token, session_id));
+        self.ws_task = Some(cx.spawn(async move |this, cx| {
+            let error = match connect.await {
+                Ok(Ok(WsSession {
+                    mut events,
+                    commands,
+                    close,
+                })) => {
+                    if this
+                        .update(cx, |controller, cx| {
+                            controller.ws_handle = Some(WsHandle {
+                                _close: close,
+                                commands,
+                            });
+                            controller.dispatch(Intent::WebSocketConnected, None, cx);
+                        })
+                        .is_err()
+                    {
+                        return;
+                    }
+                    while let Some(event) = events.recv().await {
+                        if this
+                            .update(cx, |controller, cx| {
+                                controller.dispatch(
+                                    Intent::ServerEventReceived(Box::new(event)),
+                                    None,
+                                    cx,
+                                );
+                            })
+                            .is_err()
+                        {
+                            return;
+                        }
+                    }
+                    None
+                }
+                Ok(Err(error)) => Some(error),
+                Err(_) => Some("The session stream connection stopped unexpectedly.".into()),
+            };
+            let _ = this.update(cx, |controller, cx| {
+                controller.ws_handle = None;
+                controller.ws_task = None;
+                controller.dispatch(Intent::WebSocketDisconnected { error }, None, cx);
+            });
+        }));
+    }
+
+    fn send_command(&mut self, command: TrainerCommand, cx: &mut Context<Self>) {
+        let result = match &self.ws_handle {
+            Some(handle) => handle
+                .commands
+                .send(ClientEvent::TrainerCommand(TrainerCommandEnvelope {
+                    correlation_id: atc_server::sessions::prefixed_id("cli_", 16),
+                    command,
+                }))
+                .map_err(|error| format!("Could not send trainer command. {error}")),
+            None => Err("Connect to a session to send trainer commands.".into()),
+        };
+        if let Err(error) = result {
+            self.dispatch(WorkspaceIntent::CommandSendFailed(error), None, cx);
+        }
+    }
+}

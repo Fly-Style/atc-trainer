@@ -176,7 +176,7 @@ mod tests {
         let directory = tempfile::tempdir().expect("temporary directory");
         let path = directory.path().join("ZZBB.toml");
         fs::write(&path, data).expect("anchor fixture");
-        load_file(&path).map(|anchors| anchors.unwrap_or_default())
+        load_file(&path).map(Option::unwrap_or_default)
     }
 
     #[test]
@@ -237,8 +237,8 @@ mod tests {
 
     #[test]
     fn ukbb_reference_catalog_has_main_taxiway_and_pushback_anchors() {
-        let anchors = parse(include_str!("../../../../docs/anchors/UKBB.toml"))
-            .expect("UKBB anchor catalog");
+        let anchors =
+            parse(include_str!("../../../../docs/anchors/UKBB.toml")).expect("UKBB anchor catalog");
         assert!(anchors.iter().any(|anchor| {
             anchor.id == "HOLD-B-01" && anchor.speed_class == AnchorSpeedClass::Main
         }));

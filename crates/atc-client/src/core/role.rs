@@ -1,0 +1,168 @@
+use std::{path::PathBuf, sync::Arc};
+
+use atc_shared::{
+    aircraft::AircraftState,
+    ids::{AircraftId, SessionId},
+    protocol::JoinStudentResponse,
+    scenario::ResolvedScenario,
+};
+use gpui::{Pixels, Point, SharedString};
+
+use super::pushback::PushbackTarget;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PendingOp {
+    PickingSectorFile,
+    LoadingSector,
+    PickingScenarioFile,
+    LoadingScenario,
+    JoiningSession,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostedInvitation {
+    pub address: SharedString,
+    pub join_string: SharedString,
+    pub session_id: SessionId,
+}
+
+#[derive(Debug, Default)]
+pub enum HostingState {
+    #[default]
+    Local,
+    Starting,
+    Hosting(HostedInvitation),
+}
+
+#[derive(Debug, Default)]
+pub struct InstructorRoleState {
+    pub interaction: InstructorInteraction,
+    pub hosting: HostingState,
+    pub pending_scenario: Option<PathBuf>,
+    pub scenario: Option<Arc<ResolvedScenario>>,
+}
+
+#[derive(Debug)]
+pub enum StudentRoleState {
+    JoinForm,
+    Admitted {
+        address: String,
+        admission: JoinStudentResponse,
+    },
+}
+
+#[derive(Debug)]
+pub enum ClientRole {
+    Instructor(InstructorRoleState),
+    Student(StudentRoleState),
+}
+
+impl ClientRole {
+    pub(crate) const fn instructor(&self) -> Option<&InstructorRoleState> {
+        match self {
+            Self::Instructor(instructor) => Some(instructor),
+            Self::Student(_) => None,
+        }
+    }
+
+    pub(crate) const fn instructor_mut(&mut self) -> Option<&mut InstructorRoleState> {
+        match self {
+            Self::Instructor(instructor) => Some(instructor),
+            Self::Student(_) => None,
+        }
+    }
+}
+
+#[derive(Clone, Default, PartialEq, Eq, Debug)]
+pub enum InteractionMode {
+    #[default]
+    Idle,
+    PickPushback {
+        with_startup: bool,
+        target: Option<Box<PushbackTarget>>,
+    },
+    PickRoute,
+}
+
+impl InteractionMode {
+    pub(crate) const fn pick_pushback(with_startup: bool) -> Self {
+        Self::PickPushback {
+            with_startup,
+            target: None,
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct InstructorInteraction {
+    pub selected_aircraft: Option<AircraftId>,
+    pub mode: InteractionMode,
+    pub menu_anchor: Option<Point<Pixels>>,
+}
+
+impl InstructorInteraction {
+    pub(crate) fn select(&mut self, aircraft: Option<AircraftId>) -> bool {
+        if aircraft.is_some() && self.selected_aircraft == aircraft {
+            return false;
+        }
+        let changed = self.selected_aircraft != aircraft
+            || self.mode != InteractionMode::Idle
+            || self.menu_anchor.is_some();
+        *self = Self {
+            selected_aircraft: aircraft,
+            ..Self::default()
+        };
+        changed
+    }
+
+    pub(crate) fn retain_selection(&mut self, aircraft: &[AircraftState]) {
+        if self
+            .selected_aircraft
+            .as_ref()
+            .is_some_and(|selected| !aircraft.iter().any(|entry| &entry.aircraft_id == selected))
+        {
+            *self = Self::default();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sector::Anchor;
+    use atc_shared::{AnchorCapability, AnchorSpeedClass};
+    #[test]
+    fn selecting_and_deselecting_aircraft_resets_mode() {
+        let first = AircraftId::new("ac_1");
+        let second = AircraftId::new("ac_2");
+        let mut interaction = InstructorInteraction::default();
+
+        assert!(interaction.select(Some(first.clone())));
+        assert_eq!(interaction.selected_aircraft.as_ref(), Some(&first));
+
+        interaction.mode = InteractionMode::PickRoute;
+        assert!(!interaction.select(Some(first)));
+        assert_eq!(interaction.mode, InteractionMode::PickRoute);
+        assert!(interaction.select(Some(second)));
+        assert_eq!(interaction.mode, InteractionMode::Idle);
+
+        interaction.mode = InteractionMode::pick_pushback(true);
+        let multi = Anchor {
+            id: "PB-100".into(),
+            lat_deg: 0.0,
+            lon_deg: 0.0,
+            position: [0.0; 2],
+            speed_class: AnchorSpeedClass::Standard,
+            capabilities: vec![
+                AnchorCapability::PushbackFacing(90),
+                AnchorCapability::PushbackFacing(270),
+            ],
+        };
+        assert!(interaction.pick_pushback_target(0, &multi).is_none());
+        assert!(interaction.has_pushback_target());
+        assert!(interaction.select(None));
+        assert_eq!(interaction.selected_aircraft, None);
+        assert_eq!(interaction.mode, InteractionMode::Idle);
+        assert!(!interaction.has_pushback_target());
+    }
+}

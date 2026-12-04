@@ -1,0 +1,146 @@
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
+
+use gpui::{
+    div, prelude::*, App, Bounds, ClickEvent, Entity, EntityId, MouseButton, Pixels, Point,
+    ScrollHandle, Window,
+};
+
+use crate::core::{
+    context_menu::MenuAction,
+    traffic::TrafficLayout,
+    view_model::{ScreenViewModel, WorkspaceViewModel},
+};
+
+mod join_screen;
+mod map;
+mod overlays;
+mod sidebar;
+mod status_bar;
+pub(crate) mod text_input;
+pub(crate) mod theme;
+mod toolbar;
+
+#[derive(Clone, Copy)]
+pub(crate) enum UiEvent {
+    OpenSector,
+    LoadScenario,
+    ClearScenario,
+    FitAirport,
+    SelectAirport(usize),
+    HostSession,
+    ShowJoinForm,
+    CloseJoinForm,
+    SubmitJoin,
+    CopyAddress,
+    CopyInvitation,
+    MapMouseDown {
+        position: Point<Pixels>,
+        button: MouseButton,
+    },
+    MapMouseMove {
+        position: Point<Pixels>,
+        dragging: bool,
+    },
+    MapMouseUp {
+        position: Point<Pixels>,
+    },
+    MapMouseUpOut,
+    MapScrollWheel {
+        position: Point<Pixels>,
+        delta_y: f64,
+    },
+    MapHoverChanged,
+    CancelPushback,
+    DismissAircraftMenu,
+    ChooseAircraftMenuAction(MenuAction),
+    ChoosePushbackHeading {
+        target_index: usize,
+        heading: u16,
+    },
+    PushbackPopoverOutsideClick {
+        position: Point<Pixels>,
+        button: MouseButton,
+    },
+}
+
+type UiCallback = dyn Fn(UiEvent, &mut Window, &mut App);
+
+#[derive(Clone)]
+pub(crate) struct UiDispatcher(Rc<UiCallback>);
+
+impl UiDispatcher {
+    pub(crate) fn new(callback: impl Fn(UiEvent, &mut Window, &mut App) + 'static) -> Self {
+        Self(Rc::new(callback))
+    }
+
+    pub(crate) fn emit(&self, event: UiEvent, window: &mut Window, cx: &mut App) {
+        (self.0)(event, window, cx);
+    }
+
+    fn callback(&self, event: UiEvent) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+        let dispatch = self.clone();
+        move |_, window, cx| dispatch.emit(event, window, cx)
+    }
+}
+
+pub(crate) struct JoinFormInputs {
+    pub address: Entity<text_input::TextInput>,
+    pub invitation: Entity<text_input::TextInput>,
+}
+
+pub(crate) struct WorkspaceWidgets<'a> {
+    pub scroll: &'a ScrollHandle,
+    pub join_inputs: Option<&'a JoinFormInputs>,
+    pub canvas_bounds: Rc<Cell<Bounds<Pixels>>>,
+    pub traffic_layout: Rc<RefCell<TrafficLayout>>,
+    pub owner: EntityId,
+}
+
+pub(crate) fn render_workspace(
+    root: gpui::Div,
+    view: WorkspaceViewModel<'_>,
+    widgets: WorkspaceWidgets<'_>,
+    dispatch: &UiDispatcher,
+) -> gpui::Div {
+    match view.screen {
+        ScreenViewModel::Join(props) => root.child(join_screen::render_join_screen(
+            props,
+            widgets.join_inputs,
+            view.error,
+            dispatch,
+        )),
+        ScreenViewModel::Workspace(props) => {
+            let sidebar = props.sector.map(|sector| {
+                sidebar::render_sidebar(&sector.airports, props.selected, widgets.scroll, dispatch)
+            });
+            let status = props.status.as_ref().map(status_bar::render_status_bar);
+            root.child(toolbar::render_toolbar(&props.toolbar, dispatch))
+                .children(
+                    props
+                        .scenario
+                        .as_ref()
+                        .map(|row| toolbar::render_scenario_bar(row, dispatch)),
+                )
+                .children(
+                    props
+                        .host
+                        .as_ref()
+                        .map(|row| toolbar::render_host_banner(row, dispatch)),
+                )
+                .children(props.student.as_ref().map(toolbar::render_student_banner))
+                .children(view.error.map(theme::error_banner))
+                .child(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .min_h_0()
+                        .children(sidebar)
+                        .child(map::render_map_area(props, widgets, dispatch)),
+                )
+                .children(status)
+        }
+    }
+}

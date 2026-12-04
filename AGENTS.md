@@ -2,10 +2,10 @@
 
 ## Project Structure
 
-- `crates/atc-client/` contains the GPUI desktop app. The sector viewer is in `src/sector_viewer.rs`, the Aurora parser is in `src/aurora.rs`, and the client state and network adapters are in `src/core/`.
+- `crates/atc-client/` contains the GPUI desktop app. `src/core/` owns state and projections, `src/shell/` wires GPUI and effects, and `src/ui/` renders the workspace. `src/transport/` handles HTTP and WebSocket connections, `src/sector.rs` loads local sector files, and `src/host.rs` runs the embedded server.
 - `crates/atc-server/` owns the Axum HTTP and WebSocket endpoints, authentication, and session state. Put protocol types shared by the client and server in `crates/atc-shared/`.
 - `crates/atc-test-support/` provides reusable server, client, and fixture helpers. Integration tests live in `crates/atc-server/tests/` and `crates/atc-client/tests/`.
-- `docs/` contains the [design specification](docs/superpowers/specs/design-doc.md), [client architecture](docs/superpowers/specs/client-architecture.md), screenshots, and `scenario-gnd-36-medium.toml`. The local `ukbu-aurora/` checkout contains sector data when available.
+- `docs/` contains the [design specification](docs/superpowers/specs/design-doc.md), [client architecture](docs/superpowers/specs/client-architecture.md), screenshots, and `scenario-gnd-36-medium.toml`. The local `ukbu-sector/` checkout contains sector data when available.
 
 ## Development Workflow
 
@@ -16,7 +16,7 @@ Use `karpathy-guidelines` for focused edits and verifiable outcomes. For design 
 Run these commands from the repository root with the toolchain pinned in `rust-toolchain.toml`.
 
 - `cargo build --workspace --locked` builds the workspace with the checked-in lockfile.
-- `cargo run --locked -p atc-client` launches the desktop app. Append `-- ukbu-aurora/UKBU.isc` to open that local sector if available.
+- `cargo run --locked -p atc-client` launches the desktop app. Append `-- ukbu-sector/UKBU.isc` to open that local sector if available.
 - `cargo run --locked -p atc-server` starts the standalone server using `server.toml`.
 - `cargo test --workspace --locked` runs the workspace tests. Use `cargo test --locked -p atc-server --test student_admission` for the admission suite.
 
@@ -38,7 +38,7 @@ Use Rust's `#[test]` for synchronous cases and `#[tokio::test]` for async integr
 
 Before creating a PR, you MUST load and run **`atc-pr-review`** (`.agents/skills/atc-pr-review/SKILL.md`) on the branch diff and pass its full verification gate.
 
-Use short, action-led subjects such as “Add GPUI Aurora sector viewer.” Recent squash commits include the PR number. Explain the behavior change, link the related issue, and list the checks you ran. Show UI changes with screenshots or a short demo video. Keep demo media on a separate branch and link it from the PR. Include an `## Evidence` section only when the PR description contains screenshots.
+Use short, action-led subjects such as “Add GPUI sector viewer.” Recent squash commits include the PR number. Explain the behavior change, link the related issue, and list the checks you ran. Show UI changes with screenshots or a short demo video. Keep demo media on a separate branch and link it from the PR. Include an `## Evidence` section only when the PR description contains screenshots.
 
 ## Agent skills
 

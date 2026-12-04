@@ -12,7 +12,7 @@ Visual overview: ![atc-client Architecture](./client-architecture.png)
 
 This document defines the separation-of-concerns architecture for the native GPUI desktop client (`crates/atc-client`).
 
-As the client expands across implementation phases — Phase 3 ground route picking and Path & Control overlay, Phase 4 student marks and Aurora-style departure/arrival lists, Phase 5 co-instructor workflows, Phases 6–8 tower/approach/area controls, and Phase 9 movement replay ([design-doc.md §8](./design-doc.md#L194-L211)) — keeping interaction logic, network orchestration, and GPUI rendering inside one monolithic view struct does not scale cleanly and makes workflow rules hard to test.
+As the client expands across implementation phases — Phase 3 ground route picking and Path & Control overlay, Phase 4 student marks and departure and arrival lists, Phase 5 co-instructor workflows, Phases 6–8 tower/approach/area controls, and Phase 9 movement replay ([design-doc.md §8](./design-doc.md#L194-L211)) — keeping interaction logic, network orchestration, and GPUI rendering inside one monolithic view struct does not scale cleanly and makes workflow rules hard to test.
 
 The client adopts a **three-layer hybrid architecture**:
 
@@ -93,8 +93,8 @@ Dependencies strictly point inward toward the Functional Core:
 | Layer | May depend on | Must not depend on |
 | --- | --- | --- |
 | **Layer 3 (Views)** | View-model/props types, GPUI rendering primitives, callback/intent types | Core state mutation internals, `WsHandle`, `HttpClient`, `host::spawn`, `TrainerCommand` / `StudentCommand` construction |
-| **Layer 2 (Shell)** | Layer 1 (Core), GPUI `Entity`/`Context`/`Window`, `tokio`, `core::ws`, `core::http`, `host` | — (composition root for client runtime) |
-| **Layer 1 (Core)** | `atc_shared`, `aurora`, `sector_camera`, pure value types | Layer 2 (Shell), Layer 3 (Views), `gpui::Context`/`Window`/`App`/`Entity`/`Render`, `tokio`, network/OS I/O |
+| **Layer 2 (Shell)** | Layer 1 (Core), GPUI `Entity`/`Context`/`Window`, `tokio`, `transport`, `host` | — (composition root for client runtime) |
+| **Layer 1 (Core)** | `atc_shared`, `sector`, pure value types | Layer 2 (Shell), Layer 3 (Views), `gpui::Context`/`Window`/`App`/`Entity`/`Render`, `tokio`, network/OS I/O |
 
 Control flow is unidirectional:
 
@@ -115,24 +115,29 @@ Each interactive client feature follows the same split across layers:
 | **Pushback picking** (`pushback`) | `PushbackTarget`, `pick_anchor() -> Outcome`, `choose_heading() -> Option<TrainerCommand>`, `outside_click(in_map, button, hit_anchor) -> OutsideClickAction`, `popover_view_model() -> Option<PushbackPopoverProps>` | Resolves `pushback_anchor_at(cursor)` via `canvas_bounds` & `camera`, calls Core, dispatches `TrainerCommand`, calls `cx.stop_propagation()` / `cx.notify()` | `PushbackPicker`: renders header + heading buttons from `PushbackPopoverProps`, forwards heading click and outside click |
 | **Aircraft context menu** (`context_menu`) | `MenuAction`, `MenuRow`, `menu_rows(&PhysicalAircraftState)`, `apply_menu_action() -> MenuOutcome` (mode transition or `TrainerCommand`), `context_menu_view_model()` | Opens menu on hit-tested aircraft, calls Core on row click, executes returned `TrainerCommand`, notifies view | `AircraftContextMenu`: renders header + enabled/disabled rows from `ContextMenuProps`, forwards row click / dismiss |
 | **Ground route picking & editing** *(Phase 3)* | Route draft/live-edit state machine, anchor validation (`TAXI`), `SetGroundRoute` / `Move` / `Stop` command generation, shared corner-fillet polyline & Path & Control view-model | Translates map clicks & overlay buttons to Core intents, sends WS commands | Route canvas overlay + Path & Control overlay box rendering read-only waypoints and action buttons |
-| **Student marks & Dep/Arr lists** *(Phase 4)* | Student label-control & informational-status transitions (`StudentCommand`), transfer actions, sorted/filtered list row view-models | Subscribes views to `SessionStore`, dispatches `StudentCommand` over WS | Student context menu & Aurora-style Departure/Arrival list views |
+| **Student marks & Dep/Arr lists** *(Phase 4)* | Student label-control & informational-status transitions (`StudentCommand`), transfer actions, sorted/filtered list row view-models | Subscribes views to `SessionStore`, dispatches `StudentCommand` over WS | Student context menu & Departure/Arrival list views |
 
 ---
 
-## 5. Legacy Code & Incremental Migration Policy
+## 5. Client Modules
 
-### Current baseline in `crates/atc-client`
+| Module | Responsibility |
+| --- | --- |
+| `sector.rs` and `sector/` | Local sector, airport geometry, anchor, and scenario resolution |
+| `core/` | Workspace state, roles, interactions, geometry, and view models |
+| `shell/` | GPUI controller, pointer and keyboard handling, and effect execution |
+| `ui/` | Workspace views, input widget, overlays, and map painters |
+| `transport/` | HTTP admission and WebSocket connections |
+| `host.rs` | Embedded session server |
 
-At the time this architecture is adopted, two legacy patterns exist in the crate:
+Run these checks from the repository root. Each search should return zero matches.
 
-1. `crates/atc-client/src/sector_viewer.rs` (and submodules `pushback.rs`, `context_menu.rs`) mixes Layers 1–3 inside `impl SectorViewer` blocks — for example, `render_pushback_headings` embeds outside-click anchor arbitration in `.on_mouse_down_out`, and `choose_aircraft_menu_action` validates rows, mutates `InteractionMode`, and sends `TrainerCommand` inside `SectorViewer`.
-2. `crates/atc-client/src/core/command.rs` and `ClientState` / `ViewState` in `crates/atc-client/src/core/state.rs` define an earlier command/side-effect prototype that is exercised by `tests/core_state.rs` but not wired into the GPUI app (only `CachedSession`, `http`, `ws`, and `ws_base_from_http` are live).
-
-### Incremental rules (no big-bang rewrite)
-
-- **New features must comply from day one:** Every new `atc-client` feature (starting with Phase 3 route picking, the Path & Control overlay, and Phase 4 student workflows) MUST place its state machine, role rules, and view-model projections in Layer 1, runtime wiring in Layer 2, and pure rendering in Layer 3.
-- **Do not deepen legacy coupling:** Changes to existing `sector_viewer.rs` modules must not add new domain logic, protocol command construction, or role branching inside `Render` implementations or GPUI event closures.
-- **Migrate opportunistically or in focused tasks:** Extract `pushback.rs`, `context_menu.rs`, and `SectorViewer` subsystems incrementally into clean Core / Shell / View modules, and reconcile or retire the unused `core/command.rs` scaffolding so the client converges on a single functional core.
+```sh
+rg 'gpui::.*(Context|Window|App|Entity|IntoElement|Render|Element|Task|FocusHandle|ScrollHandle|div|canvas)' crates/atc-client/src/core/
+rg '\b(tokio|reqwest|tokio_tungstenite|axum|atc_server|std::net|std::env|crate::host|crate::transport|crate::shell|crate::ui)\b' crates/atc-client/src/core/
+rg '\b(TrainerCommand|StudentCommand|WsHandle|WsCommandSender|HttpClient|crate::host|crate::transport|crate::shell|tokio::)\b' crates/atc-client/src/ui/
+rg '\b(is_student|self\.student\.is_some)\b' crates/atc-client/src/
+```
 
 ---
 

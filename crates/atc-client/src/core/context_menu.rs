@@ -1,23 +1,18 @@
+use super::role::{InstructorInteraction, InteractionMode};
 use atc_shared::{
     aircraft::{AircraftState, MovementMode, PhysicalAircraftState},
-    ids::AircraftId,
     protocol::TrainerCommand,
     GroundState,
 };
-use gpui::{
-    div, point, prelude::*, px, rgb, size, Bounds, Context, MouseDownEvent, Pixels, Point, Size,
-    Window,
-};
-
-use super::{traffic::AircraftHit, InteractionMode, SectorViewer, BORDER, MUTED, PANEL, SELECTED};
+use gpui::{point, px, size, Bounds, Pixels, Point, SharedString, Size};
 
 const MENU_WIDTH: Pixels = px(202.0);
-const HEADER_HEIGHT: Pixels = px(28.0);
-const ROW_HEIGHT: Pixels = px(28.0);
+pub(crate) const HEADER_HEIGHT: Pixels = px(28.0);
+pub(crate) const ROW_HEIGHT: Pixels = px(28.0);
 const CURSOR_GAP: Pixels = px(8.0);
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum MenuAction {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MenuAction {
     ClearanceReceived,
     Pushback { with_startup: bool },
     ApproveStartup,
@@ -28,10 +23,10 @@ enum MenuAction {
     Shutdown,
 }
 
-#[derive(Clone, Copy)]
-struct MenuRow {
-    label: &'static str,
-    action: Option<MenuAction>,
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct MenuRow {
+    pub label: &'static str,
+    pub action: Option<MenuAction>,
 }
 
 impl MenuRow {
@@ -50,13 +45,13 @@ impl MenuRow {
     }
 }
 
-fn menu_rows(physical: &PhysicalAircraftState) -> impl Iterator<Item = MenuRow> + Clone {
+fn menu_rows(physical: &PhysicalAircraftState) -> [Option<MenuRow>; 4] {
     use GroundState::{
         Arrived, Cleared, DepReady, Flight, New, Pushback, Shutdown, Startup, TaxiIn, TaxiOut,
     };
     let action = |label, action| Some(MenuRow::action(label, action, true));
     let approve_startup = || action("Startup Approved", MenuAction::ApproveStartup);
-    let rows = match physical.ground_state {
+    match physical.ground_state {
         New => [
             action("Clearance Received", MenuAction::ClearanceReceived),
             None,
@@ -131,12 +126,11 @@ fn menu_rows(physical: &PhysicalAircraftState) -> impl Iterator<Item = MenuRow> 
             None,
             None,
         ],
-    };
-    rows.into_iter().flatten()
+    }
 }
 
 #[must_use]
-pub(super) fn popover_offset(
+pub(crate) fn popover_offset(
     cursor: Point<Pixels>,
     map: Bounds<Pixels>,
     menu: Size<Pixels>,
@@ -174,76 +168,78 @@ const fn ground_state_label(state: GroundState) -> &'static str {
     }
 }
 
-impl SectorViewer {
-    fn menu_aircraft(&self, id: &AircraftId) -> Option<&AircraftState> {
-        let aircraft = if let Some(session) = &self.session {
-            &session.state.aircraft
-        } else {
-            &self.scenario.as_ref()?.aircraft
-        };
-        aircraft.iter().find(|aircraft| &aircraft.aircraft_id == id)
-    }
+#[derive(Debug)]
+pub(crate) struct ContextMenuProps {
+    pub bounds: Bounds<Pixels>,
+    pub header: SharedString,
+    pub rows: [Option<MenuRow>; 4],
+}
 
-    pub(super) fn open_aircraft_menu(
+pub(crate) fn context_menu_props(
+    interaction: &InstructorInteraction,
+    aircraft: &AircraftState,
+    map: Bounds<Pixels>,
+) -> Option<ContextMenuProps> {
+    let cursor = interaction.menu_anchor?;
+    if interaction.selected_aircraft.as_ref() != Some(&aircraft.aircraft_id) {
+        return None;
+    }
+    let rows = menu_rows(&aircraft.physical);
+    let count: f32 = rows.iter().flatten().map(|_| 1.0).sum();
+    let dimensions = size(
+        MENU_WIDTH.min(map.size.width),
+        (HEADER_HEIGHT + ROW_HEIGHT * count + px(2.0)).min(map.size.height),
+    );
+    Some(ContextMenuProps {
+        bounds: Bounds::new(popover_offset(cursor, map, dimensions), dimensions),
+        header: format!(
+            "{} · {}",
+            aircraft.callsign,
+            ground_state_label(aircraft.physical.ground_state)
+        )
+        .into(),
+        rows,
+    })
+}
+
+#[derive(Debug)]
+pub enum ContextMenuOutcome {
+    Ignored,
+    Dismissed,
+    ModeChanged,
+    DispatchCommand(TrainerCommand),
+}
+
+impl InstructorInteraction {
+    pub(crate) fn choose_menu_action(
         &mut self,
-        event: &MouseDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.student.is_some() {
-            return;
+        action: MenuAction,
+        aircraft: Option<&AircraftState>,
+    ) -> ContextMenuOutcome {
+        if self.menu_anchor.take().is_none() {
+            return ContextMenuOutcome::Ignored;
         }
-        if self.interaction.cancel_pushback() {
-            cx.notify();
-        }
-        let id = match self.traffic_layout.borrow().hit_test(event.position) {
-            Some(AircraftHit::Label(label)) => label.aircraft_id.clone(),
-            Some(AircraftHit::Silhouette(id)) => id.clone(),
-            None => return,
-        };
-        if self.menu_aircraft(&id).is_none() {
-            return;
-        }
-        self.focus.focus(window);
-        self.cancel_map_press();
-        self.select_aircraft(Some(id), cx);
-        self.interaction.menu_anchor = Some(event.position);
-        cx.notify();
-    }
-
-    pub(super) fn dismiss_aircraft_menu(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.interaction.menu_anchor.take().is_none() {
-            return false;
-        }
-        cx.notify();
-        true
-    }
-
-    fn choose_aircraft_menu_action(&mut self, action: MenuAction, cx: &mut Context<Self>) {
-        if !self.dismiss_aircraft_menu(cx) || self.student.is_some() {
-            return;
-        }
-        let Some(aircraft) = self
-            .interaction
-            .selected_aircraft
-            .as_ref()
-            .and_then(|id| self.menu_aircraft(id))
+        let Some(aircraft) = aircraft
+            .filter(|aircraft| self.selected_aircraft.as_ref() == Some(&aircraft.aircraft_id))
         else {
-            return;
+            return ContextMenuOutcome::Dismissed;
         };
-        // A WebSocket update can change which actions are valid while the menu is open.
-        if !menu_rows(&aircraft.physical).any(|row| row.action == Some(action)) {
-            return;
+        if !menu_rows(&aircraft.physical)
+            .into_iter()
+            .flatten()
+            .any(|row| row.action == Some(action))
+        {
+            return ContextMenuOutcome::Dismissed;
         }
         let aircraft_id = aircraft.aircraft_id.clone();
         let command = match action {
             MenuAction::Pushback { with_startup } => {
-                self.interaction.mode = InteractionMode::pick_pushback(with_startup);
-                return;
+                self.mode = InteractionMode::pick_pushback(with_startup);
+                return ContextMenuOutcome::ModeChanged;
             }
             MenuAction::PickRoute => {
-                self.interaction.mode = InteractionMode::PickRoute;
-                return;
+                self.mode = InteractionMode::PickRoute;
+                return ContextMenuOutcome::ModeChanged;
             }
             MenuAction::ClearanceReceived => TrainerCommand::MarkClearanceReceived { aircraft_id },
             MenuAction::ApproveStartup => TrainerCommand::ApproveStartup { aircraft_id },
@@ -252,85 +248,10 @@ impl SectorViewer {
             MenuAction::MarkDepReady => TrainerCommand::MarkDepReady { aircraft_id },
             MenuAction::Shutdown => TrainerCommand::MarkShutdown { aircraft_id },
         };
-        self.interaction.mode = InteractionMode::Idle;
-        self.send_trainer_command(command, cx);
-    }
-
-    pub(super) fn render_aircraft_menu(
-        &self,
-        cx: &Context<Self>,
-    ) -> Option<impl IntoElement + use<>> {
-        if self.student.is_some() {
-            return None;
-        }
-        let cursor = self.interaction.menu_anchor?;
-        let aircraft = self.menu_aircraft(self.interaction.selected_aircraft.as_ref()?)?;
-        let rows = menu_rows(&aircraft.physical);
-        let map = self.canvas_bounds.get();
-        let menu_size = size(
-            MENU_WIDTH.min(map.size.width),
-            (HEADER_HEIGHT + ROW_HEIGHT * rows.clone().count() as f32 + px(2.0))
-                .min(map.size.height),
-        );
-        let offset = popover_offset(cursor, map, menu_size);
-        Some(
-            div()
-                .id("aircraft-context-menu")
-                .absolute()
-                .top(offset.y)
-                .left(offset.x)
-                .w(menu_size.width)
-                .max_h(menu_size.height)
-                .occlude()
-                .overflow_hidden()
-                .overflow_y_scroll()
-                .rounded_sm()
-                .border_1()
-                .border_color(rgb(BORDER))
-                .bg(rgb(PANEL))
-                .on_mouse_down_out(cx.listener(|viewer, _, _, cx| {
-                    viewer.dismiss_aircraft_menu(cx);
-                }))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .h(HEADER_HEIGHT)
-                        .flex_shrink_0()
-                        .px_3()
-                        .border_b_1()
-                        .border_color(rgb(BORDER))
-                        .text_xs()
-                        .text_color(rgb(MUTED))
-                        .child(div().truncate().child(format!(
-                            "{} · {}",
-                            aircraft.callsign,
-                            ground_state_label(aircraft.physical.ground_state)
-                        ))),
-                )
-                .children(rows.map(|row| {
-                    div()
-                        .id(row.label)
-                        .flex()
-                        .items_center()
-                        .h(ROW_HEIGHT)
-                        .flex_shrink_0()
-                        .px_3()
-                        .text_sm()
-                        .child(div().truncate().child(row.label))
-                        .when(row.action.is_none(), |row| row.text_color(rgb(MUTED)))
-                        .when_some(row.action, |row, action| {
-                            row.cursor_pointer()
-                                .hover(|style| style.bg(rgb(SELECTED)))
-                                .on_click(cx.listener(move |viewer, _, _, cx| {
-                                    viewer.choose_aircraft_menu_action(action, cx);
-                                }))
-                        })
-                })),
-        )
+        self.mode = InteractionMode::Idle;
+        ContextMenuOutcome::DispatchCommand(command)
     }
 }
-
 #[cfg(test)]
 mod tests {
     use atc_shared::{
@@ -363,6 +284,8 @@ mod tests {
 
     fn assert_rows(physical: &PhysicalAircraftState, expected: &[(&str, bool)]) {
         let actual: Vec<_> = menu_rows(physical)
+            .into_iter()
+            .flatten()
             .map(|row| (row.label, row.action.is_some()))
             .collect();
         assert_eq!(actual, expected, "{:?}", physical.ground_state);

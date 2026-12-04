@@ -1,4 +1,4 @@
-# UKBB ground anchors from the UKBU Aurora sector (AIRAC 2609).
+# UKBB ground anchors from the UKBU sector (AIRAC 2609).
 # Stands use the positions in ukbb.gts. Holding anchors use the midpoints
 # of STOPBAR segments in ukbb.geo. Repeated labels are numbered south to north.
 

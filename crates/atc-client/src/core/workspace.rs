@@ -1,0 +1,990 @@
+use std::{path::PathBuf, sync::Arc};
+
+use atc_shared::{
+    aircraft::AircraftState,
+    ids::{AircraftId, SessionId},
+    protocol::{JoinStudentResponse, ServerEvent, TrainerCommand},
+    scenario::ResolvedScenario,
+    sector::SectorIdentity,
+    GroundAnchor,
+};
+use gpui::{Bounds, Pixels, Point, SharedString};
+
+use super::{
+    anchors::{airport_anchors, map_anchor_at, AnchorFilter},
+    camera::{project_map_point, viewport, MapBounds, SectorCamera},
+    context_menu::{ContextMenuOutcome, MenuAction},
+    pushback::OutsideClickButton,
+    role::{
+        ClientRole, HostedInvitation, HostingState, InstructorInteraction, InstructorRoleState,
+        PendingOp, StudentRoleState,
+    },
+    session::{matches_sector, session_summary, CachedSession, StreamState},
+    traffic::TrafficSource,
+};
+use crate::sector::{Airport, Sector};
+
+#[derive(Debug, Default)]
+pub struct WorkspaceConfig {
+    pub pending_scenario: Option<PathBuf>,
+    pub auto_host: bool,
+}
+
+pub struct WorkspaceState {
+    pub(crate) sector: Option<(SharedString, Arc<Sector>)>,
+    pub(crate) selected: usize,
+    pub(crate) airport_bounds: Option<MapBounds>,
+    pub(crate) camera: SectorCamera,
+    role: ClientRole,
+    pending_op: Option<PendingOp>,
+    error: Option<SharedString>,
+    pub(crate) session: Option<Arc<CachedSession>>,
+    stream: StreamState,
+    pub(crate) summary: SharedString,
+    pub(crate) anchor_error: Option<SharedString>,
+    pub(crate) scenario_summary: Option<SharedString>,
+    auto_host: bool,
+    // Preserve the local exercise when the student join form is cancelled.
+    suspended_scenario: Option<(Option<PathBuf>, Option<Arc<ResolvedScenario>>)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileKind {
+    Sector,
+    Scenario,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum KeyCommand {
+    Enter,
+    Escape,
+    Pan([f64; 2]),
+    Zoom(f64),
+}
+
+#[derive(Debug)]
+pub struct HostStartedPayload {
+    pub address: String,
+    pub join_string: String,
+    pub session_id: SessionId,
+    pub trainer_token: String,
+}
+
+#[derive(Debug)]
+pub struct StartHostEffect {
+    pub identity: SectorIdentity,
+    pub scenario: Option<Arc<ResolvedScenario>>,
+    pub anchors: Vec<GroundAnchor>,
+}
+
+#[derive(Debug)]
+pub struct ConnectWebSocketEffect {
+    pub address: String,
+    pub token: String,
+    pub session_id: SessionId,
+}
+
+#[derive(Debug)]
+pub enum WorkspaceIntent {
+    OpenSectorRequested,
+    LoadScenarioRequested,
+    StartSectorLoad(PathBuf),
+    FilePickerFinished {
+        kind: FileKind,
+        result: Result<Option<PathBuf>, String>,
+    },
+    SectorLoaded {
+        file_name: SharedString,
+        result: Result<Box<Sector>, String>,
+    },
+    ScenarioLoaded(Result<(usize, Box<ResolvedScenario>), String>),
+    ClearScenario,
+    SelectAirport(usize),
+    NextAirport,
+    PreviousAirport,
+    FitAirport(Bounds<Pixels>),
+    PanCamera {
+        delta: [f64; 2],
+        map_bounds: Bounds<Pixels>,
+    },
+    ZoomCamera {
+        factor: f64,
+        cursor: [f64; 2],
+        map_bounds: Bounds<Pixels>,
+    },
+    HostSessionRequested,
+    HostStarted(Result<Box<HostStartedPayload>, String>),
+    ShowJoinForm,
+    CloseJoinForm,
+    SubmitJoin {
+        address_result: Result<String, &'static str>,
+        raw_invitation: String,
+    },
+    JoinCompleted {
+        address: String,
+        result: Result<Box<JoinStudentResponse>, String>,
+    },
+    CopyHostAddress,
+    CopyHostJoinString,
+    WebSocketConnected,
+    ServerEventReceived(Box<ServerEvent>),
+    WebSocketDisconnected {
+        error: Option<String>,
+    },
+    CommandSendFailed(String),
+    SelectAircraft(Option<AircraftId>),
+    ClickPushbackMap {
+        hit_anchor: Option<usize>,
+    },
+    ChoosePushbackHeading {
+        target_index: usize,
+        heading: u16,
+    },
+    PushbackPopoverOutsideClick {
+        in_map: bool,
+        button: OutsideClickButton,
+        hit_pushback_anchor: Option<usize>,
+    },
+    CancelPushback,
+    OpenAircraftMenu {
+        aircraft_id: Option<AircraftId>,
+        anchor: Point<Pixels>,
+    },
+    DismissAircraftMenu,
+    ChooseAircraftMenuAction(MenuAction),
+    Key(KeyCommand, Bounds<Pixels>),
+}
+
+#[derive(Debug)]
+pub enum WorkspaceEffect {
+    PromptSectorFile,
+    PromptScenarioFile,
+    LoadSector { path: PathBuf },
+    LoadScenario { path: PathBuf, sector: Arc<Sector> },
+    StartHost(Box<StartHostEffect>),
+    JoinStudent { address: String, invitation: String },
+    ConnectWebSocket(Box<ConnectWebSocketEffect>),
+    SendTrainerCommand(Box<TrainerCommand>),
+    CopyToClipboard(SharedString),
+    ScrollAirportIntoView(usize),
+    ResetTrafficLayout,
+    CancelPointerGesture,
+    OpenJoinFormInputs,
+    SubmitJoinForm,
+    CloseJoinFormInputs,
+    FocusWorkspace,
+}
+
+#[derive(Debug, Default)]
+pub struct Transition {
+    pub changed: bool,
+    pub stop_propagation: bool,
+    pub effects: Vec<WorkspaceEffect>,
+}
+
+impl WorkspaceState {
+    #[must_use]
+    pub fn new(config: WorkspaceConfig) -> Self {
+        Self {
+            role: ClientRole::Instructor(InstructorRoleState {
+                pending_scenario: config.pending_scenario,
+                ..InstructorRoleState::default()
+            }),
+            sector: None,
+            selected: 0,
+            airport_bounds: None,
+            camera: SectorCamera::default(),
+            pending_op: None,
+            error: None,
+            session: None,
+            stream: StreamState::Disconnected,
+            summary: session_summary(None, StreamState::Disconnected),
+            auto_host: config.auto_host,
+            suspended_scenario: None,
+            anchor_error: None,
+            scenario_summary: None,
+        }
+    }
+
+    #[must_use]
+    pub const fn role(&self) -> &ClientRole {
+        &self.role
+    }
+
+    #[must_use]
+    pub const fn pending_op(&self) -> Option<PendingOp> {
+        self.pending_op
+    }
+
+    #[must_use]
+    pub fn error(&self) -> Option<&SharedString> {
+        self.error.as_ref()
+    }
+
+    #[must_use]
+    pub const fn stream(&self) -> StreamState {
+        self.stream
+    }
+
+    #[must_use]
+    pub fn can_open(&self) -> bool {
+        self.pending_op.is_none()
+            && match &self.role {
+                ClientRole::Instructor(instructor) => {
+                    matches!(instructor.hosting, HostingState::Local)
+                }
+                ClientRole::Student(StudentRoleState::Admitted { .. }) => {
+                    self.joined_student().is_none()
+                }
+                ClientRole::Student(StudentRoleState::JoinForm) => false,
+            }
+    }
+
+    pub(crate) fn can_join(&self) -> bool {
+        self.role.instructor().is_some() && self.can_open()
+    }
+
+    #[must_use]
+    pub fn joined_student(&self) -> Option<&JoinStudentResponse> {
+        let ClientRole::Student(StudentRoleState::Admitted { admission, .. }) = &self.role else {
+            return None;
+        };
+        matches_sector(
+            admission,
+            self.sector.as_ref().map(|(_, sector)| &sector.identity),
+        )
+        .then_some(admission)
+    }
+
+    pub(crate) fn airport(&self) -> Option<&Airport> {
+        self.sector.as_ref()?.1.airports.get(self.selected)
+    }
+
+    pub(crate) fn traffic(&self) -> Option<TrafficSource> {
+        if let Some(session) = &self.session {
+            Some(TrafficSource::Session(Arc::clone(session)))
+        } else {
+            self.role
+                .instructor()?
+                .scenario
+                .as_ref()
+                .map(|scenario| TrafficSource::Scenario(Arc::clone(scenario)))
+        }
+    }
+
+    pub(crate) fn aircraft(&self) -> &[AircraftState] {
+        aircraft(
+            self.session.as_deref(),
+            self.role
+                .instructor()
+                .and_then(|role| role.scenario.as_deref()),
+        )
+    }
+
+    pub(crate) fn pushback_anchor_at(
+        &self,
+        cursor: Point<Pixels>,
+        map: Bounds<Pixels>,
+    ) -> Option<usize> {
+        self.role.instructor()?.interaction.pushback_selection()?;
+        let transform = self.camera.layout(self.airport_bounds?, viewport(map));
+        map_anchor_at(
+            airport_anchors(self.airport()),
+            |position| project_map_point(transform, map.origin, position),
+            cursor,
+            map,
+            AnchorFilter::PushbackOnly,
+        )
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Keep the full intent dispatch visible in one match."
+    )]
+    pub fn apply(&mut self, intent: WorkspaceIntent) -> Transition {
+        use WorkspaceEffect as Effect;
+        use WorkspaceIntent as Intent;
+        let mut transition = Transition::default();
+        match intent {
+            Intent::OpenSectorRequested if self.can_open() => {
+                self.pending_op = Some(PendingOp::PickingSectorFile);
+                transition.push(Effect::PromptSectorFile);
+            }
+            Intent::LoadScenarioRequested if self.can_join() && self.sector.is_some() => {
+                self.pending_op = Some(PendingOp::PickingScenarioFile);
+                transition.push(Effect::PromptScenarioFile);
+            }
+            Intent::StartSectorLoad(path) if self.can_open() => {
+                self.start_file_load(FileKind::Sector, path, &mut transition);
+            }
+            Intent::FilePickerFinished { kind, result } => {
+                self.finish_file_picker(kind, result, &mut transition);
+            }
+            Intent::SectorLoaded { file_name, result }
+                if self.pending_op == Some(PendingOp::LoadingSector) =>
+            {
+                self.finish_sector_load(file_name, result, &mut transition);
+            }
+            Intent::ScenarioLoaded(result)
+                if self.pending_op == Some(PendingOp::LoadingScenario) =>
+            {
+                self.finish_scenario_load(result, &mut transition);
+            }
+            Intent::ClearScenario if self.can_join() => {
+                if let Some(instructor) = self.role.instructor_mut() {
+                    instructor.scenario = None;
+                    self.scenario_summary = None;
+                    instructor.interaction = InstructorInteraction::default();
+                    self.error = None;
+                    transition.push(Effect::ResetTrafficLayout);
+                }
+            }
+            Intent::SelectAirport(index) => self.select_airport(index, &mut transition),
+            Intent::NextAirport => self.select_airport(self.selected + 1, &mut transition),
+            Intent::PreviousAirport if self.selected > 0 => {
+                self.select_airport(self.selected - 1, &mut transition);
+            }
+            Intent::FitAirport(map) => {
+                self.camera = SectorCamera::default();
+                self.dismiss_offscreen_target(map);
+                transition.push(Effect::CancelPointerGesture);
+            }
+            Intent::PanCamera { delta, map_bounds } if self.airport_bounds.is_some() => {
+                self.camera.pan(delta);
+                self.dismiss_offscreen_target(map_bounds);
+                transition.changed = true;
+            }
+            Intent::ZoomCamera {
+                factor,
+                cursor,
+                map_bounds,
+            } if self.airport_bounds.is_some() => {
+                self.camera.zoom(factor, cursor, viewport(map_bounds));
+                self.dismiss_offscreen_target(map_bounds);
+                transition.changed = true;
+            }
+            Intent::HostSessionRequested => self.start_host(&mut transition),
+            Intent::HostStarted(result) => self.host_started(result, &mut transition),
+            Intent::ShowJoinForm if self.can_join() => self.open_join_form(&mut transition),
+            Intent::CloseJoinForm => self.close_join_form(&mut transition),
+            Intent::SubmitJoin {
+                address_result,
+                raw_invitation,
+            } => {
+                self.submit_join(address_result, &raw_invitation, &mut transition);
+            }
+            Intent::JoinCompleted { address, result }
+                if self.pending_op == Some(PendingOp::JoiningSession) =>
+            {
+                self.finish_join(address, result, &mut transition);
+            }
+            Intent::CopyHostAddress | Intent::CopyHostJoinString => {
+                if let Some(InstructorRoleState {
+                    hosting: HostingState::Hosting(invitation),
+                    ..
+                }) = self.role.instructor()
+                {
+                    let text = match intent {
+                        Intent::CopyHostAddress => &invitation.address,
+                        _ => &invitation.join_string,
+                    };
+                    transition
+                        .effects
+                        .push(Effect::CopyToClipboard(text.clone()));
+                }
+            }
+            Intent::WebSocketConnected if self.stream == StreamState::Connecting => {
+                self.set_stream(StreamState::Connected);
+                transition.changed = true;
+            }
+            Intent::ServerEventReceived(event) => self.server_event(*event, &mut transition),
+            Intent::WebSocketDisconnected { error } => {
+                self.set_stream(StreamState::Disconnected);
+                self.error = Some(
+                    error
+                        .unwrap_or_else(|| "Disconnected from the session stream.".into())
+                        .into(),
+                );
+                transition.changed = true;
+            }
+            Intent::CommandSendFailed(error) => {
+                self.error = Some(error.into());
+                transition.changed = true;
+            }
+            Intent::Key(key, map) => return self.apply_key(key, map),
+            command => self.interact(command, &mut transition),
+        }
+        transition
+    }
+
+    fn finish_file_picker(
+        &mut self,
+        kind: FileKind,
+        result: Result<Option<PathBuf>, String>,
+        transition: &mut Transition,
+    ) {
+        let expected = match kind {
+            FileKind::Sector => PendingOp::PickingSectorFile,
+            FileKind::Scenario => PendingOp::PickingScenarioFile,
+        };
+        if self.pending_op == Some(expected) {
+            self.pending_op = None;
+            transition.changed = true;
+            match result {
+                Ok(Some(path)) => self.start_file_load(kind, path, transition),
+                Ok(None) => {}
+                Err(error) => self.error = Some(error.into()),
+            }
+        }
+    }
+
+    fn finish_sector_load(
+        &mut self,
+        file_name: SharedString,
+        result: Result<Box<Sector>, String>,
+        transition: &mut Transition,
+    ) {
+        self.pending_op = None;
+        transition.changed = true;
+        match result {
+            Ok(sector) => {
+                self.sector = Some((file_name, Arc::from(sector)));
+                if let Some(instructor) = self.role.instructor_mut() {
+                    instructor.scenario = None;
+                    self.scenario_summary = None;
+                    instructor.interaction = InstructorInteraction::default();
+                }
+                transition.push(WorkspaceEffect::ResetTrafficLayout);
+                self.select_airport(0, transition);
+                if let Some(instructor) = self.role.instructor_mut() {
+                    if let Some(path) = instructor.pending_scenario.take() {
+                        self.start_file_load(FileKind::Scenario, path, transition);
+                    } else if self.auto_host {
+                        self.start_host(transition);
+                    }
+                } else {
+                    self.connect_student(transition);
+                }
+            }
+            Err(error) => {
+                self.error = Some(format!("Could not open sector. {error}").into());
+            }
+        }
+    }
+
+    fn finish_scenario_load(
+        &mut self,
+        result: Result<(usize, Box<ResolvedScenario>), String>,
+        transition: &mut Transition,
+    ) {
+        self.pending_op = None;
+        transition.changed = true;
+        match result {
+            Ok((airport, scenario)) => {
+                if let Some(instructor) = self.role.instructor_mut() {
+                    instructor.interaction = InstructorInteraction::default();
+                    self.scenario_summary = Some(
+                        format!(
+                            "{} · {} · {} aircraft",
+                            scenario.name,
+                            scenario.airport_icao,
+                            scenario.aircraft.len()
+                        )
+                        .into(),
+                    );
+                    instructor.scenario = Some(Arc::from(scenario));
+                    self.select_airport(airport, transition);
+                    if self.auto_host {
+                        self.start_host(transition);
+                    }
+                }
+            }
+            Err(error) => {
+                self.error = Some(format!("Could not load scenario. {error}").into());
+            }
+        }
+    }
+
+    fn finish_join(
+        &mut self,
+        address: String,
+        result: Result<Box<JoinStudentResponse>, String>,
+        transition: &mut Transition,
+    ) {
+        self.pending_op = None;
+        transition.changed = true;
+        match result {
+            Ok(admission) => {
+                self.suspended_scenario = None;
+                self.scenario_summary = None;
+                self.role = ClientRole::Student(StudentRoleState::Admitted {
+                    address,
+                    admission: *admission,
+                });
+                transition.push(WorkspaceEffect::CloseJoinFormInputs);
+                transition.push(WorkspaceEffect::FocusWorkspace);
+                self.connect_student(transition);
+            }
+            Err(error) => self.error = Some(error.into()),
+        }
+    }
+
+    fn start_file_load(&mut self, kind: FileKind, path: PathBuf, transition: &mut Transition) {
+        let (pending, effect) = match kind {
+            FileKind::Sector => (
+                PendingOp::LoadingSector,
+                WorkspaceEffect::LoadSector { path },
+            ),
+            FileKind::Scenario => {
+                let Some((_, sector)) = &self.sector else {
+                    return;
+                };
+                (
+                    PendingOp::LoadingScenario,
+                    WorkspaceEffect::LoadScenario {
+                        path,
+                        sector: Arc::clone(sector),
+                    },
+                )
+            }
+        };
+        self.error = None;
+        self.pending_op = Some(pending);
+        transition.push(effect);
+    }
+
+    fn select_airport(&mut self, index: usize, transition: &mut Transition) {
+        let Some(airport) = self
+            .sector
+            .as_ref()
+            .and_then(|(_, sector)| sector.airports.get(index))
+        else {
+            return;
+        };
+        if self.selected != index {
+            if let Some(instructor) = self.role.instructor_mut() {
+                instructor.interaction = InstructorInteraction::default();
+            }
+        }
+        self.selected = index;
+        self.anchor_error = airport
+            .anchors
+            .as_ref()
+            .err()
+            .map(|error| error.to_string().into());
+        self.airport_bounds = MapBounds::from_points(
+            airport
+                .lines
+                .iter()
+                .flat_map(|line| [line.start, line.end])
+                .chain(
+                    airport
+                        .fills
+                        .iter()
+                        .flat_map(|fill| fill.vertices.iter().copied()),
+                ),
+        );
+        self.camera = SectorCamera::default();
+        transition.push(WorkspaceEffect::ScrollAirportIntoView(index));
+        transition.push(WorkspaceEffect::CancelPointerGesture);
+    }
+
+    fn start_host(&mut self, transition: &mut Transition) {
+        if !self.can_join() {
+            return;
+        }
+        let Some((_, sector)) = &self.sector else {
+            return;
+        };
+        let Some(instructor) = self.role.instructor_mut() else {
+            return;
+        };
+        let airport = match instructor.scenario.as_deref() {
+            Some(scenario) => sector
+                .find_airport(&scenario.airport_icao)
+                .map(|(_, airport)| airport),
+            None => sector.airports.get(self.selected),
+        };
+        let anchors = match airport.map(Airport::ground_anchors).transpose() {
+            Ok(anchors) => anchors.unwrap_or_default(),
+            Err(error) => {
+                self.error =
+                    Some(format!("Could not load the session anchor catalog. {error}").into());
+                transition.changed = true;
+                return;
+            }
+        };
+        instructor.hosting = HostingState::Starting;
+        self.error = None;
+        transition.push(WorkspaceEffect::StartHost(Box::new(StartHostEffect {
+            identity: sector.identity.clone(),
+            scenario: instructor.scenario.clone(),
+            anchors,
+        })));
+    }
+
+    fn host_started(
+        &mut self,
+        result: Result<Box<HostStartedPayload>, String>,
+        transition: &mut Transition,
+    ) {
+        let Some(instructor) = self.role.instructor_mut() else {
+            return;
+        };
+        if !matches!(instructor.hosting, HostingState::Starting) {
+            return;
+        }
+        match result {
+            Ok(host) => {
+                let HostStartedPayload {
+                    address,
+                    join_string,
+                    session_id,
+                    trainer_token,
+                } = *host;
+                instructor.hosting = HostingState::Hosting(HostedInvitation {
+                    address: address.clone().into(),
+                    join_string: join_string.into(),
+                    session_id: session_id.clone(),
+                });
+                self.connect(address, trainer_token, session_id, transition);
+            }
+            Err(error) => {
+                instructor.hosting = HostingState::Local;
+                self.error = Some(error.into());
+                transition.changed = true;
+            }
+        }
+    }
+
+    fn open_join_form(&mut self, transition: &mut Transition) {
+        if let Some(instructor) = self.role.instructor_mut() {
+            self.suspended_scenario = Some((
+                instructor.pending_scenario.take(),
+                instructor.scenario.take(),
+            ));
+        }
+        self.role = ClientRole::Student(StudentRoleState::JoinForm);
+        self.error = None;
+        transition.push(WorkspaceEffect::CancelPointerGesture);
+        transition.push(WorkspaceEffect::OpenJoinFormInputs);
+    }
+
+    fn close_join_form(&mut self, transition: &mut Transition) {
+        if self.pending_op.is_some()
+            || !matches!(self.role, ClientRole::Student(StudentRoleState::JoinForm))
+        {
+            return;
+        }
+        let (pending_scenario, scenario) = self.suspended_scenario.take().unwrap_or_default();
+        self.role = ClientRole::Instructor(InstructorRoleState {
+            pending_scenario,
+            scenario,
+            ..Default::default()
+        });
+        self.error = None;
+        transition.push(WorkspaceEffect::CloseJoinFormInputs);
+        transition.push(WorkspaceEffect::FocusWorkspace);
+    }
+
+    fn submit_join(
+        &mut self,
+        address: Result<String, &'static str>,
+        invitation: &str,
+        transition: &mut Transition,
+    ) {
+        if self.pending_op.is_some()
+            || !matches!(self.role, ClientRole::Student(StudentRoleState::JoinForm))
+        {
+            return;
+        }
+        transition.changed = true;
+        let invitation = invitation.trim();
+        match address {
+            Ok(address) if !invitation.is_empty() => {
+                self.pending_op = Some(PendingOp::JoiningSession);
+                self.error = None;
+                transition.push(WorkspaceEffect::JoinStudent {
+                    address,
+                    invitation: invitation.to_owned(),
+                });
+            }
+            Ok(_) => self.error = Some("Enter the student invitation.".into()),
+            Err(error) => self.error = Some(error.into()),
+        }
+    }
+
+    fn connect_student(&mut self, transition: &mut Transition) {
+        if self.stream != StreamState::Disconnected || self.joined_student().is_none() {
+            return;
+        }
+        if let ClientRole::Student(StudentRoleState::Admitted { address, admission }) = &self.role {
+            self.connect(
+                address.clone(),
+                admission.student_token.as_str().to_owned(),
+                admission.session_id.clone(),
+                transition,
+            );
+        }
+    }
+
+    fn connect(
+        &mut self,
+        address: String,
+        token: String,
+        session_id: SessionId,
+        transition: &mut Transition,
+    ) {
+        self.session = None;
+        self.set_stream(StreamState::Connecting);
+        if let Some(instructor) = self.role.instructor_mut() {
+            instructor.interaction = InstructorInteraction::default();
+        }
+        transition.push(WorkspaceEffect::ResetTrafficLayout);
+        transition.push(WorkspaceEffect::ConnectWebSocket(Box::new(
+            ConnectWebSocketEffect {
+                address,
+                token,
+                session_id,
+            },
+        )));
+    }
+
+    fn set_stream(&mut self, state: StreamState) {
+        self.stream = state;
+        if self.session.is_none() {
+            self.update_summary();
+        }
+    }
+
+    fn update_summary(&mut self) {
+        let summary = session_summary(self.session.as_deref(), self.stream);
+        self.summary = match self.joined_student() {
+            Some(admission) => {
+                format!("Joined as Student · {} · {summary}", admission.sector_name).into()
+            }
+            None => summary,
+        };
+    }
+
+    fn server_event(&mut self, event: ServerEvent, transition: &mut Transition) {
+        match event {
+            ServerEvent::SessionState(snapshot) => {
+                let airport = snapshot.airport_icao.clone();
+                if let Some(instructor) = self.role.instructor_mut() {
+                    instructor.interaction.retain_selection(&snapshot.aircraft);
+                }
+                self.session = Some(Arc::new(CachedSession::from_snapshot(*snapshot)));
+                self.update_summary();
+                if let Some(icao) = airport {
+                    if let Some((_, sector)) = &self.sector {
+                        if let Some((index, _)) = sector.find_airport(&icao) {
+                            if index != self.selected {
+                                self.select_airport(index, transition);
+                            }
+                        } else {
+                            self.error = Some(
+                                format!(
+                                    "Session requires airport {icao}, which is not in sector {}.",
+                                    sector.identity.name
+                                )
+                                .into(),
+                            );
+                        }
+                    }
+                }
+                transition.changed = true;
+            }
+            ServerEvent::CommandRejected(rejected) => {
+                self.error = Some(format!("Command rejected: {}", rejected.message).into());
+                transition.changed = true;
+            }
+            ServerEvent::Hello(_) | ServerEvent::SystemNotice(_) => {}
+            other => {
+                let Some(session) = self.session.as_mut() else {
+                    return;
+                };
+                let session = Arc::make_mut(session);
+                let count = session.state.aircraft.len();
+                transition.changed = session.apply_event(&other);
+                if transition.changed && matches!(other, ServerEvent::AircraftRemoved(_)) {
+                    if let Some(instructor) = self.role.instructor_mut() {
+                        instructor
+                            .interaction
+                            .retain_selection(&session.state.aircraft);
+                    }
+                }
+                if count != session.state.aircraft.len() {
+                    self.update_summary();
+                }
+            }
+        }
+    }
+
+    fn dismiss_offscreen_target(&mut self, map: Bounds<Pixels>) {
+        let Some(target) = self
+            .role
+            .instructor()
+            .and_then(|instructor| instructor.interaction.pushback_target_index())
+        else {
+            return;
+        };
+        let visible = self
+            .airport_bounds
+            .zip(airport_anchors(self.airport()).get(target))
+            .is_some_and(|(bounds, anchor)| {
+                let transform = self.camera.layout(bounds, viewport(map));
+                map.contains(&project_map_point(transform, map.origin, anchor.position))
+            });
+        if !visible {
+            if let Some(instructor) = self.role.instructor_mut() {
+                instructor.interaction.dismiss_pushback_target();
+            }
+        }
+    }
+
+    fn interact(&mut self, intent: WorkspaceIntent, transition: &mut Transition) {
+        use WorkspaceIntent as Intent;
+        let airport = self
+            .sector
+            .as_ref()
+            .and_then(|(_, sector)| sector.airports.get(self.selected));
+        let Some(instructor) = self.role.instructor_mut() else {
+            return;
+        };
+        let aircraft = aircraft(self.session.as_deref(), instructor.scenario.as_deref());
+        let find = |id: &AircraftId| aircraft.iter().find(|entry| &entry.aircraft_id == id);
+        let selected = instructor
+            .interaction
+            .selected_aircraft
+            .as_ref()
+            .and_then(find);
+        let interaction = &mut instructor.interaction;
+        match intent {
+            Intent::SelectAircraft(id) if id.as_ref().is_none_or(|id| find(id).is_some()) => {
+                transition.changed = interaction.select(id);
+            }
+            Intent::OpenAircraftMenu {
+                aircraft_id,
+                anchor,
+            } => {
+                transition.changed = interaction.cancel_pushback();
+                if let Some(id) = aircraft_id.filter(|id| find(id).is_some()) {
+                    interaction.select(Some(id));
+                    interaction.menu_anchor = Some(anchor);
+                    transition.push(WorkspaceEffect::FocusWorkspace);
+                    transition.push(WorkspaceEffect::CancelPointerGesture);
+                }
+            }
+            Intent::DismissAircraftMenu => {
+                transition.changed = interaction.menu_anchor.take().is_some();
+            }
+            Intent::ChooseAircraftMenuAction(action) => {
+                let outcome = interaction.choose_menu_action(action, selected);
+                transition.changed = !matches!(outcome, ContextMenuOutcome::Ignored);
+                if let ContextMenuOutcome::DispatchCommand(command) = outcome {
+                    transition.push(WorkspaceEffect::SendTrainerCommand(Box::new(command)));
+                }
+            }
+            Intent::ClickPushbackMap { hit_anchor }
+                if interaction.pushback_selection().is_some() =>
+            {
+                transition.changed = true;
+                if let Some((index, anchor)) = hit_anchor.and_then(|index| {
+                    airport_anchors(airport)
+                        .get(index)
+                        .map(|anchor| (index, anchor))
+                }) {
+                    if let Some(command) = interaction.pick_pushback_target(index, anchor) {
+                        transition.push(WorkspaceEffect::SendTrainerCommand(Box::new(command)));
+                    }
+                } else {
+                    interaction.cancel_pushback();
+                }
+            }
+            Intent::ChoosePushbackHeading {
+                target_index,
+                heading,
+            } if interaction.pushback_target_index() == Some(target_index) => {
+                if let Some(anchor) = airport_anchors(airport).get(target_index) {
+                    if let Some(command) = interaction.choose_pushback_heading(anchor, heading) {
+                        transition.push(WorkspaceEffect::SendTrainerCommand(Box::new(command)));
+                    }
+                }
+            }
+            Intent::PushbackPopoverOutsideClick {
+                in_map,
+                button,
+                hit_pushback_anchor,
+            } => {
+                let outcome = interaction.handle_pushback_popover_outside_click(
+                    in_map,
+                    button,
+                    hit_pushback_anchor,
+                );
+                transition.changed = outcome.changed;
+                transition.stop_propagation = outcome.stop_propagation;
+            }
+            Intent::CancelPushback => transition.changed = interaction.cancel_pushback(),
+            _ => {}
+        }
+    }
+
+    fn apply_key(&mut self, key: KeyCommand, map: Bounds<Pixels>) -> Transition {
+        let mut transition = Transition::default();
+        if matches!(key, KeyCommand::Enter) {
+            if matches!(self.role, ClientRole::Student(StudentRoleState::JoinForm)) {
+                transition.effects.push(WorkspaceEffect::SubmitJoinForm);
+            }
+            return transition;
+        }
+        if matches!(key, KeyCommand::Escape) {
+            if let Some(instructor) = self.role.instructor_mut() {
+                transition
+                    .effects
+                    .push(WorkspaceEffect::CancelPointerGesture);
+                let interaction = &mut instructor.interaction;
+                transition.changed = interaction.dismiss_pushback_target()
+                    || interaction.cancel_pushback()
+                    || interaction.menu_anchor.take().is_some()
+                    || interaction.select(None);
+            } else {
+                self.close_join_form(&mut transition);
+            }
+            return transition;
+        }
+        if self.role.instructor().is_none() && self.joined_student().is_none() {
+            return transition;
+        }
+        match key {
+            KeyCommand::Pan(delta) => self.apply(WorkspaceIntent::PanCamera {
+                delta,
+                map_bounds: map,
+            }),
+            KeyCommand::Zoom(factor) => self.apply(WorkspaceIntent::ZoomCamera {
+                factor,
+                cursor: viewport(map).map(|axis| axis / 2.0),
+                map_bounds: map,
+            }),
+            KeyCommand::Enter | KeyCommand::Escape => transition,
+        }
+    }
+}
+
+impl Transition {
+    fn push(&mut self, effect: WorkspaceEffect) {
+        self.changed = true;
+        self.effects.push(effect);
+    }
+}
+
+fn aircraft<'a>(
+    session: Option<&'a CachedSession>,
+    scenario: Option<&'a ResolvedScenario>,
+) -> &'a [AircraftState] {
+    if let Some(session) = session {
+        &session.state.aircraft
+    } else {
+        scenario.map_or(&[], |scenario| &scenario.aircraft)
+    }
+}

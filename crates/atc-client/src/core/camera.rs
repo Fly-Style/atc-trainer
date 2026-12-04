@@ -1,3 +1,5 @@
+use gpui::{point, px, Bounds, Pixels, Point};
+
 const FIT_FRACTION: f64 = 0.88;
 const MIN_ZOOM: f64 = 0.25;
 const MAX_ZOOM: f64 = 32.0;
@@ -96,6 +98,30 @@ impl SectorTransform {
     pub(crate) const fn pixels_per_meter(&self) -> f64 {
         self.pixels_per_meter
     }
+}
+
+#[must_use]
+pub(crate) fn viewport(bounds: Bounds<Pixels>) -> [f64; 2] {
+    [bounds.size.width.into(), bounds.size.height.into()]
+}
+
+#[must_use]
+pub(crate) fn project_map_point(
+    transform: SectorTransform,
+    origin: Point<Pixels>,
+    position: [f64; 2],
+) -> Point<Pixels> {
+    let [x, y] = transform.project(position);
+    pixel_point(origin, [x, y])
+}
+
+#[must_use]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "GPUI screen coordinates use f32 pixels."
+)]
+pub(crate) fn pixel_point(origin: Point<Pixels>, [x, y]: [f64; 2]) -> Point<Pixels> {
+    origin + point(px(x as f32), px(y as f32))
 }
 
 #[cfg(test)]

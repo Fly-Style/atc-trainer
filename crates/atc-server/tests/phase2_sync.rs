@@ -141,7 +141,7 @@ async fn student_receives_airport_and_decoupled_aircraft_in_snapshot() {
         .bearer_auth(trainer.trainer_token.as_str())
         .json(&serde_json::json!({
             "name": scenario.name,
-            "sector_id": "aurora-ummv",
+            "sector_id": "sector-ummv",
             "sector_name": scenario.sector,
             "airport_icao": scenario.airport_icao,
             "initial_aircraft": scenario.aircraft,
