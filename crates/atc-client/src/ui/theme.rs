@@ -1,10 +1,10 @@
 pub(crate) use crate::core::anchors::{ANCHOR_HOVERED, MAP, TEXT};
 use gpui::{div, prelude::*, px, rgb, SharedString};
-pub(crate) const PANEL: u32 = 0x171a1b;
-pub(crate) const BORDER: u32 = 0x333839;
-pub(crate) const MUTED: u32 = 0xa3adaa;
-pub(crate) const SELECTED: u32 = 0x29443b;
-pub(crate) const AIRCRAFT_SELECTED: u32 = 0x71daa1;
+pub(crate) const PANEL: u32 = 0x17_1a_1b;
+pub(crate) const BORDER: u32 = 0x33_38_39;
+pub(crate) const MUTED: u32 = 0xa3_ad_aa;
+pub(crate) const SELECTED: u32 = 0x29_44_3b;
+pub(crate) const AIRCRAFT_SELECTED: u32 = 0x71_da_a1;
 pub(crate) fn error_banner(error: SharedString) -> impl IntoElement {
     div()
         .flex_shrink_0()
@@ -13,8 +13,8 @@ pub(crate) fn error_banner(error: SharedString) -> impl IntoElement {
         .overflow_y_scroll()
         .px_3()
         .py_2()
-        .bg(rgb(0x332121))
-        .text_color(rgb(0xffc9bd))
+        .bg(rgb(0x33_21_21))
+        .text_color(rgb(0xff_c9_bd))
         .child(error)
 }
 
@@ -24,10 +24,10 @@ pub(crate) fn toolbar_button(id: &'static str, label: &'static str) -> gpui::Sta
         .flex_shrink_0()
         .px_2()
         .py_1()
-        .bg(rgb(0x252a2b))
+        .bg(rgb(0x25_2a_2b))
         .border_1()
         .border_color(rgb(BORDER))
-        .hover(|button| button.bg(rgb(0x343b3b)))
+        .hover(|button| button.bg(rgb(0x34_3b_3b)))
         .cursor_pointer()
         .child(label)
 }

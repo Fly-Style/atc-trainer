@@ -54,6 +54,7 @@ pub enum FileKind {
     Scenario,
 }
 
+#[derive(Clone, Copy)]
 pub enum KeyCommand {
     Escape,
     Pan([f64; 2]),
@@ -179,6 +180,7 @@ pub struct Transition {
 }
 
 impl WorkspaceState {
+    #[must_use]
     pub fn new(config: WorkspaceConfig) -> Self {
         Self {
             role: ClientRole::Instructor(InstructorRoleState {
@@ -201,6 +203,7 @@ impl WorkspaceState {
         }
     }
 
+    #[must_use]
     pub fn can_open(&self) -> bool {
         self.pending_op.is_none()
             && match &self.role {
@@ -218,6 +221,7 @@ impl WorkspaceState {
         self.role.instructor().is_some() && self.can_open()
     }
 
+    #[must_use]
     pub fn joined_student(&self) -> Option<&JoinStudentResponse> {
         let ClientRole::Student(StudentRoleState::Admitted { admission, .. }) = &self.role else {
             return None;
@@ -270,6 +274,10 @@ impl WorkspaceState {
         )
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Keep the full intent dispatch visible in one match."
+    )]
     pub fn apply(&mut self, intent: WorkspaceIntent) -> Transition {
         use WorkspaceEffect as Effect;
         use WorkspaceIntent as Intent;
@@ -287,79 +295,17 @@ impl WorkspaceState {
                 self.start_file_load(FileKind::Sector, path, &mut transition);
             }
             Intent::FilePickerFinished { kind, result } => {
-                let expected = match kind {
-                    FileKind::Sector => PendingOp::PickingSectorFile,
-                    FileKind::Scenario => PendingOp::PickingScenarioFile,
-                };
-                if self.pending_op == Some(expected) {
-                    self.pending_op = None;
-                    transition.changed = true;
-                    match result {
-                        Ok(Some(path)) => self.start_file_load(kind, path, &mut transition),
-                        Ok(None) => {}
-                        Err(error) => self.error = Some(error.into()),
-                    }
-                }
+                self.finish_file_picker(kind, result, &mut transition);
             }
             Intent::SectorLoaded { file_name, result }
                 if self.pending_op == Some(PendingOp::LoadingSector) =>
             {
-                self.pending_op = None;
-                transition.changed = true;
-                match result {
-                    Ok(sector) => {
-                        self.sector = Some((file_name, Arc::new(sector)));
-                        if let Some(instructor) = self.role.instructor_mut() {
-                            instructor.scenario = None;
-                            self.scenario_summary = None;
-                            instructor.interaction = InstructorInteraction::default();
-                        }
-                        transition.push(Effect::ResetTrafficLayout);
-                        self.select_airport(0, &mut transition);
-                        if let Some(instructor) = self.role.instructor_mut() {
-                            if let Some(path) = instructor.pending_scenario.take() {
-                                self.start_file_load(FileKind::Scenario, path, &mut transition);
-                            } else if self.auto_host {
-                                self.start_host(&mut transition);
-                            }
-                        } else {
-                            self.connect_student(&mut transition);
-                        }
-                    }
-                    Err(error) => {
-                        self.error = Some(format!("Could not open sector. {error}").into())
-                    }
-                }
+                self.finish_sector_load(file_name, result, &mut transition);
             }
             Intent::ScenarioLoaded(result)
                 if self.pending_op == Some(PendingOp::LoadingScenario) =>
             {
-                self.pending_op = None;
-                transition.changed = true;
-                match result {
-                    Ok((airport, scenario)) => {
-                        if let Some(instructor) = self.role.instructor_mut() {
-                            instructor.interaction = InstructorInteraction::default();
-                            self.scenario_summary = Some(
-                                format!(
-                                    "{} · {} · {} aircraft",
-                                    scenario.name,
-                                    scenario.airport_icao,
-                                    scenario.aircraft.len()
-                                )
-                                .into(),
-                            );
-                            instructor.scenario = Some(Arc::new(scenario));
-                            self.select_airport(airport, &mut transition);
-                            if self.auto_host {
-                                self.start_host(&mut transition);
-                            }
-                        }
-                    }
-                    Err(error) => {
-                        self.error = Some(format!("Could not load scenario. {error}").into())
-                    }
-                }
+                self.finish_scenario_load(result, &mut transition);
             }
             Intent::ClearScenario if self.can_join() => {
                 if let Some(instructor) = self.role.instructor_mut() {
@@ -373,7 +319,7 @@ impl WorkspaceState {
             Intent::SelectAirport(index) => self.select_airport(index, &mut transition),
             Intent::NextAirport => self.select_airport(self.selected + 1, &mut transition),
             Intent::PreviousAirport if self.selected > 0 => {
-                self.select_airport(self.selected - 1, &mut transition)
+                self.select_airport(self.selected - 1, &mut transition);
             }
             Intent::FitAirport(map) => {
                 self.camera = SectorCamera::default();
@@ -396,42 +342,18 @@ impl WorkspaceState {
             }
             Intent::HostSessionRequested => self.start_host(&mut transition),
             Intent::HostStarted(result) => self.host_started(result, &mut transition),
-            Intent::ShowJoinForm if self.can_join() => {
-                if let Some(instructor) = self.role.instructor_mut() {
-                    self.suspended_scenario = Some((
-                        instructor.pending_scenario.take(),
-                        instructor.scenario.take(),
-                    ));
-                }
-                self.role = ClientRole::Student(StudentRoleState::JoinForm);
-                self.error = None;
-                transition.push(Effect::CancelPointerGesture);
-                transition.push(Effect::OpenJoinFormInputs);
-            }
+            Intent::ShowJoinForm if self.can_join() => self.open_join_form(&mut transition),
             Intent::CloseJoinForm => self.close_join_form(&mut transition),
             Intent::SubmitJoin {
                 address_result,
                 raw_invitation,
             } => {
-                self.submit_join(address_result, raw_invitation, &mut transition);
+                self.submit_join(address_result, &raw_invitation, &mut transition);
             }
             Intent::JoinCompleted { address, result }
                 if self.pending_op == Some(PendingOp::JoiningSession) =>
             {
-                self.pending_op = None;
-                transition.changed = true;
-                match result {
-                    Ok(admission) => {
-                        self.suspended_scenario = None;
-                        self.scenario_summary = None;
-                        self.role =
-                            ClientRole::Student(StudentRoleState::Admitted { address, admission });
-                        transition.push(Effect::CloseJoinFormInputs);
-                        transition.push(Effect::FocusWorkspace);
-                        self.connect_student(&mut transition);
-                    }
-                    Err(error) => self.error = Some(error.into()),
-                }
+                self.finish_join(address, result, &mut transition);
             }
             Intent::CopyHostAddress | Intent::CopyHostJoinString => {
                 if let Some(InstructorRoleState {
@@ -470,6 +392,115 @@ impl WorkspaceState {
             command => self.interact(command, &mut transition),
         }
         transition
+    }
+
+    fn finish_file_picker(
+        &mut self,
+        kind: FileKind,
+        result: Result<Option<PathBuf>, String>,
+        transition: &mut Transition,
+    ) {
+        let expected = match kind {
+            FileKind::Sector => PendingOp::PickingSectorFile,
+            FileKind::Scenario => PendingOp::PickingScenarioFile,
+        };
+        if self.pending_op == Some(expected) {
+            self.pending_op = None;
+            transition.changed = true;
+            match result {
+                Ok(Some(path)) => self.start_file_load(kind, path, transition),
+                Ok(None) => {}
+                Err(error) => self.error = Some(error.into()),
+            }
+        }
+    }
+
+    fn finish_sector_load(
+        &mut self,
+        file_name: SharedString,
+        result: Result<Sector, String>,
+        transition: &mut Transition,
+    ) {
+        self.pending_op = None;
+        transition.changed = true;
+        match result {
+            Ok(sector) => {
+                self.sector = Some((file_name, Arc::new(sector)));
+                if let Some(instructor) = self.role.instructor_mut() {
+                    instructor.scenario = None;
+                    self.scenario_summary = None;
+                    instructor.interaction = InstructorInteraction::default();
+                }
+                transition.push(WorkspaceEffect::ResetTrafficLayout);
+                self.select_airport(0, transition);
+                if let Some(instructor) = self.role.instructor_mut() {
+                    if let Some(path) = instructor.pending_scenario.take() {
+                        self.start_file_load(FileKind::Scenario, path, transition);
+                    } else if self.auto_host {
+                        self.start_host(transition);
+                    }
+                } else {
+                    self.connect_student(transition);
+                }
+            }
+            Err(error) => {
+                self.error = Some(format!("Could not open sector. {error}").into());
+            }
+        }
+    }
+
+    fn finish_scenario_load(
+        &mut self,
+        result: Result<(usize, ResolvedScenario), String>,
+        transition: &mut Transition,
+    ) {
+        self.pending_op = None;
+        transition.changed = true;
+        match result {
+            Ok((airport, scenario)) => {
+                if let Some(instructor) = self.role.instructor_mut() {
+                    instructor.interaction = InstructorInteraction::default();
+                    self.scenario_summary = Some(
+                        format!(
+                            "{} · {} · {} aircraft",
+                            scenario.name,
+                            scenario.airport_icao,
+                            scenario.aircraft.len()
+                        )
+                        .into(),
+                    );
+                    instructor.scenario = Some(Arc::new(scenario));
+                    self.select_airport(airport, transition);
+                    if self.auto_host {
+                        self.start_host(transition);
+                    }
+                }
+            }
+            Err(error) => {
+                self.error = Some(format!("Could not load scenario. {error}").into());
+            }
+        }
+    }
+
+    fn finish_join(
+        &mut self,
+        address: String,
+        result: Result<JoinStudentResponse, String>,
+        transition: &mut Transition,
+    ) {
+        self.pending_op = None;
+        transition.changed = true;
+        match result {
+            Ok(admission) => {
+                self.suspended_scenario = None;
+                self.scenario_summary = None;
+                self.role = ClientRole::Student(StudentRoleState::Admitted { address, admission });
+                transition.push(WorkspaceEffect::CloseJoinFormInputs);
+                transition.push(WorkspaceEffect::FocusWorkspace);
+                self.connect_student(transition);
+            }
+            Err(error) => self.error = Some(error.into()),
+        }
     }
 
     fn start_file_load(&mut self, kind: FileKind, path: PathBuf, transition: &mut Transition) {
@@ -599,6 +630,19 @@ impl WorkspaceState {
         }
     }
 
+    fn open_join_form(&mut self, transition: &mut Transition) {
+        if let Some(instructor) = self.role.instructor_mut() {
+            self.suspended_scenario = Some((
+                instructor.pending_scenario.take(),
+                instructor.scenario.take(),
+            ));
+        }
+        self.role = ClientRole::Student(StudentRoleState::JoinForm);
+        self.error = None;
+        transition.push(WorkspaceEffect::CancelPointerGesture);
+        transition.push(WorkspaceEffect::OpenJoinFormInputs);
+    }
+
     fn close_join_form(&mut self, transition: &mut Transition) {
         if self.pending_op.is_some()
             || !matches!(self.role, ClientRole::Student(StudentRoleState::JoinForm))
@@ -619,7 +663,7 @@ impl WorkspaceState {
     fn submit_join(
         &mut self,
         address: Result<String, &'static str>,
-        invitation: String,
+        invitation: &str,
         transition: &mut Transition,
     ) {
         if self.pending_op.is_some()
@@ -804,7 +848,7 @@ impl WorkspaceState {
                 }
             }
             Intent::DismissAircraftMenu => {
-                transition.changed = interaction.menu_anchor.take().is_some()
+                transition.changed = interaction.menu_anchor.take().is_some();
             }
             Intent::ChooseAircraftMenuAction(action) => {
                 let outcome = interaction.choose_menu_action(action, selected);

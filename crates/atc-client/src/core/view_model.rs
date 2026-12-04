@@ -61,7 +61,6 @@ pub(crate) enum JoinScreenProps {
 
 pub(crate) struct MapChromeProps<'a> {
     pub airport: Option<&'a Airport>,
-    pub blank: bool,
     pub anchors_visible: bool,
     pub allow_aircraft_menu: bool,
     pub picking_pushback: bool,
@@ -106,31 +105,11 @@ impl<'a> WorkspaceViewModel<'a> {
         let file_name = state.sector.as_ref().map(|(name, _)| name);
         let student = state.joined_student();
         let busy = state.pending_op.is_some();
-        match &state.role {
-            ClientRole::Student(StudentRoleState::JoinForm) => {
-                return Self {
-                    screen: ScreenViewModel::Join(JoinScreenProps::Form { busy }),
-                    error,
-                }
-            }
-            ClientRole::Student(StudentRoleState::Admitted { admission, .. })
-                if student.is_none() =>
-            {
-                let description = file_name.map_or_else(
-                    || "Choose the matching sector .isc file to open the session.".into(),
-                    |name| format!("{name} does not match the host’s sector. Choose the matching sector .isc file.").into(),
-                );
-                return Self {
-                    screen: ScreenViewModel::Join(JoinScreenProps::SectorMismatch {
-                        title: format!("Required sector · {}", admission.sector_name).into(),
-                        id: admission.sector_id.to_string().into(),
-                        description,
-                        busy,
-                    }),
-                    error,
-                };
-            }
-            _ => {}
+        if let Some(screen) = join_screen(state, file_name, student.is_some(), busy) {
+            return Self {
+                screen: ScreenViewModel::Join(screen),
+                error,
+            };
         }
         let instructor = state.role.instructor();
         let interaction = instructor.map(|role| &role.interaction);
@@ -141,7 +120,8 @@ impl<'a> WorkspaceViewModel<'a> {
         let anchors = visible_anchors(airport, &state.role);
         let picking_pushback =
             interaction.is_some_and(|interaction| interaction.pushback_selection().is_some());
-        let target = interaction.and_then(|interaction| interaction.pushback_target_index());
+        let target =
+            interaction.and_then(super::role::InstructorInteraction::pushback_target_index);
         let menu = interaction.and_then(|interaction| {
             let id = selected_aircraft?;
             interaction.menu_anchor?;
@@ -168,16 +148,7 @@ impl<'a> WorkspaceViewModel<'a> {
                 toolbar: ToolbarProps {
                     open: local.then_some(state.can_open()),
                     file_name,
-                    host: instructor
-                        .filter(|_| file_name.is_some())
-                        .map(|role| HostButtonProps {
-                            label: match role.hosting {
-                                HostingState::Local => "Host Session",
-                                HostingState::Starting => "Starting…",
-                                HostingState::Hosting(_) => "Hosting",
-                            },
-                            enabled: can_join,
-                        }),
+                    host: host_button(instructor, file_name.is_some(), can_join),
                     join: can_join,
                 },
                 scenario: (local && file_name.is_some()).then_some(ScenarioBarProps {
@@ -203,7 +174,6 @@ impl<'a> WorkspaceViewModel<'a> {
                 }),
                 chrome: MapChromeProps {
                     airport,
-                    blank: file_name.is_none(),
                     anchors_visible: !anchors.is_empty(),
                     allow_aircraft_menu: instructor.is_some(),
                     picking_pushback,
@@ -230,6 +200,44 @@ impl<'a> WorkspaceViewModel<'a> {
                 pushback,
             }),
         }
+    }
+}
+
+fn host_button(
+    instructor: Option<&super::role::InstructorRoleState>,
+    has_sector: bool,
+    enabled: bool,
+) -> Option<HostButtonProps> {
+    let instructor = instructor.filter(|_| has_sector)?;
+    let label = match instructor.hosting {
+        HostingState::Local => "Host Session",
+        HostingState::Starting => "Starting…",
+        HostingState::Hosting(_) => "Hosting",
+    };
+    Some(HostButtonProps { label, enabled })
+}
+
+fn join_screen(
+    state: &WorkspaceState,
+    file_name: Option<&SharedString>,
+    matching_sector: bool,
+    busy: bool,
+) -> Option<JoinScreenProps> {
+    match &state.role {
+        ClientRole::Student(StudentRoleState::JoinForm) => Some(JoinScreenProps::Form { busy }),
+        ClientRole::Student(StudentRoleState::Admitted { admission, .. }) if !matching_sector => {
+            let description = file_name.map_or_else(
+                || "Choose the matching sector .isc file to open the session.".into(),
+                |name| format!("{name} does not match the host’s sector. Choose the matching sector .isc file.").into(),
+            );
+            Some(JoinScreenProps::SectorMismatch {
+                title: format!("Required sector · {}", admission.sector_name).into(),
+                id: admission.sector_id.to_string().into(),
+                description,
+                busy,
+            })
+        }
+        _ => None,
     }
 }
 
@@ -273,7 +281,8 @@ mod tests {
     #[test]
     fn footer_only_shows_instructor_actions_and_picking_prompts_to_instructors() {
         let student = ClientRole::Student(StudentRoleState::JoinForm);
-        let mut instructor = ClientRole::Instructor(Default::default());
+        let mut instructor =
+            ClientRole::Instructor(crate::core::role::InstructorRoleState::default());
         assert_eq!(
             status_bar_hint(&student),
             "Drag labels to reposition · Drag to pan · Scroll to zoom"

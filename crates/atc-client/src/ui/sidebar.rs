@@ -41,7 +41,7 @@ pub(super) fn render_sidebar(
                         .text_sm()
                         .cursor_pointer()
                         .when(index == selected, |row| row.bg(rgb(SELECTED)))
-                        .hover(|row| row.bg(rgb(0x303a37)))
+                        .hover(|row| row.bg(rgb(0x30_3a_37)))
                         .child(airport.id.clone())
                         .on_click(dispatch.callback(UiEvent::SelectAirport(index)))
                 })),

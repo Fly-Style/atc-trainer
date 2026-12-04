@@ -57,6 +57,11 @@ impl Sector {
             })
     }
 
+    /// Resolves a scenario against the sector and its selected exercise airport.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the scenario does not match the sector or its airport data.
     pub fn resolve_scenario(
         &self,
         scenario: &ScenarioFile,
@@ -106,6 +111,10 @@ pub struct Airport {
 
 impl Airport {
     /// Convert this airport's instructor anchor file into the authoritative session catalog.
+    ///
+    /// # Errors
+    ///
+    /// Returns the stored catalog error if the airport anchor file could not be loaded.
     pub fn ground_anchors(&self) -> Result<Vec<GroundAnchor>, &AnchorFileError> {
         Ok(self
             .anchors
@@ -120,6 +129,11 @@ impl Airport {
         project_position(self.origin_lon_lat, self.scale_x, [lon_deg, lat_deg])
     }
 
+    /// Looks up the coordinates of a unique stand by name.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the stand is missing or its name is ambiguous.
     pub fn resolve_stand(&self, name: &str) -> Result<(f64, f64), StandLookupError> {
         let wanted = name.trim();
         if wanted.is_empty() {
@@ -233,6 +247,16 @@ enum Geometry {
     Fills,
 }
 
+/// Loads a sector manifest and its airport geometry.
+///
+/// # Errors
+///
+/// Returns an error if the manifest or a required include is invalid, unreadable,
+/// or does not describe any airports.
+#[expect(
+    clippy::too_many_lines,
+    reason = "Keep sector package parsing and construction in load order."
+)]
 pub fn load(path: &Path) -> Result<Sector, SectorError> {
     let manifest = read_utf8(path)?;
     let package = canonicalize(
@@ -506,6 +530,10 @@ fn layout_icao(id: &str) -> Option<&str> {
     (prefix.len() == 4 && prefix.bytes().all(|byte| byte.is_ascii_alphabetic())).then_some(prefix)
 }
 
+#[expect(
+    clippy::float_cmp,
+    reason = "Only coordinates parsed to identical points are duplicate labels."
+)]
 fn push_label(airport: &mut Airport, kind: LabelKind, name: &str, lat: &str, lon: &str) {
     let Some(position) = coordinates(lat, lon).filter(|_| !name.is_empty()) else {
         return;
@@ -1239,7 +1267,7 @@ mod tests {
         assert_eq!(fill.vertices.len(), 5);
         assert_eq!(fill.vertices[0], runway.start);
         assert_eq!(fill.vertices[1], runway.end);
-        assert_eq!(fill.color, 0x273d30);
+        assert_eq!(fill.color, 0x27_3d_30);
     }
 
     #[test]
@@ -1541,7 +1569,10 @@ mod tests {
         let anchors = directory.path().join("anchors");
         fs::create_dir(&anchors).unwrap();
         for (data, expected) in [
-            ("[[anchors]]\nid = \"HOLD-A\"\nlat = 95.0\nlon = 0.0\n", "WGS84"),
+            (
+                "[[anchors]]\nid = \"HOLD-A\"\nlat = 95.0\nlon = 0.0\n",
+                "WGS84",
+            ),
             (
                 concat!(
                     "[[anchors]]\nid = \"HOLD-A\"\nlat = 50.0\nlon = 10.0\n",
@@ -1582,12 +1613,16 @@ mod tests {
             .find(|airport| airport.id == "ZZAA")
             .unwrap();
 
-        assert!(zzbb.fills.iter().any(|fill| fill.color == 0x273d30));
+        assert!(zzbb.fills.iter().any(|fill| fill.color == 0x27_3d_30));
         assert!(zzbb
             .labels
             .iter()
             .any(|label| label.kind == LabelKind::Stand && label.text == "100"));
-        assert!(zzaa.labels.is_empty());
+        assert_eq!(
+            zzaa.labels.len(),
+            0,
+            "labels from the other include root must stay with its airport"
+        );
     }
 
     #[test]
@@ -1644,7 +1679,8 @@ mod tests {
         fs::create_dir_all(&root_a).unwrap();
         fs::create_dir_all(&root_b).unwrap();
 
-        let long_color = "VERY_LONG_CUSTOM_SURFACE_COLOR_NAME_EXCEEDING_SIXTY_FOUR_ASCII_BYTES_1234";
+        let long_color =
+            "VERY_LONG_CUSTOM_SURFACE_COLOR_NAME_EXCEEDING_SIXTY_FOUR_ASCII_BYTES_1234";
         assert!(long_color.len() > 64);
 
         let manifest = directory.path().join("nzzz.isc");
@@ -1707,7 +1743,10 @@ mod tests {
         let sector = load(&manifest).unwrap();
         assert_eq!(sector.identity.name, "nzzz");
         assert!(sector.identity.sector_id.as_str().starts_with("sector-"));
-        assert_eq!(sector.identity.sector_id.as_str().len(), "sector-".len() + 16);
+        assert_eq!(
+            sector.identity.sector_id.as_str().len(),
+            "sector-".len() + 16
+        );
         assert_eq!(sector.airports.len(), 1);
 
         let nzaa = &sector.airports[0];

@@ -123,7 +123,7 @@ fn reducer_handles_aircraft_lifecycle() {
         aircraft_id: AircraftId::new("ac1"),
         revision: 3,
     }));
-    assert!(session.state.aircraft.is_empty());
+    assert_eq!(session.state.aircraft, [] as [atc_shared::AircraftState; 0]);
     assert_eq!(session.state.revision, 3);
 }
 

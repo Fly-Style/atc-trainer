@@ -323,7 +323,7 @@ impl Render for TextInput {
                             point(x1.min(x2), bounds.top()),
                             point(x1.max(x2), bounds.bottom()),
                         ),
-                        rgb(0x33594d),
+                        rgb(0x33_59_4d),
                     ));
                 }
                 let _ = line.paint(origin, bounds.size.height, window, cx);
@@ -370,8 +370,8 @@ impl Render for TextInput {
             .py_1()
             .border_1()
             .border_color(rgb(BORDER))
-            .focus(|input| input.border_color(rgb(0x629284)))
-            .bg(rgb(0x101313))
+            .focus(|input| input.border_color(rgb(0x62_92_84)))
+            .bg(rgb(0x10_13_13))
             .child(div().overflow_hidden().child(line))
     }
 }

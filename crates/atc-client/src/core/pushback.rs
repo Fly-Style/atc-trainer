@@ -173,15 +173,18 @@ fn heading_layout(
     let borders = px(2.0);
     let sides = HEADING_PADDING * 2.0 + borders;
     let step = HEADING_WIDTH + HEADING_GAP;
-    let count = heading_count.max(1);
-    let fitting_columns = ((f32::from(map.size.width - sides + HEADING_GAP).max(0.0)
-        / f32::from(step)) as usize)
-        .clamp(1, 4);
+    // The catalog contains at most one entry per degree.
+    let count = u16::try_from(heading_count.max(1)).unwrap_or(u16::MAX);
+    let fitting_columns = (1..=4)
+        .rfind(|&columns| {
+            f32::from(map.size.width - sides + HEADING_GAP) / f32::from(step) >= f32::from(columns)
+        })
+        .unwrap_or(1);
     let columns = fitting_columns.min(count);
     let rows = count.div_ceil(columns);
     let dimensions = size(
-        (columns as f32 * step - HEADING_GAP + sides).min(map.size.width),
-        ((HEADING_HEIGHT + HEADING_GAP) * rows as f32 - HEADING_GAP + HEADING_HEADER + sides)
+        (f32::from(columns) * step - HEADING_GAP + sides).min(map.size.width),
+        ((HEADING_HEIGHT + HEADING_GAP) * f32::from(rows) - HEADING_GAP + HEADING_HEADER + sides)
             .min(map.size.height),
     );
     Bounds::new(popover_offset(center, map, dimensions), dimensions)
@@ -284,10 +287,10 @@ mod tests {
         }
     }
 
-    fn assert_command(command: Option<TrainerCommand>, facing: u16, startup: bool) {
+    fn assert_command(command: Option<&TrainerCommand>, facing: u16, startup: bool) {
         assert!(
             matches!(
-                &command,
+                command,
                 Some(TrainerCommand::StartPushback {
                     aircraft_id,
                     anchor_id,
@@ -321,7 +324,7 @@ mod tests {
         let mut pushback = anchor(&[90]);
         pushback.position = [26., 20.];
         let anchors = [taxi_only, pushback];
-        let project = |[x, y]: [f64; 2]| point(px(x as f32), px(y as f32));
+        let project = |position| crate::core::camera::pixel_point(gpui::Point::default(), position);
         let cursor = point(px(20.), px(20.));
         assert_eq!(
             map_anchor_at(&anchors, project, cursor, map, AnchorFilter::All),
@@ -348,7 +351,7 @@ mod tests {
         for startup in [false, true] {
             let mut interaction = picking(startup);
             assert_command(
-                interaction.pick_pushback_target(2, &anchor(&[90])),
+                interaction.pick_pushback_target(2, &anchor(&[90])).as_ref(),
                 90,
                 startup,
             );
@@ -384,7 +387,7 @@ mod tests {
             assert_eq!(labels, [(90, "090°"), (270, "270°")]);
             assert!(interaction.choose_pushback_heading(&target, 180).is_none());
             assert_command(
-                interaction.choose_pushback_heading(&target, 270),
+                interaction.choose_pushback_heading(&target, 270).as_ref(),
                 270,
                 startup,
             );

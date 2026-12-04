@@ -6,6 +6,10 @@ use atc_shared::{
 use gpui::SharedString;
 
 /// Convert an `http://` or `https://` base URL into the matching `ws://` or `wss://` base URL.
+///
+/// # Errors
+///
+/// Returns an error when the URL lacks an HTTP(S) scheme or host.
 pub fn ws_base_from_http(http_base: &str) -> Result<String, &'static str> {
     let trimmed = http_base.trim().trim_end_matches('/');
     let (scheme, rest) = trimmed
@@ -93,6 +97,7 @@ impl CachedSession {
     }
 }
 
+#[must_use]
 pub fn matches_sector(admission: &JoinStudentResponse, local: Option<&SectorIdentity>) -> bool {
     local.is_some_and(|identity| identity.sector_id == admission.sector_id)
 }
@@ -114,9 +119,9 @@ pub fn session_summary(session: Option<&CachedSession>, stream: StreamState) -> 
             _ => format!("{count} aircraft").into(),
         };
     }
-    if stream != StreamState::Disconnected {
-        SharedString::new_static("Connecting…")
-    } else {
+    if stream == StreamState::Disconnected {
         SharedString::new_static("Disconnected")
+    } else {
+        SharedString::new_static("Connecting…")
     }
 }

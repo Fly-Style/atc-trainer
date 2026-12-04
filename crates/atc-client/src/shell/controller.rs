@@ -352,7 +352,7 @@ impl Render for WorkspaceController {
         let weak = cx.weak_entity();
         let dispatch = UiDispatcher::new(move |event, window, cx| {
             let _ = weak.update(cx, |controller, cx| {
-                controller.handle_ui_event(event, window, cx)
+                controller.handle_ui_event(event, window, cx);
             });
         });
         let root = div()

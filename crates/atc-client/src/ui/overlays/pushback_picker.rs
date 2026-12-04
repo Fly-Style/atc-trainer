@@ -36,7 +36,7 @@ pub(crate) fn render_pushback_picker(
                     },
                     window,
                     cx,
-                )
+                );
             }
         })
         .child(

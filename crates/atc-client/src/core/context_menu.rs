@@ -184,10 +184,10 @@ pub(crate) fn context_menu_props(
         return None;
     }
     let rows = menu_rows(&aircraft.physical);
-    let count = rows.iter().flatten().count();
+    let count: f32 = rows.iter().flatten().map(|_| 1.0).sum();
     let dimensions = size(
         MENU_WIDTH.min(map.size.width),
-        (HEADER_HEIGHT + ROW_HEIGHT * count as f32 + px(2.0)).min(map.size.height),
+        (HEADER_HEIGHT + ROW_HEIGHT * count + px(2.0)).min(map.size.height),
     );
     Some(ContextMenuProps {
         bounds: Bounds::new(popover_offset(cursor, map, dimensions), dimensions),

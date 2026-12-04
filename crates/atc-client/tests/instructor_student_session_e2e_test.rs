@@ -2,10 +2,10 @@ use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
-use atc_client::sector::{self, ScenarioResolveError};
+use atc_client::core::traffic;
 use atc_client::core::CachedSession;
 use atc_client::host;
-use atc_client::core::traffic;
+use atc_client::sector::{self, ScenarioResolveError};
 use atc_client::{core::session::matches_sector, transport::session as transport_session};
 use atc_shared::aircraft::{LabelControlState, MovementMode, StudentStatus};
 use atc_shared::ground::GroundState;
@@ -166,6 +166,10 @@ async fn recv_initial_session(
     CachedSession::from_snapshot(*state)
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "Exercise the full instructor and student session with one shared setup."
+)]
 #[tokio::test]
 async fn instructor_and_student_sync_synthetic_scenario_and_render_matching_traffic() {
     // Instructor has a local sector and a TOML scenario file.
@@ -239,10 +243,7 @@ async fn instructor_and_student_sync_synthetic_scenario_and_render_matching_traf
     let admission = transport_session::join(normalized_address.clone(), info.join_string.clone())
         .await
         .unwrap();
-    assert!(matches_sector(
-        &admission,
-        Some(&student_sector.identity)
-    ));
+    assert!(matches_sector(&admission, Some(&student_sector.identity)));
     assert_eq!(admission.airport_icao.as_deref(), Some("ZZXY"));
 
     let mut student_ws = transport_session::connect_ws(
@@ -509,13 +510,9 @@ async fn scenario_resolution_and_student_join_report_clear_errors_on_mismatch_an
     .await
     .unwrap()
     .unwrap();
-    let admission = transport_session::join(info.address, info.join_string).await.unwrap();
-    assert!(!matches_sector(
-        &admission,
-        Some(&other_sector.identity)
-    ));
-    assert!(matches_sector(
-        &admission,
-        Some(&coast_sector.identity)
-    ));
+    let admission = transport_session::join(info.address, info.join_string)
+        .await
+        .unwrap();
+    assert!(!matches_sector(&admission, Some(&other_sector.identity)));
+    assert!(matches_sector(&admission, Some(&coast_sector.identity)));
 }

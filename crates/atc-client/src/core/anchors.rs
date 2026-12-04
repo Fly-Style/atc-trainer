@@ -2,12 +2,12 @@ use crate::sector::{Airport, Anchor};
 use atc_shared::{AnchorCapability, AnchorSpeedClass};
 use gpui::{Bounds, Pixels, Point};
 use std::fmt::Write as _;
-pub(crate) const MAP: u32 = 0x0a0b0b;
-pub(crate) const TEXT: u32 = 0xe0e4e1;
-pub(crate) const ANCHOR_STANDARD: u32 = 0x79b6b4;
-pub(crate) const ANCHOR_MAIN: u32 = 0x5ec6e8;
-pub(crate) const ANCHOR_HOVERED: u32 = 0xffc15c;
-pub(crate) const ANCHOR_DIMMED: u32 = 0x425050;
+pub(crate) const MAP: u32 = 0x0a_0b_0b;
+pub(crate) const TEXT: u32 = 0xe0_e4_e1;
+pub(crate) const ANCHOR_STANDARD: u32 = 0x79_b6_b4;
+pub(crate) const ANCHOR_MAIN: u32 = 0x5e_c6_e8;
+pub(crate) const ANCHOR_HOVERED: u32 = 0xff_c1_5c;
+pub(crate) const ANCHOR_DIMMED: u32 = 0x42_50_50;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum AnchorFilter {
     All,
@@ -198,6 +198,10 @@ pub(crate) fn hovered_anchor(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::{
+        view_model::{ScreenViewModel, WorkspaceViewModel},
+        workspace::{WorkspaceConfig, WorkspaceIntent, WorkspaceState},
+    };
     use crate::{
         core::{
             role::{ClientRole, StudentRoleState},
@@ -206,6 +210,11 @@ mod tests {
         sector,
     };
     use atc_shared::scenario::ScenarioFile;
+    use atc_shared::{
+        ids::{PositionId, SessionId, StudentToken},
+        protocol::JoinStudentResponse,
+        role::StudentPositionType,
+    };
     use gpui::{point, px, size};
     #[test]
     fn hover_picks_the_closest_visible_anchor_and_clears_off_target() {
@@ -359,7 +368,11 @@ mod tests {
         let sector = sector::load(&manifest).unwrap();
         let airport = &sector.airports[0];
         assert_eq!(
-            visible_anchors(Some(airport), &ClientRole::Instructor(Default::default())).len(),
+            visible_anchors(
+                Some(airport),
+                &ClientRole::Instructor(crate::core::role::InstructorRoleState::default())
+            )
+            .len(),
             1
         );
         assert!(visible_anchors(
@@ -379,15 +392,6 @@ mod tests {
             .expect("student session still produces aircraft render items");
         assert_eq!(item.aircraft_model(), atc_shared::AircraftModel::B737);
 
-        use crate::core::{
-            view_model::{ScreenViewModel, WorkspaceViewModel},
-            workspace::{WorkspaceConfig, WorkspaceIntent, WorkspaceState},
-        };
-        use atc_shared::{
-            ids::{PositionId, SessionId, StudentToken},
-            protocol::JoinStudentResponse,
-            role::StudentPositionType,
-        };
         let admission = JoinStudentResponse {
             student_token: StudentToken::new("student"),
             session_id: SessionId::new("session"),

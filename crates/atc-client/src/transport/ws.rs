@@ -24,6 +24,11 @@ pub struct WsCommandSender {
 }
 
 impl WsCommandSender {
+    /// Queues a client event for the socket pump.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the socket pump has closed its command channel.
     pub fn send(&self, event: ClientEvent) -> Result<(), WsClientError> {
         self.tx
             .send(event)
@@ -32,15 +37,19 @@ impl WsCommandSender {
 }
 
 /// A live WebSocket session: incoming `ServerEvent`s arrive on `events`, and
-/// dropping `_close` closes the socket via the cancellation channel.
+/// dropping `close` closes the socket via the cancellation channel.
 pub struct WsSession {
     pub events: mpsc::UnboundedReceiver<ServerEvent>,
     pub commands: WsCommandSender,
-    pub _close: oneshot::Sender<()>,
+    pub close: oneshot::Sender<()>,
 }
 
 /// Open a WebSocket and spawn the pump task. Returns once the upgrade has
 /// succeeded; events arrive asynchronously on the returned receiver.
+///
+/// # Errors
+///
+/// Returns an error if the server address is invalid or the WebSocket upgrade fails.
 pub async fn open(
     ws_base: &str,
     token: &str,
@@ -101,11 +110,15 @@ pub async fn open(
     Ok(WsSession {
         events: rx,
         commands: WsCommandSender { tx: cmd_tx },
-        _close: close_tx,
+        close: close_tx,
     })
 }
 
-/// Pure decoder used by the pump task and by the unit tests.
+/// Decodes an incoming server event envelope.
+///
+/// # Errors
+///
+/// Returns an error if the text is invalid JSON or does not match the envelope schema.
 pub fn decode_envelope(text: &str) -> Result<ServerEvent, WsClientError> {
     let env: WsEnvelope<ServerEvent> = serde_json::from_str(text)?;
     Ok(env.payload)
@@ -136,7 +149,7 @@ mod tests {
         let WsSession {
             commands,
             events: _events,
-            _close,
+            close: _close,
         } = open(
             &format!("ws://{address}"),
             "test",

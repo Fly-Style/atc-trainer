@@ -104,7 +104,7 @@ fn paint_labels(
         let runway = kind == LabelKind::Runway;
         let font_size = px(if runway { 13.0 } else { 10.0 });
         let height = font_size + px(4.0);
-        let color = rgb(if runway { 0xf0f1ed } else { 0xe0ce9c });
+        let color = rgb(if runway { 0xf0_f1_ed } else { 0xe0_ce_9c });
         for label in airport.labels.iter().filter(|label| label.kind == kind) {
             let anchor = project(label.position);
             if !bounds.contains(&anchor) {
@@ -143,7 +143,7 @@ fn paint_labels(
                     color,
                 ));
             }
-            window.paint_quad(fill(label_bounds, gpui::rgba(0x0a0b0be8)));
+            window.paint_quad(fill(label_bounds, gpui::rgba(0x0a0b_0be8)));
             let _ = text.paint(
                 label_bounds.origin + point(px(3.0), px(0.0)),
                 height,

@@ -19,6 +19,7 @@ pub struct HttpClient {
 }
 
 impl HttpClient {
+    #[must_use]
     pub fn new(base: String) -> Self {
         Self {
             base,

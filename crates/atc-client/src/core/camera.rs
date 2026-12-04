@@ -110,6 +110,14 @@ pub(crate) fn project_map_point(
     position: [f64; 2],
 ) -> Point<Pixels> {
     let [x, y] = transform.project(position);
+    pixel_point(origin, [x, y])
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "GPUI screen coordinates use f32 pixels."
+)]
+pub(crate) fn pixel_point(origin: Point<Pixels>, [x, y]: [f64; 2]) -> Point<Pixels> {
     origin + point(px(x as f32), px(y as f32))
 }
 

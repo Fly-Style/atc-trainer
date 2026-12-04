@@ -11,6 +11,11 @@ use crate::transport::{
     ws::{self, WsSession},
 };
 
+/// Normalizes a host authority into an HTTP(S) origin.
+///
+/// # Errors
+///
+/// Returns an error for malformed addresses, unsupported schemes, or extra URL parts.
 pub fn host_address(address: &str) -> Result<String, &'static str> {
     let address = address.trim();
     let url = if address.contains("://") {
@@ -33,6 +38,11 @@ pub fn host_address(address: &str) -> Result<String, &'static str> {
     Ok(url.origin().ascii_serialization())
 }
 
+/// Requests a student seat using an invitation.
+///
+/// # Errors
+///
+/// Returns the user-facing error for a timeout, connection failure, or rejected request.
 pub async fn join(address: String, invitation: String) -> Result<JoinStudentResponse, String> {
     let client = HttpClient::new(address);
     let request = JoinStudentRequest {
@@ -63,6 +73,11 @@ pub async fn join(address: String, invitation: String) -> Result<JoinStudentResp
         })
 }
 
+/// Opens the session event stream for the authenticated client.
+///
+/// # Errors
+///
+/// Returns the user-facing error if the URL is invalid, the upgrade fails, or it times out.
 pub async fn connect_ws(
     http_address: String,
     token: String,
@@ -146,6 +161,10 @@ mod tests {
         server.abort();
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Verify one hosted scenario from sector loading through both client snapshots."
+    )]
     #[tokio::test]
     async fn connect_ws_streams_canonical_scenario_state_to_host_and_student_without_local_scenario(
     ) {
