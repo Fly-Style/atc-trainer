@@ -17,19 +17,20 @@ use atc_shared::validation::{is_valid_coordinates, is_valid_squawk};
 use rand::distr::{Alphanumeric, SampleString};
 use time::OffsetDateTime;
 use tokio::sync::broadcast;
+use tokio::task::JoinHandle;
 
 use crate::config::ServerConfig;
 use crate::error::AppError;
-use crate::ground_sim::GroundMotion;
 use crate::logging::SessionLog;
 use crate::scenario::resolve_standalone_scenario;
+use crate::sim::{spawn_session_loop, AircraftMotion};
 
 /// Capacity for per-session broadcast channels (v1 = 2 trainers + 1 student).
 const BROADCAST_CAPACITY: usize = 64;
 
 pub struct SessionRecord {
     pub anchors: Vec<GroundAnchor>,
-    pub ground_motions: HashMap<AircraftId, GroundMotion>,
+    pub motions: HashMap<AircraftId, AircraftMotion>,
     pub session_id: SessionId,
     pub session_hash: SessionHash,
     pub name: String,
@@ -45,9 +46,25 @@ pub struct SessionRecord {
     pub revision: u64,
     pub broadcaster: broadcast::Sender<Arc<ServerEvent>>,
     pub log: Arc<SessionLog>,
+    pub(crate) sim_task: Option<JoinHandle<()>>,
+}
+
+impl Drop for SessionRecord {
+    fn drop(&mut self) {
+        if let Some(task) = self.sim_task.take() {
+            task.abort();
+        }
+    }
 }
 
 impl SessionRecord {
+    /// Take ownership of the background 1 Hz simulation task handle (e.g. to await clean
+    /// termination after setting [`SessionStatus::Ended`]).
+    #[must_use]
+    pub fn take_sim_task(&mut self) -> Option<JoinHandle<()>> {
+        self.sim_task.take()
+    }
+
     #[must_use]
     pub fn to_state(&self) -> SessionState {
         SessionState {
@@ -192,19 +209,18 @@ impl SessionRegistry {
             active_runway: "18".into(),
             metar: String::new(),
         });
-        let mut ground_motions = HashMap::new();
+        let mut motions = HashMap::new();
         for entry in &mut aircraft {
             let physical = &mut entry.physical;
             if !physical.active_ground_route.is_empty() {
                 let route =
                     crate::commands::ground::taxi_route(&anchors, &physical.active_ground_route)?;
-                let mut motion = GroundMotion::default();
+                let mut motion = AircraftMotion::default();
                 motion.replace_route(physical, &route, &anchors);
-                ground_motions.insert(entry.aircraft_id.clone(), motion);
+                motions.insert(entry.aircraft_id.clone(), motion);
             }
             entry.physical.heading_deg = entry.physical.heading_deg.rem_euclid(360.0);
             entry.active_path = None;
-            entry.path_run_id = 0;
             entry.revision = 1;
         }
 
@@ -225,7 +241,7 @@ impl SessionRegistry {
 
         let record = SessionRecord {
             anchors,
-            ground_motions,
+            motions,
             session_id: session_id.clone(),
             session_hash: session_hash.clone(),
             name,
@@ -244,8 +260,12 @@ impl SessionRegistry {
             revision: 1,
             broadcaster,
             log: Arc::new(log),
+            sim_task: None,
         };
         let arc = Arc::new(Mutex::new(record));
+        if let Some(sim_task) = spawn_session_loop(Arc::downgrade(&arc)) {
+            lock_session(&arc)?.sim_task = Some(sim_task);
+        }
         let mut inner = self
             .inner
             .write()

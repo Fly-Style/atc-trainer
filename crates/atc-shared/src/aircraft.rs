@@ -317,8 +317,6 @@ pub struct AircraftState {
     pub draft_path: Option<FlightPath>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_path: Option<FlightPath>,
-    #[serde(default, skip_serializing_if = "is_default")]
-    pub path_run_id: u64,
     pub revision: u64,
 }
 
