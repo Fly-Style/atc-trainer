@@ -135,7 +135,11 @@ fn menu_rows(physical: &PhysicalAircraftState) -> impl Iterator<Item = MenuRow> 
     rows.into_iter().flatten()
 }
 
-fn menu_offset(cursor: Point<Pixels>, map: Bounds<Pixels>, menu: Size<Pixels>) -> Point<Pixels> {
+pub(super) fn menu_offset(
+    cursor: Point<Pixels>,
+    map: Bounds<Pixels>,
+    menu: Size<Pixels>,
+) -> Point<Pixels> {
     fn axis(cursor: Pixels, space: Pixels, extent: Pixels) -> Pixels {
         let last = (space - extent).max(px(0.0));
         let preferred = cursor + CURSOR_GAP;
@@ -187,6 +191,9 @@ impl SectorViewer {
     ) {
         if self.student.is_some() {
             return;
+        }
+        if self.interaction.cancel_pushback() {
+            cx.notify();
         }
         let id = match self.traffic_layout.borrow().hit_test(event.position) {
             Some(AircraftHit::Label(label)) => label.aircraft_id.clone(),

@@ -13,7 +13,7 @@ use atc_shared::{
         ClientEvent, JoinStudentResponse, ServerEvent, TrainerCommand, TrainerCommandEnvelope,
     },
     scenario::{ResolvedScenario, ScenarioFile},
-    AnchorCapability, AnchorSpeedClass,
+    AnchorSpeedClass,
 };
 use gpui::{
     actions, canvas, div, fill, point, prelude::*, px, rgb, size, App, Application, Bounds,
@@ -35,11 +35,13 @@ use crate::{
 };
 
 mod context_menu;
+mod pushback;
 pub mod silhouettes;
 pub mod student;
 mod text_input;
 pub mod traffic;
 
+use pushback::{map_anchor_at, pushback_headings};
 use text_input::TextInput;
 
 const MAP: u32 = 0x0a0b0b;
@@ -51,6 +53,7 @@ const SELECTED: u32 = 0x29443b;
 const ANCHOR_STANDARD: u32 = 0x79b6b4;
 const ANCHOR_MAIN: u32 = 0x5ec6e8;
 const ANCHOR_HOVERED: u32 = 0xffc15c;
+const ANCHOR_DIMMED: u32 = 0x425050;
 const AIRCRAFT_SELECTED: u32 = 0x71daa1;
 const ANCHOR_RADIUS: f32 = 3.5;
 const ANCHOR_DIAMOND_RADIUS: f32 = 4.5;
@@ -175,6 +178,7 @@ struct InstructorInteraction {
     selected_aircraft: Option<AircraftId>,
     mode: InteractionMode,
     menu_anchor: Option<Point<Pixels>>,
+    pushback_target: Option<usize>,
 }
 
 impl InstructorInteraction {
@@ -186,6 +190,7 @@ impl InstructorInteraction {
         self.selected_aircraft = aircraft;
         self.mode = InteractionMode::Idle;
         self.menu_anchor = None;
+        self.pushback_target = None;
         changed
     }
 
@@ -906,6 +911,18 @@ impl SectorViewer {
     ) {
         self.focus.focus(window);
         self.cancel_map_press();
+        if self
+            .interaction
+            .pushback_selection(self.student.is_some())
+            .is_some()
+        {
+            self.map_press = Some(MapPress {
+                start: event.position,
+                last_pan: None,
+                aircraft: None,
+            });
+            return;
+        }
         let layout = self.traffic_layout.borrow();
         match layout.hit_test(event.position) {
             Some(traffic::AircraftHit::Label(label)) => {
@@ -986,6 +1003,7 @@ impl SectorViewer {
         } else if let Some(press) = self.map_press.take() {
             if press.last_pan.is_none()
                 && !traffic::crossed_drag_threshold(press.start, event.position)
+                && !self.click_pushback_map(event.position, cx)
             {
                 self.select_aircraft(press.aircraft, cx);
             }
@@ -1046,7 +1064,9 @@ impl SectorViewer {
         let key = &event.keystroke;
         if key.key == "escape" && self.student.is_none() {
             self.cancel_map_press();
-            if !self.dismiss_aircraft_menu(cx) {
+            if self.interaction.cancel_pushback() {
+                cx.notify();
+            } else if !self.dismiss_aircraft_menu(cx) {
                 self.select_aircraft(None, cx);
             }
             return;
@@ -1121,13 +1141,17 @@ impl Render for SectorViewer {
         let anchor_file = airport
             .filter(|_| !is_student)
             .map(|airport| &airport.anchors);
-        let anchors_visible = !visible_anchors(airport, is_student).is_empty();
+        let anchors = visible_anchors(airport, is_student);
+        let anchors_visible = !anchors.is_empty();
         let anchor_error = anchor_file
             .and_then(|file| file.as_ref().err())
             .map(ToString::to_string);
         let map_bounds = self.airport_bounds;
         let canvas_bounds = Rc::clone(&self.canvas_bounds);
-        let menu_viewer = self.interaction.menu_anchor.map(|_| cx.entity_id());
+        let overlay_viewer = (self.interaction.menu_anchor.is_some()
+            || self.interaction.pushback_target.is_some())
+        .then(|| cx.entity_id());
+        let picking_pushback = self.interaction.pushback_selection(is_student).is_some();
         let traffic_layout = Rc::clone(&self.traffic_layout);
         let selected_aircraft = if is_student {
             None
@@ -1147,7 +1171,7 @@ impl Render for SectorViewer {
         let map = canvas(
             move |bounds, window, _| {
                 let previous = canvas_bounds.replace(bounds);
-                if let Some(viewer) = menu_viewer.filter(|_| previous != bounds) {
+                if let Some(viewer) = overlay_viewer.filter(|_| previous != bounds) {
                     window.on_next_frame(move |_, cx| cx.notify(viewer));
                 }
             },
@@ -1158,11 +1182,17 @@ impl Render for SectorViewer {
                 if let (Some(sector), Some(map_bounds)) = (&sector, map_bounds) {
                     let airport = &sector.airports[selected];
                     let transform = camera.layout(map_bounds, viewport(bounds));
-                    let project = |position| {
-                        let [x, y] = transform.project(position);
-                        bounds.origin + point(px(x as f32), px(y as f32))
-                    };
-                    paint_airport(airport, anchors_visible, project, bounds, window, cx);
+                    let project = |position| project_map_point(transform, bounds.origin, position);
+                    let anchors = visible_anchors(Some(airport), is_student);
+                    paint_airport(
+                        airport,
+                        anchors,
+                        picking_pushback,
+                        project,
+                        bounds,
+                        window,
+                        cx,
+                    );
                     if let Some(source) = &traffic_source {
                         let (required_airport, aircraft) = match source {
                             TrafficSource::Session(session) => (
@@ -1390,6 +1420,13 @@ impl Render for SectorViewer {
                         .when(!is_student, |map| {
                             map.on_mouse_down(MouseButton::Right, cx.listener(Self::open_aircraft_menu))
                         })
+                        .when(picking_pushback, |map| {
+                            map.on_mouse_down_out(cx.listener(|viewer, _, _, cx| {
+                                if viewer.interaction.cancel_pushback() {
+                                    cx.notify();
+                                }
+                            }))
+                        })
                         .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up_left))
                         .on_mouse_up_out(MouseButton::Left, cx.listener(|viewer, _, _, _| viewer.cancel_map_press()))
                         .on_mouse_move(cx.listener(move |viewer, event, _, cx| {
@@ -1421,7 +1458,8 @@ impl Render for SectorViewer {
                                     .child("Choose a local Aurora .isc file to view its airport layout."),
                             )
                         })
-                        .children(self.render_aircraft_menu(cx)),
+                        .children(self.render_aircraft_menu(cx))
+                        .children(self.render_pushback_headings(airport, cx)),
                 ),
             )
             .when(self.sector.is_some(), |root| {
@@ -1437,6 +1475,13 @@ impl Render for SectorViewer {
                         .text_color(rgb(MUTED))
                         .child(status_bar_hint(is_student))
                         .children(picking_prompt(is_student, self.interaction.mode).map(|prompt| {
+                            let prompt = if self.interaction.pushback_target.is_some() {
+                                "Choose a pushback heading · Esc to cancel"
+                            } else if picking_pushback && !anchors.iter().any(|anchor| pushback_headings(anchor).next().is_some()) {
+                                "No pushback anchors for this airport · Esc to cancel"
+                            } else {
+                                prompt
+                            };
                             div().text_color(rgb(AIRCRAFT_SELECTED)).child(prompt)
                         })),
                 )
@@ -1555,9 +1600,19 @@ fn viewport(bounds: Bounds<Pixels>) -> [f64; 2] {
     [bounds.size.width.into(), bounds.size.height.into()]
 }
 
+fn project_map_point(
+    transform: SectorTransform,
+    origin: Point<Pixels>,
+    position: [f64; 2],
+) -> Point<Pixels> {
+    let [x, y] = transform.project(position);
+    origin + point(px(x as f32), px(y as f32))
+}
+
 fn paint_airport(
     airport: &Airport,
-    anchors_visible: bool,
+    anchors: &[Anchor],
+    picking_pushback: bool,
     project: impl Fn([f64; 2]) -> Point<Pixels> + Copy,
     bounds: Bounds<Pixels>,
     window: &mut Window,
@@ -1614,14 +1669,9 @@ fn paint_airport(
             window.paint_path(path, rgb(color));
         }
     }
-    let anchors = if anchors_visible {
-        airport.anchors.as_deref().unwrap_or_default()
-    } else {
-        &[]
-    };
     paint_labels(airport, anchors, project, bounds, window, cx);
     if !anchors.is_empty() {
-        paint_anchors(anchors, project, bounds, window, cx);
+        paint_anchors(anchors, picking_pushback, project, bounds, window, cx);
     }
 }
 
@@ -1649,10 +1699,7 @@ fn visible_anchors(airport: Option<&Airport>, is_student: bool) -> &[Anchor] {
 
 #[must_use]
 fn classify_anchor_visual(anchor: &Anchor) -> AnchorVisual {
-    let has_pushback = anchor
-        .capabilities
-        .iter()
-        .any(|capability| matches!(capability, AnchorCapability::PushbackFacing(_)));
+    let has_pushback = pushback_headings(anchor).next().is_some();
     let color_rgb = match anchor.speed_class {
         AnchorSpeedClass::Standard => ANCHOR_STANDARD,
         AnchorSpeedClass::Main => ANCHOR_MAIN,
@@ -1667,14 +1714,7 @@ fn classify_anchor_visual(anchor: &Anchor) -> AnchorVisual {
 
 #[must_use]
 fn anchor_tooltip(anchor: &Anchor) -> String {
-    let mut headings: Vec<u16> = anchor
-        .capabilities
-        .iter()
-        .filter_map(|capability| match capability {
-            AnchorCapability::PushbackFacing(heading) => Some(*heading),
-            AnchorCapability::Taxi => None,
-        })
-        .collect();
+    let mut headings: Vec<u16> = pushback_headings(anchor).collect();
     headings.sort_unstable();
 
     let extra_len = if headings.is_empty() {
@@ -1927,22 +1967,33 @@ fn paint_aircraft<'a>(
 
 fn paint_anchors(
     anchors: &[Anchor],
+    picking_pushback: bool,
     project: impl Fn([f64; 2]) -> Point<Pixels>,
     bounds: Bounds<Pixels>,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let hovered = hovered_anchor(
-        anchors.iter().map(|anchor| project(anchor.position)),
+    let hovered = map_anchor_at(
+        anchors,
+        &project,
         window.mouse_position(),
         bounds,
+        picking_pushback,
     );
 
     for anchor in anchors {
         let center = project(anchor.position);
         if bounds.contains(&center) {
             let visual = classify_anchor_visual(anchor);
-            paint_anchor_marker(center, visual.shape, false, visual.color_rgb, window);
+            let highlighted = picking_pushback && visual.shape == AnchorMarkerShape::Diamond;
+            let color = if highlighted {
+                ANCHOR_HOVERED
+            } else if picking_pushback {
+                ANCHOR_DIMMED
+            } else {
+                visual.color_rgb
+            };
+            paint_anchor_marker(center, visual.shape, highlighted, color, window);
         }
     }
 
@@ -2081,7 +2132,7 @@ fn dot_bounds(center: Point<Pixels>, radius: Pixels) -> Bounds<Pixels> {
 }
 
 fn hovered_anchor(
-    centers: impl Iterator<Item = Point<Pixels>>,
+    centers: impl Iterator<Item = (usize, Point<Pixels>)>,
     cursor: Point<Pixels>,
     bounds: Bounds<Pixels>,
 ) -> Option<usize> {
@@ -2089,7 +2140,6 @@ fn hovered_anchor(
         return None;
     }
     centers
-        .enumerate()
         .filter(|(_, center)| bounds.contains(center))
         .filter_map(|(index, center)| {
             let delta = center - cursor;
@@ -2211,6 +2261,7 @@ mod tests {
         protocol::{CommandRejectedPayload, HelloPayload, SessionUpdatedPayload},
         role::Role,
         session::{SessionState, SessionStatus},
+        AnchorCapability,
     };
     use time::OffsetDateTime;
 
@@ -2222,7 +2273,7 @@ mod tests {
             point(px(27.), px(20.)),
             point(px(-1.), px(40.)),
         ];
-        let hit = |x, y| hovered_anchor(centers.into_iter(), point(px(x), px(y)), map);
+        let hit = |x, y| hovered_anchor(centers.into_iter().enumerate(), point(px(x), px(y)), map);
         assert_eq!(hit(26., 20.), Some(1));
         assert_eq!(hit(20., 20.), Some(0));
         assert_eq!(hit(60., 60.), None);
