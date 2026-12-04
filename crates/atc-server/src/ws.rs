@@ -117,6 +117,7 @@ async fn handle_socket(
         let Ok(mut rec) = lock_session(&arc) else {
             return;
         };
+        rec.ensure_sim_task(&arc);
         match &subject {
             TokenSubject::Trainer { trainer_id } => {
                 if let Some(trainer) = rec
@@ -133,8 +134,10 @@ async fn handle_socket(
                 }
             }
         }
-        ServerEvent::SessionState(Box::new(rec.to_state()))
+        rec.to_state()
     };
+    let snapshot_revision = snapshot.revision;
+    let snapshot = ServerEvent::SessionState(Box::new(snapshot));
     let guard = ConnectionGuard { arc, subject };
 
     if send_event(&mut sink, &session_id, &snapshot).await.is_err() {
@@ -147,6 +150,17 @@ async fn handle_socket(
             ev = receiver.recv() => {
                 match ev {
                     Ok(ev) => {
+                        let revision = match &*ev {
+                            ServerEvent::SessionUpdated(payload) => Some(payload.revision),
+                            ServerEvent::AircraftCreated(payload) | ServerEvent::AircraftUpdated(payload) => {
+                                Some(payload.aircraft.revision)
+                            }
+                            ServerEvent::AircraftRemoved(payload) => Some(payload.revision),
+                            _ => None,
+                        };
+                        if revision.is_some_and(|revision| revision <= snapshot_revision) {
+                            continue;
+                        }
                         if send_event(&mut sink, &session_id, &ev).await.is_err() {
                             break;
                         }

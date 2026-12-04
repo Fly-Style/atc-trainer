@@ -1,7 +1,6 @@
-//! Phase 1 integration tests — HTTP and WS handshake.
+//! HTTP and WebSocket session handshakes.
 //!
-//! Covers cases listed in the Testing Strategy § Phase 1 block of the TDD:
-//! trainer auth, session create, student position create for GND and TWR,
+//! Covers trainer authentication, session creation, student positions for GND and TWR,
 //! join by hash (valid/invalid), unknown session 404, status transitions
 //! draft → waiting_for_student → running, WS connect with/without auth,
 //! and scenario TOML populating the initial aircraft collection.

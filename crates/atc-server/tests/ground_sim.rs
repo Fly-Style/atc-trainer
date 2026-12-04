@@ -501,7 +501,10 @@ fn replacing_a_route_clears_occupancy_auto_stop_flag() {
     assert!(aircraft.auto_stopped_for_occupancy);
     motion.replace_route(&mut aircraft, &[&catalog[2]], &catalog);
     assert!(!aircraft.auto_stopped_for_occupancy);
-    assert!(motion.resume(&mut aircraft, std::iter::once(TrafficSnapshot::from(&blocker))));
+    assert!(motion.resume(
+        &mut aircraft,
+        std::iter::once(TrafficSnapshot::from(&blocker))
+    ));
     for _ in 0..40 {
         tick(
             &mut motion,
@@ -557,7 +560,10 @@ fn occupied_anchor_holds_thirty_five_metres_short_until_explicit_move() {
     assert_eq!(aircraft.movement_mode, MovementMode::Holding);
     assert!(aircraft.auto_stopped_for_occupancy);
     assert_eq!(aircraft.active_ground_route, [catalog[1].id.clone()]);
-    assert!(!motion.resume(&mut aircraft, std::iter::once(TrafficSnapshot::from(&blocker))));
+    assert!(!motion.resume(
+        &mut aircraft,
+        std::iter::once(TrafficSnapshot::from(&blocker))
+    ));
     assert!(!tick(&mut motion, &mut aircraft, &catalog, &[]));
     assert!(motion.resume(&mut aircraft, std::iter::empty()));
     assert!(!aircraft.auto_stopped_for_occupancy);
@@ -706,6 +712,42 @@ fn flight_path_advances_across_legs_interpolating_altitude_and_heading() {
 
     // Subsequent ticks on idle motion emit no changes.
     assert!(!motion.step(&mut aircraft, &[], std::iter::empty(), SIM_TICK_SECS));
+}
+
+#[test]
+fn flight_path_takes_the_short_leg_across_the_projection_seam() {
+    let origin = anchor("O", 0.0, 0.0, AnchorSpeedClass::Standard);
+    let mut aircraft = aircraft_at(&origin);
+    let path = FlightPath {
+        points: vec![
+            PathPoint {
+                seq: 1,
+                lat_deg: 0.0,
+                lon_deg: 179.999,
+                target_speed_kt: 360.0,
+                target_altitude: TargetAltitude::MslFt { value_ft: 1_000 },
+            },
+            PathPoint {
+                seq: 2,
+                lat_deg: 0.0,
+                lon_deg: -179.999,
+                target_speed_kt: 360.0,
+                target_altitude: TargetAltitude::MslFt { value_ft: 1_000 },
+            },
+        ],
+        launched: true,
+    };
+    let mut motion = AircraftMotion::default();
+    motion.start_flight_path(&aircraft, &path);
+
+    let first_leg_secs = path.points[0].lon_deg * METRES_PER_DEGREE / 185.2;
+    motion.step(&mut aircraft, &[], std::iter::empty(), first_leg_secs + 0.5);
+    assert!(aircraft.lon_deg > 179.999 && aircraft.lon_deg <= 180.0);
+    assert_eq!(aircraft.heading_deg, 90.0);
+
+    motion.step(&mut aircraft, &[], std::iter::empty(), SIM_TICK_SECS);
+    assert_eq!(aircraft.lon_deg, -179.999);
+    assert!(motion.is_idle());
 }
 
 #[test]

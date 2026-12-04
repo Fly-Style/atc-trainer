@@ -16,13 +16,15 @@ use atc_shared::protocol::{
 use atc_shared::role::StudentPositionType;
 use atc_shared::session::SessionStatus;
 use atc_shared::validation::{is_valid_coordinates, is_valid_squawk};
-use tokio::sync::broadcast;
 
 use crate::app::AppState;
 use crate::auth::TokenSubject;
 use crate::error::AppError;
 use crate::logging::SessionLog;
-use crate::sessions::{lock_session, prefixed_id, SessionRecord};
+use crate::sessions::{
+    lock_session, prefixed_id, publish_session_events, update_session, SessionRecord,
+};
+use crate::sim::AircraftMotion;
 
 pub async fn handle_client_event(
     state: &AppState,
@@ -46,18 +48,15 @@ pub async fn handle_client_event(
     }
 }
 
-struct PendingEmit {
+struct PendingLog {
     log: Arc<SessionLog>,
-    broadcaster: broadcast::Sender<Arc<ServerEvent>>,
     aircraft_id: Option<AircraftId>,
-    event: Arc<ServerEvent>,
 }
 
-impl PendingEmit {
+impl PendingLog {
     fn finish(self, actor: &str, action: &str, result: impl fmt::Display) {
         self.log
             .write(actor, self.aircraft_id.as_ref(), action, result);
-        let _ = self.broadcaster.send(self.event);
     }
 }
 
@@ -75,22 +74,25 @@ fn handle_trainer_command(
                 rec.aircraft.remove(idx);
                 rec.motions.remove(&aircraft_id);
                 rec.revision = rec.revision.saturating_add(1);
-                PendingEmit {
+                let revision = rec.revision;
+                rec.events
+                    .pending
+                    .push_back(Arc::new(ServerEvent::AircraftRemoved(
+                        AircraftRemovedPayload {
+                            aircraft_id: aircraft_id.clone(),
+                            revision,
+                        },
+                    )));
+                PendingLog {
                     log: Arc::clone(&rec.log),
-                    broadcaster: rec.broadcaster.clone(),
-                    aircraft_id: Some(aircraft_id.clone()),
-                    event: Arc::new(ServerEvent::AircraftRemoved(AircraftRemovedPayload {
-                        aircraft_id,
-                        revision: rec.revision,
-                    })),
+                    aircraft_id: Some(aircraft_id),
                 }
             };
             emit.finish(actor, "remove_aircraft", "removed");
             Ok(())
         }
         TrainerCommand::SetActiveRunway { runway } => {
-            lock_session(arc)?.bump_and_broadcast(None, Some(runway));
-            Ok(())
+            return update_session(arc, None, Some(runway)).map(|_| ());
         }
         TrainerCommand::SetSpeed {
             aircraft_id,
@@ -232,7 +234,13 @@ fn handle_trainer_command(
                 aircraft.draft_path = None;
                 aircraft.physical.ground_speed_kt = 0.0;
                 aircraft.physical.movement_mode = MovementMode::Holding;
-                rec.motions.remove(&aircraft_id);
+                if rec
+                    .motions
+                    .get(&aircraft_id)
+                    .is_some_and(AircraftMotion::is_flight_path_active)
+                {
+                    rec.motions.remove(&aircraft_id);
+                }
                 prepare_aircraft_updated(&mut rec, idx)
             };
             emit.finish(actor, "trigger_rejected_takeoff", "rejected");
@@ -241,7 +249,7 @@ fn handle_trainer_command(
         TrainerCommand::PauseSession => {
             let log = {
                 let mut rec = lock_session(arc)?;
-                rec.bump_and_broadcast(Some(SessionStatus::Paused), None);
+                rec.queue_session_update(Some(SessionStatus::Paused), None);
                 Arc::clone(&rec.log)
             };
             log.write(actor, None, "pause_session", "paused");
@@ -250,13 +258,14 @@ fn handle_trainer_command(
         TrainerCommand::ResumeSession => {
             let log = {
                 let mut rec = lock_session(arc)?;
-                rec.bump_and_broadcast(Some(SessionStatus::Running), None);
+                rec.queue_session_update(Some(SessionStatus::Running), None);
                 Arc::clone(&rec.log)
             };
             log.write(actor, None, "resume_session", "running");
             Ok(())
         }
-    }
+    }?;
+    publish_session_events(arc)
 }
 
 fn apply_ground_command(
@@ -350,13 +359,14 @@ fn spawn_aircraft(
         }
         let aircraft = rec.aircraft[idx].clone();
         let aircraft_id = aircraft.aircraft_id.clone();
-        PendingEmit {
-            log: Arc::clone(&rec.log),
-            broadcaster: rec.broadcaster.clone(),
-            aircraft_id: Some(aircraft_id),
-            event: Arc::new(ServerEvent::AircraftCreated(Box::new(
+        rec.events
+            .pending
+            .push_back(Arc::new(ServerEvent::AircraftCreated(Box::new(
                 AircraftEventPayload { aircraft },
-            ))),
+            ))));
+        PendingLog {
+            log: Arc::clone(&rec.log),
+            aircraft_id: Some(aircraft_id),
         }
     };
     emit.finish(actor, "spawn_aircraft", "spawned");
@@ -415,7 +425,7 @@ fn handle_student_command(
         }
     };
     emit.finish(actor, action, result);
-    Ok(())
+    publish_session_events(arc)
 }
 
 fn apply_student_changes(
@@ -465,18 +475,19 @@ fn aircraft_index(rec: &SessionRecord, aircraft_id: &AircraftId) -> Result<usize
         .ok_or(AppError::AircraftNotFound)
 }
 
-fn prepare_aircraft_updated(rec: &mut SessionRecord, idx: usize) -> PendingEmit {
+fn prepare_aircraft_updated(rec: &mut SessionRecord, idx: usize) -> PendingLog {
     rec.revision = rec.revision.saturating_add(1);
     rec.aircraft[idx].revision = rec.revision;
     let aircraft = rec.aircraft[idx].clone();
     let aircraft_id = aircraft.aircraft_id.clone();
-    PendingEmit {
-        log: Arc::clone(&rec.log),
-        broadcaster: rec.broadcaster.clone(),
-        aircraft_id: Some(aircraft_id),
-        event: Arc::new(ServerEvent::AircraftUpdated(Box::new(
+    rec.events
+        .pending
+        .push_back(Arc::new(ServerEvent::AircraftUpdated(Box::new(
             AircraftEventPayload { aircraft },
-        ))),
+        ))));
+    PendingLog {
+        log: Arc::clone(&rec.log),
+        aircraft_id: Some(aircraft_id),
     }
 }
 
@@ -601,7 +612,38 @@ mod tests {
             broadcaster,
             log: Arc::new(SessionLog::new(SessionId::new("sess_t"), None).expect("log")),
             sim_task: None,
+            events: Default::default(),
         }))
+    }
+
+    #[test]
+    fn delayed_aircraft_update_is_delivered_before_later_removal() {
+        let arc = sample_record(StudentPositionType::Gnd);
+        let (update, mut receiver) = {
+            let mut rec = arc.lock().unwrap();
+            (
+                prepare_aircraft_updated(&mut rec, 0),
+                rec.broadcaster.subscribe(),
+            )
+        };
+        handle_trainer_command(
+            &arc,
+            "trainer",
+            TrainerCommand::RemoveAircraft {
+                aircraft_id: AircraftId::new("ac_t"),
+            },
+        )
+        .unwrap();
+        update.finish("trainer", "set_speed", "accepted");
+
+        assert!(matches!(
+            &*receiver.try_recv().unwrap(),
+            ServerEvent::AircraftUpdated(_)
+        ));
+        assert!(matches!(
+            &*receiver.try_recv().unwrap(),
+            ServerEvent::AircraftRemoved(_)
+        ));
     }
 
     #[test]
@@ -805,6 +847,7 @@ mod tests {
                 arc.lock().unwrap().aircraft[0].physical.active_ground_route,
                 ["B".into()]
             );
+            send(TrainerCommand::TriggerRejectedTakeoff { aircraft_id: id() }).unwrap();
             send(go()).unwrap();
             send(SetGroundRoute {
                 aircraft_id: id(),

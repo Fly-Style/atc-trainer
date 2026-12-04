@@ -618,6 +618,49 @@ async fn pause_freezes_ground_and_airborne_motion_and_resume_continues_smoothly(
 }
 
 #[tokio::test]
+async fn embedded_session_created_outside_tokio_simulates_when_connected() {
+    let server = TestServer::start(base_config()).await;
+    let mut client = TestClient::new(server.http_base(), server.ws_base());
+    let login = client.trainer_login(TEST_TRAINER_HASH).await.unwrap();
+    let state = server.state.clone();
+    let sid = std::thread::spawn(move || {
+        let arc = state
+            .registry
+            .create(&state.config, "embedded".into(), login.trainer_id, None)
+            .unwrap();
+        let mut rec = arc.lock().unwrap();
+        rec.status = SessionStatus::WaitingForStudent;
+        rec.aircraft = vec![test_aircraft(
+            "ac_air",
+            "EMB1",
+            [0.0, 0.0],
+            0.0,
+            GroundState::Flight,
+            MovementMode::Airborne,
+            1000.0,
+        )];
+        rec.session_id.clone()
+    })
+    .join()
+    .unwrap();
+    let sid = sid.as_str();
+    let mut ws = connect_and_drain(&client, login.trainer_token.as_str(), sid).await;
+    send_trainer_cmd(
+        &mut ws,
+        sid,
+        "go-around",
+        TrainerCommand::TriggerGoAround {
+            aircraft_id: AircraftId::new("ac_air"),
+        },
+    )
+    .await;
+    assert!(matches!(next_event(&mut ws, Duration::from_secs(2)).await,
+        ServerEvent::AircraftUpdated(payload) if payload.aircraft.active_path.is_some()));
+    assert!(matches!(next_event(&mut ws, Duration::from_secs(2)).await,
+        ServerEvent::AircraftUpdated(payload) if payload.aircraft.physical.altitude_ft > 1000.0));
+}
+
+#[tokio::test]
 async fn ended_session_terminates_simulation_tick_task_cleanly() {
     let server = TestServer::start(base_config()).await;
     let mut client = TestClient::new(server.http_base(), server.ws_base());

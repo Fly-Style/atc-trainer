@@ -1,5 +1,5 @@
 use std::borrow::Borrow;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::Hash;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 
@@ -47,6 +47,13 @@ pub struct SessionRecord {
     pub broadcaster: broadcast::Sender<Arc<ServerEvent>>,
     pub log: Arc<SessionLog>,
     pub(crate) sim_task: Option<JoinHandle<()>>,
+    pub(crate) events: SessionEvents,
+}
+
+#[derive(Default)]
+pub(crate) struct SessionEvents {
+    pub(crate) pending: VecDeque<Arc<ServerEvent>>,
+    publishing: bool,
 }
 
 impl Drop for SessionRecord {
@@ -58,6 +65,12 @@ impl Drop for SessionRecord {
 }
 
 impl SessionRecord {
+    pub(crate) fn ensure_sim_task(&mut self, arc: &Arc<Mutex<Self>>) {
+        if self.sim_task.is_none() && self.status != SessionStatus::Ended {
+            self.sim_task = spawn_session_loop(Arc::downgrade(arc));
+        }
+    }
+
     /// Take ownership of the background 1 Hz simulation task handle (e.g. to await clean
     /// termination after setting [`SessionStatus::Ended`]).
     #[must_use]
@@ -85,9 +98,8 @@ impl SessionRecord {
         }
     }
 
-    /// Bump revision and broadcast a `SessionUpdated` event.
-    /// Used for Phase 2 sync (and later for any state-change broadcast hook).
-    pub fn bump_and_broadcast(
+    /// Bump the revision and queue a `SessionUpdated` event for publication.
+    pub(crate) fn queue_session_update(
         &mut self,
         status: Option<SessionStatus>,
         active_runway: Option<String>,
@@ -104,9 +116,9 @@ impl SessionRecord {
             active_runway,
             revision: self.revision,
         };
-        let _ = self
-            .broadcaster
-            .send(Arc::new(ServerEvent::SessionUpdated(payload)));
+        self.events
+            .pending
+            .push_back(Arc::new(ServerEvent::SessionUpdated(payload)));
         self.revision
     }
 
@@ -132,6 +144,34 @@ pub(crate) fn lock_session(
 ) -> Result<MutexGuard<'_, SessionRecord>, AppError> {
     arc.lock()
         .map_err(|_| AppError::Internal("session state poisoned".into()))
+}
+
+pub(crate) fn publish_session_events(arc: &Mutex<SessionRecord>) -> Result<(), AppError> {
+    let mut rec = lock_session(arc)?;
+    if rec.events.publishing || rec.events.pending.is_empty() {
+        return Ok(());
+    }
+    // One publisher preserves mutation order while releasing the state lock for each send.
+    rec.events.publishing = true;
+    let broadcaster = rec.broadcaster.clone();
+    while let Some(event) = rec.events.pending.pop_front() {
+        drop(rec);
+        let _ = broadcaster.send(event);
+        rec = lock_session(arc)?;
+    }
+    rec.events.publishing = false;
+    Ok(())
+}
+
+/// Publish a session update after applying it to the authoritative state.
+pub fn update_session(
+    arc: &Mutex<SessionRecord>,
+    status: Option<SessionStatus>,
+    active_runway: Option<String>,
+) -> Result<u64, AppError> {
+    let revision = lock_session(arc)?.queue_session_update(status, active_runway);
+    publish_session_events(arc)?;
+    Ok(revision)
 }
 
 pub(crate) struct SessionSeed {
@@ -261,11 +301,10 @@ impl SessionRegistry {
             broadcaster,
             log: Arc::new(log),
             sim_task: None,
+            events: SessionEvents::default(),
         };
         let arc = Arc::new(Mutex::new(record));
-        if let Some(sim_task) = spawn_session_loop(Arc::downgrade(&arc)) {
-            lock_session(&arc)?.sim_task = Some(sim_task);
-        }
+        lock_session(&arc)?.ensure_sim_task(&arc);
         let mut inner = self
             .inner
             .write()

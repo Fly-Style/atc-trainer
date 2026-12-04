@@ -1,7 +1,6 @@
-//! Phase 2 integration tests — multi-client sync.
+//! Multi-client session synchronization.
 //!
-//! Covers cases listed in the Testing Strategy § Phase 2 block of the TDD:
-//! two WebSocket clients on one session both receive the initial snapshot,
+//! Two WebSocket clients on one session both receive the initial snapshot,
 //! and a server-side state change broadcasts identical events to both clients.
 
 use atc_shared::ids::SessionId;
@@ -96,10 +95,7 @@ async fn server_state_change_broadcasts_identical_event() {
         .registry
         .get(&SessionId::new(sid.clone()))
         .expect("session exists");
-    let new_revision = {
-        let mut rec = arc.lock().unwrap();
-        rec.bump_and_broadcast(None, Some("18".to_string()))
-    };
+    let new_revision = atc_server::sessions::update_session(&arc, None, Some("18".into())).unwrap();
 
     // Both clients receive the same SessionUpdated event.
     let env_a: WsEnvelope<ServerEvent> =

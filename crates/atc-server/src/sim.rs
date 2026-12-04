@@ -12,7 +12,7 @@ use atc_shared::session::SessionStatus;
 use tokio::task::JoinHandle;
 use tokio::time::{interval_at, Instant, MissedTickBehavior};
 
-use crate::sessions::{lock_session, SessionRecord};
+use crate::sessions::{lock_session, publish_session_events, SessionRecord};
 
 pub const SIM_TICK_SECS: f64 = 1.0;
 
@@ -384,7 +384,7 @@ async fn run_session_loop(session: Weak<Mutex<SessionRecord>>) {
             break;
         };
 
-        let dispatch = {
+        let log = {
             let Ok(mut rec) = lock_session(&arc) else {
                 break;
             };
@@ -396,13 +396,19 @@ async fn run_session_loop(session: Weak<Mutex<SessionRecord>>) {
                     if emits.is_empty() {
                         None
                     } else {
-                        Some((Arc::clone(&rec.log), rec.broadcaster.clone()))
+                        rec.events
+                            .pending
+                            .extend(emits.iter().map(|update| Arc::clone(&update.event)));
+                        Some(Arc::clone(&rec.log))
                     }
                 }
             }
         };
 
-        if let Some((log, broadcaster)) = dispatch {
+        if let Some(log) = log {
+            if publish_session_events(&arc).is_err() {
+                break;
+            }
             for update in emits.drain(..) {
                 log.write(
                     "system:sim",
@@ -410,7 +416,6 @@ async fn run_session_loop(session: Weak<Mutex<SessionRecord>>) {
                     "sim_tick",
                     "state updated",
                 );
-                let _ = broadcaster.send(update.event);
             }
         }
     }
@@ -425,10 +430,14 @@ struct LocalPlane {
 
 impl LocalPlane {
     fn at(lat_deg: f64, lon_deg: f64) -> Self {
+        Self::with_scale_at_latitude(lat_deg, lon_deg, lat_deg)
+    }
+
+    fn with_scale_at_latitude(lat_deg: f64, lon_deg: f64, scale_lat_deg: f64) -> Self {
         Self {
             lat_deg,
             lon_deg,
-            east_scale: (METRES_PER_DEGREE * lat_deg.to_radians().cos()).max(f64::EPSILON),
+            east_scale: (METRES_PER_DEGREE * scale_lat_deg.to_radians().cos()).max(f64::EPSILON),
         }
     }
 
@@ -524,14 +533,10 @@ impl Trajectory {
             .min(self.samples.len().saturating_sub(1))
     }
 
-    fn locate_position(
-        &self,
-        plane: LocalPlane,
-        aircraft: &mut PhysicalAircraftState,
-    ) -> Option<[f64; 2]> {
+    fn locate(&self, plane: LocalPlane, aircraft: &mut PhysicalAircraftState, reverse: bool) {
         let end = self.sample_end();
         if end == 0 {
-            return None;
+            return;
         }
         let before = &self.samples[end - 1];
         let after = &self.samples[end];
@@ -548,46 +553,34 @@ impl Trajectory {
             ],
             aircraft,
         );
-        Some(tangent)
-    }
-
-    fn locate(&self, plane: LocalPlane, aircraft: &mut PhysicalAircraftState, reverse: bool) {
-        let Some([east, north]) = self.locate_position(plane, aircraft) else {
-            return;
-        };
-        let heading = east.atan2(north).to_degrees();
+        let heading = tangent[0].atan2(tangent[1]).to_degrees();
         aircraft.heading_deg = normalize_heading_f32(heading + if reverse { 180.0 } else { 0.0 });
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 struct FlightLeg {
-    start_distance_m: f64,
-    end_distance_m: f64,
-    end_lat_deg: f64,
-    end_lon_deg: f64,
+    plane: LocalPlane,
+    delta: [f64; 2],
+    end_lat_lon: [f64; 2],
+    distance_m: f64,
     target_altitude: TargetAltitude,
-    heading_deg: Option<f32>,
+    heading_deg: f32,
     start_alt_ft: f32,
     target_speed_kt: f32,
 }
 
 #[derive(Debug)]
 struct FlightPathMotion {
-    plane: LocalPlane,
-    trajectory: Trajectory,
     legs: Vec<FlightLeg>,
     current_leg: usize,
+    progress_m: f64,
 }
 
 impl FlightPathMotion {
     fn new(aircraft: &PhysicalAircraftState, path: &FlightPath) -> Self {
-        let plane = LocalPlane::at(aircraft.lat_deg, aircraft.lon_deg);
-        let mut trajectory = Trajectory::new(path.points.len() + 1);
-        let mut previous_point = [0.0; 2];
-        trajectory.append_sample(previous_point, 0.0);
-
         let mut legs = Vec::with_capacity(path.points.len());
+        let [mut lat_deg, mut lon_deg] = [aircraft.lat_deg, aircraft.lon_deg];
         let mut start_alt_ft = if aircraft.altitude_ft.is_finite() {
             aircraft.altitude_ft
         } else {
@@ -595,22 +588,22 @@ impl FlightPathMotion {
         };
 
         for point in &path.points {
-            let projected = plane.project(point.lat_deg, point.lon_deg);
-            let start_distance_m = trajectory.length();
-            let speed_kt = sanitize_speed(point.target_speed_kt).max(MIN_FLIGHT_PATH_SPEED_KT);
-            let end_distance_m = trajectory.append_sample(projected, speed_kt);
-            let heading_deg = leg_heading(previous_point, projected);
+            // A leg-local origin wraps each longitude delta independently of earlier legs.
+            let scale_lat_deg = f64::midpoint(lat_deg, point.lat_deg);
+            let plane = LocalPlane::with_scale_at_latitude(lat_deg, lon_deg, scale_lat_deg);
+            let delta @ [east, north] = plane.project(point.lat_deg, point.lon_deg);
+            let distance_m = east.hypot(north);
             legs.push(FlightLeg {
-                start_distance_m,
-                end_distance_m,
-                end_lat_deg: point.lat_deg,
-                end_lon_deg: point.lon_deg,
+                plane,
+                delta,
+                end_lat_lon: [point.lat_deg, point.lon_deg],
+                distance_m,
                 target_altitude: point.target_altitude,
-                heading_deg,
+                heading_deg: normalize_heading_f32(east.atan2(north).to_degrees()),
                 start_alt_ft,
                 target_speed_kt: sanitize_speed(point.target_speed_kt) as f32,
             });
-            previous_point = projected;
+            [lat_deg, lon_deg] = [point.lat_deg, point.lon_deg];
             start_alt_ft = match point.target_altitude {
                 TargetAltitude::Gnd => 0.0,
                 TargetAltitude::MslFt { value_ft } => value_ft as f32,
@@ -618,48 +611,38 @@ impl FlightPathMotion {
         }
 
         Self {
-            plane,
-            trajectory,
             legs,
             current_leg: 0,
+            progress_m: 0.0,
         }
     }
 
     /// Advance the flight path by `dt_secs` and return `true` when all legs have completed.
     fn step(&mut self, aircraft: &mut PhysicalAircraftState, dt_secs: f64) -> bool {
-        if self.current_leg >= self.legs.len() {
-            return true;
-        }
-
         let mut remaining_dt = dt_secs;
         while self.current_leg < self.legs.len() && remaining_dt > 0.0 {
-            let leg = self.legs[self.current_leg];
+            let leg = &self.legs[self.current_leg];
             let speed_kt = f64::from(leg.target_speed_kt).max(MIN_FLIGHT_PATH_SPEED_KT);
             let speed_mps = speed_kt * METRES_PER_SECOND_PER_KNOT;
-            let remaining_m = (leg.end_distance_m - self.trajectory.progress_m).max(0.0);
+            let remaining_m = leg.distance_m - self.progress_m;
             let step_m = speed_mps * remaining_dt;
+            if leg.distance_m > ARRIVAL_TOLERANCE_M {
+                aircraft.heading_deg = leg.heading_deg;
+            }
 
             if step_m + ARRIVAL_TOLERANCE_M >= remaining_m {
-                self.trajectory.progress_m = leg.end_distance_m;
                 remaining_dt = (remaining_dt - remaining_m / speed_mps).max(0.0);
-                aircraft.lat_deg = leg.end_lat_deg;
-                aircraft.lon_deg = leg.end_lon_deg;
-                if let Some(heading) = leg.heading_deg {
-                    aircraft.heading_deg = heading;
-                }
+                [aircraft.lat_deg, aircraft.lon_deg] = leg.end_lat_lon;
                 apply_leg_kinematics(aircraft, leg, 1.0);
                 self.current_leg += 1;
+                self.progress_m = 0.0;
             } else {
-                self.trajectory.progress_m += step_m;
-                remaining_dt = 0.0;
-                self.trajectory.locate(self.plane, aircraft, false);
-                let leg_len = leg.end_distance_m - leg.start_distance_m;
-                let fraction = if leg_len > 0.0 {
-                    ((self.trajectory.progress_m - leg.start_distance_m) / leg_len).clamp(0.0, 1.0)
-                } else {
-                    1.0
-                };
+                self.progress_m += step_m;
+                let fraction = self.progress_m / leg.distance_m;
+                leg.plane
+                    .locate(leg.delta.map(|delta| delta * fraction), aircraft);
                 apply_leg_kinematics(aircraft, leg, fraction);
+                break;
             }
         }
 
@@ -667,16 +650,7 @@ impl FlightPathMotion {
     }
 }
 
-fn leg_heading(from: [f64; 2], to: [f64; 2]) -> Option<f32> {
-    let [east, north] = [to[0] - from[0], to[1] - from[1]];
-    if east.hypot(north) > ARRIVAL_TOLERANCE_M {
-        Some(normalize_heading_f32(east.atan2(north).to_degrees()))
-    } else {
-        None
-    }
-}
-
-fn apply_leg_kinematics(aircraft: &mut PhysicalAircraftState, leg: FlightLeg, fraction: f64) {
+fn apply_leg_kinematics(aircraft: &mut PhysicalAircraftState, leg: &FlightLeg, fraction: f64) {
     aircraft.ground_speed_kt = leg.target_speed_kt;
     match leg.target_altitude {
         TargetAltitude::Gnd => {
