@@ -116,6 +116,7 @@ pub async fn create_student_position(
             connection_state: ConnectionState::Disconnected,
         });
         rec.status = SessionStatus::WaitingForStudent;
+        rec.ensure_sim_task(&arc);
         rec.revision = rec.revision.saturating_add(1);
         position_id
     };
@@ -187,6 +188,7 @@ pub async fn start_session(
             return Err(AppError::StudentPositionMissing);
         }
         rec.status = SessionStatus::Running;
+        rec.ensure_sim_task(&arc);
         rec.revision = rec.revision.saturating_add(1);
         rec.status
     };

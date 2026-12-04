@@ -393,7 +393,7 @@ assigned_squawk = "4123"
 "#;
 
     fn parsed_sample() -> ScenarioFile {
-        ScenarioFile::from_toml_str(SAMPLE).expect("Phase 2 scenario should parse")
+        ScenarioFile::from_toml_str(SAMPLE).expect("Sample scenario should parse")
     }
 
     fn no_stand_lookup(_: &str) -> Result<(f64, f64), StandLookupError> {
