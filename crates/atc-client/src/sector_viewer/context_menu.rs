@@ -135,7 +135,12 @@ fn menu_rows(physical: &PhysicalAircraftState) -> impl Iterator<Item = MenuRow> 
     rows.into_iter().flatten()
 }
 
-fn menu_offset(cursor: Point<Pixels>, map: Bounds<Pixels>, menu: Size<Pixels>) -> Point<Pixels> {
+#[must_use]
+pub(super) fn popover_offset(
+    cursor: Point<Pixels>,
+    map: Bounds<Pixels>,
+    menu: Size<Pixels>,
+) -> Point<Pixels> {
     fn axis(cursor: Pixels, space: Pixels, extent: Pixels) -> Pixels {
         let last = (space - extent).max(px(0.0));
         let preferred = cursor + CURSOR_GAP;
@@ -188,6 +193,9 @@ impl SectorViewer {
         if self.student.is_some() {
             return;
         }
+        if self.interaction.cancel_pushback() {
+            cx.notify();
+        }
         let id = match self.traffic_layout.borrow().hit_test(event.position) {
             Some(AircraftHit::Label(label)) => label.aircraft_id.clone(),
             Some(AircraftHit::Silhouette(id)) => id.clone(),
@@ -230,7 +238,7 @@ impl SectorViewer {
         let aircraft_id = aircraft.aircraft_id.clone();
         let command = match action {
             MenuAction::Pushback { with_startup } => {
-                self.interaction.mode = InteractionMode::PickPushback { with_startup };
+                self.interaction.mode = InteractionMode::pick_pushback(with_startup);
                 return;
             }
             MenuAction::PickRoute => {
@@ -264,7 +272,7 @@ impl SectorViewer {
             (HEADER_HEIGHT + ROW_HEIGHT * rows.clone().count() as f32 + px(2.0))
                 .min(map.size.height),
         );
-        let offset = menu_offset(cursor, map, menu_size);
+        let offset = popover_offset(cursor, map, menu_size);
         Some(
             div()
                 .id("aircraft-context-menu")
@@ -331,7 +339,7 @@ mod tests {
     };
     use gpui::{point, px, size, Bounds};
 
-    use super::{menu_offset, menu_rows};
+    use super::{menu_rows, popover_offset};
 
     fn physical(ground_state: GroundState) -> PhysicalAircraftState {
         PhysicalAircraftState {
@@ -476,7 +484,7 @@ mod tests {
             ((350., 65.), (228., 9.)),
             ((350., 363.), (228., 161.)),
         ] {
-            let actual = menu_offset(point(px(cursor.0), px(cursor.1)), map, menu);
+            let actual = popover_offset(point(px(cursor.0), px(cursor.1)), map, menu);
             assert_eq!(actual, point(px(offset.0), px(offset.1)));
         }
     }
