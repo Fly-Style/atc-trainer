@@ -1,15 +1,14 @@
+use crate::core::session::ws_base_from_http;
 use std::time::Duration;
 
 use atc_shared::{
     ids::{SessionHash, SessionId},
     protocol::{ApiError, JoinStudentRequest, JoinStudentResponse},
-    sector::SectorIdentity,
 };
 
-use crate::core::{
+use crate::transport::{
     http::{HttpClient, HttpError},
     ws::{self, WsSession},
-    ws_base_from_http,
 };
 
 pub fn host_address(address: &str) -> Result<String, &'static str> {
@@ -34,10 +33,7 @@ pub fn host_address(address: &str) -> Result<String, &'static str> {
     Ok(url.origin().ascii_serialization())
 }
 
-pub async fn join(
-    address: String,
-    invitation: String,
-) -> Result<JoinStudentResponse, String> {
+pub async fn join(address: String, invitation: String) -> Result<JoinStudentResponse, String> {
     let client = HttpClient::new(address);
     let request = JoinStudentRequest {
         session_hash: SessionHash::new(invitation),
@@ -82,25 +78,20 @@ pub async fn connect_ws(
     .map_err(|error| format!("Could not connect to the session stream: {error}"))
 }
 
-pub fn matches_sector(
-    admission: &JoinStudentResponse,
-    local: Option<&SectorIdentity>,
-) -> bool {
-    local.is_some_and(|identity| identity.sector_id == admission.sector_id)
-}
-
 #[cfg(test)]
 mod tests {
     use std::fs;
 
     use super::*;
-    use crate::aurora;
+    use crate::core::session::matches_sector;
     use crate::core::CachedSession;
     use crate::host;
+    use crate::sector;
     use crate::sector_viewer::traffic;
     use atc_shared::ids::SectorId;
     use atc_shared::protocol::ServerEvent;
     use atc_shared::scenario::ScenarioFile;
+    use atc_shared::sector::SectorIdentity;
 
     #[test]
     fn join_address_accepts_a_bare_host_or_copied_url() {
@@ -125,11 +116,11 @@ mod tests {
     async fn an_admitted_student_can_correct_the_local_sector_without_rejoining() {
         let expected = SectorIdentity {
             name: "Test sector".into(),
-            sector_id: SectorId::new("aurora-expected"),
+            sector_id: SectorId::new("sector-expected"),
         };
         let wrong = SectorIdentity {
             name: expected.name.clone(),
-            sector_id: SectorId::new("aurora-other"),
+            sector_id: SectorId::new("sector-other"),
         };
         let host = host::prepare("127.0.0.1:0", &expected, None, Vec::new()).unwrap();
         let listener = tokio::net::TcpListener::from_std(host.listener).unwrap();
@@ -173,7 +164,7 @@ mod tests {
             "100;ZZXY;-32.996;-70.995;\n3;ZZXY;-32.994;-70.996;\n3;ZZXY;-32.993;-70.994;\n",
         )
         .unwrap();
-        let sector = aurora::load(&manifest).unwrap();
+        let sector = sector::load(&manifest).unwrap();
 
         let scenario = ScenarioFile::from_toml_str(
             r#"
@@ -316,7 +307,7 @@ status = "pushback"
 
         let expected = SectorIdentity {
             name: "Test sector".into(),
-            sector_id: SectorId::new("aurora-auth-test"),
+            sector_id: SectorId::new("sector-auth-test"),
         };
         let host = host::prepare("127.0.0.1:0", &expected, None, Vec::new()).unwrap();
         let listener = tokio::net::TcpListener::from_std(host.listener).unwrap();

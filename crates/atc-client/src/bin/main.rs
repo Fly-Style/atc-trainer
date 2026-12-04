@@ -95,32 +95,32 @@ mod tests {
     fn parses_optional_sector_and_scenario_in_either_order() {
         assert_eq!(parse(&[]).unwrap(), LaunchArgs::default());
         assert_eq!(
-            parse(&["ukbu-aurora/UKBU.isc"]).unwrap(),
+            parse(&["ukbu-sector/UKBU.isc"]).unwrap(),
             LaunchArgs {
-                sector: Some(PathBuf::from("ukbu-aurora/UKBU.isc")),
+                sector: Some(PathBuf::from("ukbu-sector/UKBU.isc")),
                 scenario: None,
             }
         );
         assert_eq!(
             parse(&[
-                "ukbu-aurora/UKBU.isc",
+                "ukbu-sector/UKBU.isc",
                 "--scenario",
                 "docs/scenarios/ukbb-ground-sample.toml",
             ])
             .unwrap(),
             LaunchArgs {
-                sector: Some(PathBuf::from("ukbu-aurora/UKBU.isc")),
+                sector: Some(PathBuf::from("ukbu-sector/UKBU.isc")),
                 scenario: Some(PathBuf::from("docs/scenarios/ukbb-ground-sample.toml")),
             }
         );
         assert_eq!(
             parse(&[
                 "--scenario=docs/scenarios/ukbb-ground-sample.toml",
-                "ukbu-aurora/UKBU.isc",
+                "ukbu-sector/UKBU.isc",
             ])
             .unwrap(),
             LaunchArgs {
-                sector: Some(PathBuf::from("ukbu-aurora/UKBU.isc")),
+                sector: Some(PathBuf::from("ukbu-sector/UKBU.isc")),
                 scenario: Some(PathBuf::from("docs/scenarios/ukbb-ground-sample.toml")),
             }
         );

@@ -2,10 +2,11 @@ use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
-use atc_client::aurora::{self, ScenarioResolveError};
+use atc_client::sector::{self, ScenarioResolveError};
 use atc_client::core::CachedSession;
 use atc_client::host;
-use atc_client::sector_viewer::{student, traffic};
+use atc_client::sector_viewer::traffic;
+use atc_client::{core::session::matches_sector, transport::session as transport_session};
 use atc_shared::aircraft::{LabelControlState, MovementMode, StudentStatus};
 use atc_shared::ground::GroundState;
 use atc_shared::protocol::{ClientEvent, ServerEvent, TrainerCommand, TrainerCommandEnvelope};
@@ -145,7 +146,7 @@ assigned_runway = "18"
 "#;
 
 async fn recv_initial_session(
-    ws: &mut atc_client::core::ws::WsSession,
+    ws: &mut atc_client::transport::ws::WsSession,
     expected_role: Role,
 ) -> CachedSession {
     let hello = tokio::time::timeout(Duration::from_secs(3), ws.events.recv())
@@ -167,18 +168,18 @@ async fn recv_initial_session(
 
 #[tokio::test]
 async fn instructor_and_student_sync_synthetic_scenario_and_render_matching_traffic() {
-    // Instructor has a local Aurora sector and a TOML scenario file.
+    // Instructor has a local sector and a TOML scenario file.
     let instructor_dir = tempfile::tempdir().unwrap();
     let instructor_manifest = write_synthetic_coast_sector(instructor_dir.path());
     let scenario_path = instructor_dir.path().join("coast-zzxy.toml");
     fs::write(&scenario_path, SYNTHETIC_SCENARIO_TOML).unwrap();
 
-    // Student has an independent local copy of the same Aurora sector and NO scenario file.
+    // Student has an independent local copy of the same sector and NO scenario file.
     let student_dir = tempfile::tempdir().unwrap();
     let student_manifest = write_synthetic_coast_sector(student_dir.path());
 
     // 1. Instructor loads sector, parses & resolves scenario (unique stands + explicit lat/lon).
-    let instructor_sector = aurora::load(&instructor_manifest).unwrap();
+    let instructor_sector = sector::load(&instructor_manifest).unwrap();
     let scenario = ScenarioFile::from_path(&scenario_path).unwrap();
     let (instructor_airport_idx, resolved) = instructor_sector.resolve_scenario(&scenario).unwrap();
     assert_eq!(instructor_airport_idx, 1);
@@ -223,7 +224,7 @@ async fn instructor_and_student_sync_synthetic_scenario_and_render_matching_traf
     .unwrap()
     .unwrap();
 
-    let mut instructor_ws = student::connect_ws(
+    let mut instructor_ws = transport_session::connect_ws(
         info.address.clone(),
         info.trainer_token.as_str().to_owned(),
         info.session_id.clone(),
@@ -233,18 +234,18 @@ async fn instructor_and_student_sync_synthetic_scenario_and_render_matching_traf
     let instructor_session = recv_initial_session(&mut instructor_ws, Role::Trainer).await;
 
     // 3. Student joins over HTTP, verifies local sector identity, and connects over WebSocket.
-    let student_sector = aurora::load(&student_manifest).unwrap();
-    let normalized_address = student::host_address(&info.address).unwrap();
-    let admission = student::join(normalized_address.clone(), info.join_string.clone())
+    let student_sector = sector::load(&student_manifest).unwrap();
+    let normalized_address = transport_session::host_address(&info.address).unwrap();
+    let admission = transport_session::join(normalized_address.clone(), info.join_string.clone())
         .await
         .unwrap();
-    assert!(student::matches_sector(
+    assert!(matches_sector(
         &admission,
         Some(&student_sector.identity)
     ));
     assert_eq!(admission.airport_icao.as_deref(), Some("ZZXY"));
 
-    let mut student_ws = student::connect_ws(
+    let mut student_ws = transport_session::connect_ws(
         normalized_address.clone(),
         admission.student_token.as_str().to_owned(),
         admission.session_id.clone(),
@@ -434,8 +435,8 @@ async fn scenario_resolution_and_student_join_report_clear_errors_on_mismatch_an
 {
     let dir = tempfile::tempdir().unwrap();
     let coast_sector =
-        aurora::load(&write_synthetic_coast_sector(&dir.path().join("coast"))).unwrap();
-    let other_sector = aurora::load(&write_other_sector(&dir.path().join("other"))).unwrap();
+        sector::load(&write_synthetic_coast_sector(&dir.path().join("coast"))).unwrap();
+    let other_sector = sector::load(&write_other_sector(&dir.path().join("other"))).unwrap();
 
     // Sector mismatch.
     let mut wrong_sector = ScenarioFile::from_toml_str(SYNTHETIC_SCENARIO_TOML).unwrap();
@@ -508,12 +509,12 @@ async fn scenario_resolution_and_student_join_report_clear_errors_on_mismatch_an
     .await
     .unwrap()
     .unwrap();
-    let admission = student::join(info.address, info.join_string).await.unwrap();
-    assert!(!student::matches_sector(
+    let admission = transport_session::join(info.address, info.join_string).await.unwrap();
+    assert!(!matches_sector(
         &admission,
         Some(&other_sector.identity)
     ));
-    assert!(student::matches_sector(
+    assert!(matches_sector(
         &admission,
         Some(&coast_sector.identity)
     ));

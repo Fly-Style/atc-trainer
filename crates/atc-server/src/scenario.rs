@@ -2,7 +2,7 @@ use atc_shared::scenario::{
     ResolvedScenario, ScenarioFile, ScenarioValidationError, StandLookupError,
 };
 
-/// The standalone server has no local Aurora stand data.
+/// The standalone server has no local sector stand data.
 pub(crate) fn resolve_standalone_scenario(
     scenario: &ScenarioFile,
 ) -> Result<ResolvedScenario, ScenarioValidationError> {

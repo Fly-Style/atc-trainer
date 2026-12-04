@@ -1,4 +1,4 @@
-//! Local airport linework and static surface polygons from Aurora sector packages.
+//! Local airport linework and static surface polygons from sector packages.
 
 use std::{
     borrow::Cow,
@@ -201,7 +201,7 @@ pub struct Fill {
 }
 
 #[derive(Debug, Error)]
-pub enum AuroraError {
+pub enum SectorError {
     #[error("Cannot read {path}: {source}")]
     Read { path: PathBuf, source: io::Error },
     #[error("Invalid {record} in {path}, line {line}")]
@@ -233,7 +233,7 @@ enum Geometry {
     Fills,
 }
 
-pub fn load(path: &Path) -> Result<Sector, AuroraError> {
+pub fn load(path: &Path) -> Result<Sector, SectorError> {
     let manifest = read_utf8(path)?;
     let package = canonicalize(
         path.parent()
@@ -325,7 +325,7 @@ pub fn load(path: &Path) -> Result<Sector, AuroraError> {
         } else {
             let origin_lon_lat = lines[0].start;
             let scale_x = METRES_PER_DEGREE * origin_lon_lat[1].to_radians().cos();
-            // Anchor files belong to the instructor and stay outside the Aurora identity.
+            // Anchor files belong to the instructor and stay outside the sector identity.
             airports.push(Airport {
                 anchors: anchors::load(&package.join("anchors"), &id, layout_icao(&id)),
                 id,
@@ -340,7 +340,7 @@ pub fn load(path: &Path) -> Result<Sector, AuroraError> {
     }
 
     if airports.is_empty() {
-        return Err(AuroraError::NoAirports(path.to_owned()));
+        return Err(SectorError::NoAirports(path.to_owned()));
     }
     // Regional TFL files can share the FILLCOLOR section with airport surfaces.
     for (_, reference) in references
@@ -383,7 +383,7 @@ fn load_labels(
     manifest: &Path,
     declarations: Vec<(LabelKind, usize, &str)>,
     airports: &mut [Airport],
-) -> Result<(), AuroraError> {
+) -> Result<(), SectorError> {
     for (kind, line, record) in declarations {
         let include = record
             .trim_end_matches(';')
@@ -404,7 +404,7 @@ fn load_labels(
         }
     }
 
-    // Aurora discovers ICAO.gts in the include roots even without a GATES entry.
+    // The loader discovers ICAO.gts in the include roots even without a GATES entry.
     let mut candidate = String::new();
     for airport in airports {
         let icao = &airport.id;
@@ -440,10 +440,10 @@ fn optional_label_file(
     roots: &[PathBuf],
     reference: &Path,
     manifest: &Path,
-) -> Result<Option<PathBuf>, AuroraError> {
+) -> Result<Option<PathBuf>, SectorError> {
     match resolve_include(package, roots, reference, false, manifest) {
         Ok(source) => Ok(Some(source)),
-        Err(AuroraError::MissingInclude { .. }) => Ok(None),
+        Err(SectorError::MissingInclude { .. }) => Ok(None),
         Err(error) => Err(error),
     }
 }
@@ -543,7 +543,7 @@ fn load_colors(
     roots: &[PathBuf],
     manifest: &Path,
     definitions: Vec<(usize, &str)>,
-) -> Result<HashMap<String, u32>, AuroraError> {
+) -> Result<HashMap<String, u32>, SectorError> {
     let mut colors = HashMap::new();
     for (line, record) in definitions {
         let (label, value) = color_definition(manifest, line, record)?;
@@ -567,7 +567,7 @@ fn color_definition<'a>(
     path: &Path,
     line: usize,
     record: &'a str,
-) -> Result<(&'a str, &'a str), AuroraError> {
+) -> Result<(&'a str, &'a str), SectorError> {
     record
         .trim_end_matches(';')
         .split_once(';')
@@ -583,10 +583,10 @@ struct PackageFiles {
 }
 
 impl PackageFiles {
-    fn read(&mut self, path: &Path) -> Result<&str, AuroraError> {
+    fn read(&mut self, path: &Path) -> Result<&str, SectorError> {
         let relative =
             path.strip_prefix(&self.package)
-                .map_err(|_| AuroraError::OutsidePackage {
+                .map_err(|_| SectorError::OutsidePackage {
                     path: path.to_owned(),
                 })?;
         match self.entries.entry(relative.to_owned()) {
@@ -608,8 +608,8 @@ impl PackageFiles {
             hasher.update([0]);
         }
         let digest = hasher.finalize();
-        let mut sector_id = String::with_capacity("aurora-".len() + 16);
-        sector_id.push_str("aurora-");
+        let mut sector_id = String::with_capacity("sector-".len() + 16);
+        sector_id.push_str("sector-");
         for byte in &digest[..8] {
             let _ = write!(sector_id, "{byte:02x}");
         }
@@ -620,12 +620,12 @@ impl PackageFiles {
     }
 }
 
-fn read_utf8(path: &Path) -> Result<String, AuroraError> {
-    let bytes = fs::read(path).map_err(|source| AuroraError::Read {
+fn read_utf8(path: &Path) -> Result<String, SectorError> {
+    let bytes = fs::read(path).map_err(|source| SectorError::Read {
         path: path.to_owned(),
         source,
     })?;
-    String::from_utf8(bytes).map_err(|_| AuroraError::Read {
+    String::from_utf8(bytes).map_err(|_| SectorError::Read {
         path: path.to_owned(),
         source: io::Error::new(
             io::ErrorKind::InvalidData,
@@ -634,8 +634,8 @@ fn read_utf8(path: &Path) -> Result<String, AuroraError> {
     })
 }
 
-fn canonicalize(path: &Path) -> Result<PathBuf, AuroraError> {
-    path.canonicalize().map_err(|source| AuroraError::Read {
+fn canonicalize(path: &Path) -> Result<PathBuf, SectorError> {
+    path.canonicalize().map_err(|source| SectorError::Read {
         path: path.to_owned(),
         source,
     })
@@ -652,16 +652,16 @@ fn records(contents: &str) -> impl Iterator<Item = (usize, &str)> {
         })
 }
 
-fn malformed(path: &Path, line: usize, record: &'static str) -> AuroraError {
-    AuroraError::InvalidRecord {
+fn malformed(path: &Path, line: usize, record: &'static str) -> SectorError {
+    SectorError::InvalidRecord {
         path: path.to_owned(),
         line,
         record,
     }
 }
 
-fn relative_path(value: &str, manifest: &Path, line: usize) -> Result<PathBuf, AuroraError> {
-    // A leading slash in an Aurora reference denotes the include root.
+fn relative_path(value: &str, manifest: &Path, line: usize) -> Result<PathBuf, SectorError> {
+    // A leading slash in a sector reference denotes the include root.
     let normalized: Cow<'_, str> = if value.contains('\\') {
         Cow::Owned(value.replace('\\', "/"))
     } else {
@@ -674,7 +674,7 @@ fn relative_path(value: &str, manifest: &Path, line: usize) -> Result<PathBuf, A
             .components()
             .any(|component| !matches!(component, Component::Normal(_)))
     {
-        return Err(AuroraError::InvalidIncludePath {
+        return Err(SectorError::InvalidIncludePath {
             path: manifest.to_owned(),
             line,
             value: value.to_owned(),
@@ -689,9 +689,9 @@ fn resolve_include(
     reference: &Path,
     root_fill_fallback: bool,
     manifest: &Path,
-) -> Result<PathBuf, AuroraError> {
+) -> Result<PathBuf, SectorError> {
     let relative = std::iter::once(reference);
-    // Aurora can discover ICAO-named TFL files at the include root.
+    // The loader can discover ICAO-named TFL files at the include root.
     let root_fill = reference
         .file_name()
         .filter(|_| root_fill_fallback)
@@ -701,14 +701,14 @@ fn resolve_include(
             let candidate = root.join(relative);
             match canonicalize(&candidate) {
                 Ok(path) if path.starts_with(package) => return Ok(path),
-                Ok(_) => return Err(AuroraError::OutsidePackage { path: candidate }),
-                Err(AuroraError::Read { source, .. })
+                Ok(_) => return Err(SectorError::OutsidePackage { path: candidate }),
+                Err(SectorError::Read { source, .. })
                     if source.kind() == io::ErrorKind::NotFound => {}
                 Err(error) => return Err(error),
             }
         }
     }
-    Err(AuroraError::MissingInclude {
+    Err(SectorError::MissingInclude {
         reference: reference.to_owned(),
         manifest: manifest.to_owned(),
     })
@@ -734,7 +734,7 @@ fn classify_geo_line(class: &str) -> Option<(u32, bool)> {
     }
 }
 
-fn parse_lines(path: &Path, contents: &str) -> Result<Vec<Line>, AuroraError> {
+fn parse_lines(path: &Path, contents: &str) -> Result<Vec<Line>, SectorError> {
     let mut lines = Vec::new();
     for (number, record) in records(contents) {
         let mut fields = record.split(';').map(str::trim);
@@ -778,7 +778,7 @@ fn parse_fills(
     path: &Path,
     contents: &str,
     colors: &HashMap<String, u32>,
-) -> Result<Vec<Fill>, AuroraError> {
+) -> Result<Vec<Fill>, SectorError> {
     let mut fills = Vec::new();
     let mut current: Option<(usize, Fill)> = None;
     let finish = |current: Option<(usize, Fill)>, fills: &mut Vec<Fill>| {
@@ -1598,7 +1598,7 @@ mod tests {
         let second = load(&second_manifest).unwrap();
         assert_eq!(first.identity, second.identity);
         assert_eq!(first.identity.name, "coast");
-        assert!(first.identity.sector_id.as_str().starts_with("aurora-"));
+        assert!(first.identity.sector_id.as_str().starts_with("sector-"));
     }
 
     #[test]
@@ -1706,8 +1706,8 @@ mod tests {
 
         let sector = load(&manifest).unwrap();
         assert_eq!(sector.identity.name, "nzzz");
-        assert!(sector.identity.sector_id.as_str().starts_with("aurora-"));
-        assert_eq!(sector.identity.sector_id.as_str().len(), "aurora-".len() + 16);
+        assert!(sector.identity.sector_id.as_str().starts_with("sector-"));
+        assert_eq!(sector.identity.sector_id.as_str().len(), "sector-".len() + 16);
         assert_eq!(sector.airports.len(), 1);
 
         let nzaa = &sector.airports[0];

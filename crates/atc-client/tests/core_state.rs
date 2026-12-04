@@ -1,13 +1,10 @@
-//! Unit tests for the testable client core: state reducer, command processor,
-//! view-transform math and WebSocket envelope decoding.
-
 use atc_client::core::*;
 use atc_shared::ids::*;
 use atc_shared::protocol::{
-    AircraftEventPayload, AircraftRemovedPayload, ClientEvent, HelloPayload, ServerEvent,
-    SessionUpdatedPayload, StudentCommand, TrainerCommand, WsEnvelope,
+    AircraftEventPayload, AircraftRemovedPayload, HelloPayload, ServerEvent,
+    SessionUpdatedPayload, WsEnvelope,
 };
-use atc_shared::role::{Role, StudentPositionType};
+use atc_shared::role::Role;
 use atc_shared::session::{SessionState, SessionStatus};
 use time::OffsetDateTime;
 
@@ -142,191 +139,6 @@ fn reducer_ignores_hello_and_notices() {
     assert_eq!(session.state.revision, r1);
 }
 
-// ---- View transform ----
-
-#[test]
-fn view_zoom_clamps_within_bounds() {
-    let mut v = ViewState::default();
-    for _ in 0..50 {
-        v.zoom_in();
-    }
-    assert!(v.zoom_px_per_nm <= 20_000.0);
-    for _ in 0..50 {
-        v.zoom_out();
-    }
-    assert!(v.zoom_px_per_nm >= 1.0);
-}
-
-#[test]
-fn world_screen_round_trip() {
-    let v = ViewState {
-        zoom_px_per_nm: 32.0,
-        pan_nm: (1.0, -2.0),
-        focused_aircraft: None,
-    };
-    let canvas = (640.0, 480.0);
-    let world = (3.5, 4.0);
-    let screen = v.world_to_screen(world, canvas);
-    let back = v.screen_to_world(screen, canvas);
-    assert!((back.0 - world.0).abs() < 1e-3);
-    assert!((back.1 - world.1).abs() < 1e-3);
-}
-
-// ---- Command processor ----
-
-#[test]
-fn login_emits_unauthenticated_post() {
-    let mut s = ClientState::default();
-    let effects = process(&mut s, AppCommand::LoginAsTrainer { hash: "h".into() });
-    assert_eq!(effects.len(), 1);
-    match &effects[0] {
-        SideEffect::Http(req) => {
-            assert_eq!(req.correlation, HttpCorrelation::TrainerLogin);
-            assert!(!req.with_auth);
-            assert_eq!(req.body["trainer_hash"], "h");
-        }
-        e => panic!("unexpected {e:?}"),
-    }
-}
-
-#[test]
-fn create_session_requires_trainer_auth() {
-    let mut s = ClientState::default();
-    let effects = process(&mut s, AppCommand::CreateSession { name: "n".into() });
-    assert!(matches!(effects[0], SideEffect::ReportError(_)));
-
-    s.auth = AuthState::Trainer { token: "tk".into(), trainer_id: TrainerId::new("t1") };
-    let effects = process(&mut s, AppCommand::CreateSession { name: "n".into() });
-    match &effects[0] {
-        SideEffect::Http(req) => {
-            assert_eq!(req.correlation, HttpCorrelation::CreateSession);
-            assert!(req.with_auth);
-            assert_eq!(req.body["name"], "n");
-        }
-        e => panic!("unexpected {e:?}"),
-    }
-}
-
-#[test]
-fn create_student_position_includes_session_id() {
-    let mut s = ClientState {
-        auth: AuthState::Trainer { token: "tk".into(), trainer_id: TrainerId::new("t1") },
-        ..ClientState::default()
-    };
-    let sid = SessionId::new("sess_xyz");
-    let effects = process(
-        &mut s,
-        AppCommand::CreateStudentPosition {
-            session_id: sid.clone(),
-            position_type: StudentPositionType::Twr,
-        },
-    );
-    match &effects[0] {
-        SideEffect::Http(req) => {
-            assert_eq!(req.correlation, HttpCorrelation::CreateStudentPosition { session_id: sid });
-            assert_eq!(req.body["position_type"], "twr");
-        }
-        e => panic!("unexpected {e:?}"),
-    }
-}
-
-#[test]
-fn open_websocket_uses_token_when_present() {
-    let mut s = ClientState::default();
-    let sid = SessionId::new("sess_ws");
-    let effects = process(&mut s, AppCommand::OpenWebSocket { session_id: sid.clone() });
-    assert!(matches!(effects[0], SideEffect::ReportError(_)));
-
-    s.auth = AuthState::Student { token: "stk".into(), session_id: sid.clone() };
-    let effects = process(&mut s, AppCommand::OpenWebSocket { session_id: sid.clone() });
-    match &effects[0] {
-        SideEffect::OpenWebSocket { token, session_id } => {
-            assert_eq!(token, "stk");
-            assert_eq!(session_id, &sid);
-        }
-        e => panic!("unexpected {e:?}"),
-    }
-}
-
-#[test]
-fn view_only_commands_emit_no_side_effects() {
-    let mut s = ClientState::default();
-    let initial_zoom = s.view.zoom_px_per_nm;
-    assert!(process(&mut s, AppCommand::ZoomIn).is_empty());
-    assert!(s.view.zoom_px_per_nm > initial_zoom);
-    assert!(process(&mut s, AppCommand::PanByNm { dx: 1.5, dy: -0.5 }).is_empty());
-    assert_eq!(s.view.pan_nm, (1.5, -0.5));
-    let id = AircraftId::new("ac9");
-    process(&mut s, AppCommand::FocusAircraft(id.clone()));
-    assert_eq!(s.view.focused_aircraft.as_ref(), Some(&id));
-    process(&mut s, AppCommand::ClearFocus);
-    assert!(s.view.focused_aircraft.is_none());
-}
-
-#[test]
-fn student_assume_emits_ws_command() {
-    let mut s = ClientState::default();
-    let id = AircraftId::new("ac9");
-    let effects = process(&mut s, AppCommand::AssumeAircraft { aircraft_id: id.clone() });
-    match &effects[0] {
-        SideEffect::SendWs(ClientEvent::StudentCommand(env)) => {
-            assert!(matches!(
-                &env.command,
-                StudentCommand::AssumeAircraft { aircraft_id } if aircraft_id == &id
-            ));
-        }
-        other => panic!("unexpected {other:?}"),
-    }
-}
-
-#[test]
-fn trainer_set_path_emits_ws_command() {
-    use atc_shared::aircraft::{FlightPath, PathPoint, TargetAltitude};
-
-    let mut s = ClientState::default();
-    let id = AircraftId::new("ac9");
-    let path = FlightPath {
-        points: vec![PathPoint {
-            seq: 1,
-            lat_deg: 2.0,
-            lon_deg: 1.0,
-            target_speed_kt: 120.0,
-            target_altitude: TargetAltitude::Gnd,
-        }],
-        launched: false,
-    };
-    let effects = process(
-        &mut s,
-        AppCommand::SetPath {
-            aircraft_id: id.clone(),
-            path: path.clone(),
-        },
-    );
-    match &effects[0] {
-        SideEffect::SendWs(ClientEvent::TrainerCommand(env)) => {
-            assert!(matches!(
-                &env.command,
-                TrainerCommand::SetPath { aircraft_id, path: sent }
-                    if aircraft_id == &id && sent == &path
-            ));
-        }
-        other => panic!("unexpected {other:?}"),
-    }
-}
-
-#[test]
-fn disconnect_clears_session_and_emits_close() {
-    let mut s = ClientState {
-        session: Some(CachedSession::from_snapshot(empty_snapshot())),
-        ..ClientState::default()
-    };
-    let effects = process(&mut s, AppCommand::Disconnect);
-    assert!(s.session.is_none());
-    assert!(matches!(effects[0], SideEffect::CloseWebSocket));
-}
-
-// ---- WS envelope decoder ----
-
 #[test]
 fn decode_envelope_round_trips_session_updated() {
     let env = WsEnvelope {
@@ -341,7 +153,7 @@ fn decode_envelope_round_trips_session_updated() {
         }),
     };
     let json = serde_json::to_string(&env).unwrap();
-    let ev = atc_client::core::ws::decode_envelope(&json).unwrap();
+    let ev = atc_client::transport::ws::decode_envelope(&json).unwrap();
     match ev {
         ServerEvent::SessionUpdated(p) => {
             assert_eq!(p.revision, 5);

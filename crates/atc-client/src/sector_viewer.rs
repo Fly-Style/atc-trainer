@@ -25,11 +25,9 @@ use gpui::{
 use tokio::sync::oneshot;
 
 use crate::{
-    aurora::{self, Airport, Anchor, LabelKind, Sector},
-    core::{
-        ws::{WsCommandSender, WsSession},
-        CachedSession,
-    },
+    sector::{self, Airport, Anchor, LabelKind, Sector},
+    core::{session::{matches_sector, session_summary, StreamState}, CachedSession},
+    transport::{session as transport_session, ws::{WsCommandSender, WsSession}},
     host::{self, HostInfo},
     sector_camera::{MapBounds, SectorCamera, SectorTransform},
 };
@@ -37,7 +35,6 @@ use crate::{
 mod context_menu;
 mod pushback;
 pub mod silhouettes;
-pub mod student;
 mod text_input;
 pub mod traffic;
 
@@ -135,7 +132,7 @@ pub fn run(path: Option<PathBuf>, scenario_path: Option<PathBuf>) {
                         session: None,
                         ws_handle: None,
                         ws_task: None,
-                        ws_connected: false,
+                        stream: StreamState::Disconnected,
                         http_runtime,
                     };
                     if let Some(path) = path {
@@ -244,7 +241,7 @@ struct SectorViewer {
     session: Option<Arc<CachedSession>>,
     ws_handle: Option<WsHandle>,
     ws_task: Option<Task<()>>,
-    ws_connected: bool,
+    stream: StreamState,
     http_runtime: Result<tokio::runtime::Handle, String>,
 }
 
@@ -269,7 +266,7 @@ impl SectorViewer {
     }
 
     fn open(&mut self, cx: &mut Context<Self>) {
-        self.choose_file("Open Aurora sector (.isc)", Self::load, cx);
+        self.choose_file("Open sector (.isc)", Self::load, cx);
     }
 
     fn choose_file(
@@ -328,11 +325,11 @@ impl SectorViewer {
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("isc"))
             {
                 return Err(format!(
-                    "Choose an Aurora .isc file (selected {}).",
+                    "Choose a sector .isc file (selected {}).",
                     path.display()
                 ));
             }
-            aurora::load(&path).map_err(|error| error.to_string())
+            sector::load(&path).map_err(|error| error.to_string())
         });
 
         cx.spawn(async move |this, cx| {
@@ -470,7 +467,7 @@ impl SectorViewer {
     ) {
         self.ws_handle = None;
         self.ws_task = None;
-        self.ws_connected = false;
+        self.stream = StreamState::Disconnected;
         self.session = None;
         self.reset_traffic_interaction();
         let runtime = match &self.http_runtime {
@@ -482,7 +479,8 @@ impl SectorViewer {
             }
         };
 
-        let connect = runtime.spawn(student::connect_ws(address, token, session_id));
+        let connect = runtime.spawn(transport_session::connect_ws(address, token, session_id));
+        self.stream = StreamState::Connecting;
         self.ws_task = Some(cx.spawn(async move |this, cx| {
             let result = connect.await;
             let mut events = match result {
@@ -493,7 +491,7 @@ impl SectorViewer {
                 })) => {
                     let ok = this.update(cx, |viewer, cx| {
                         viewer.ws_handle = Some(WsHandle { _close, commands });
-                        viewer.ws_connected = true;
+                        viewer.stream = StreamState::Connected;
                         cx.notify();
                     });
                     if ok.is_err() {
@@ -503,7 +501,7 @@ impl SectorViewer {
                 }
                 Ok(Err(error)) => {
                     let _ = this.update(cx, |viewer, cx| {
-                        viewer.ws_connected = false;
+                        viewer.stream = StreamState::Disconnected;
                         viewer.ws_task = None;
                         viewer.error = Some(error);
                         cx.notify();
@@ -512,7 +510,7 @@ impl SectorViewer {
                 }
                 Err(_) => {
                     let _ = this.update(cx, |viewer, cx| {
-                        viewer.ws_connected = false;
+                        viewer.stream = StreamState::Disconnected;
                         viewer.ws_task = None;
                         viewer.error =
                             Some("The session stream connection stopped unexpectedly.".into());
@@ -532,7 +530,7 @@ impl SectorViewer {
             }
 
             let _ = this.update(cx, |viewer, cx| {
-                viewer.ws_connected = false;
+                viewer.stream = StreamState::Disconnected;
                 viewer.ws_handle = None;
                 viewer.ws_task = None;
                 if viewer.host.is_some() || viewer.joined_student().is_some() {
@@ -544,14 +542,14 @@ impl SectorViewer {
     }
 
     fn connect_student_ws_if_ready(&mut self, cx: &mut Context<Self>) {
-        if self.ws_task.is_some() {
+        if self.stream != StreamState::Disconnected {
             return;
         }
         let Some(StudentMode::Admitted { address, admission }) = &self.student else {
             return;
         };
         let local = self.sector.as_ref().map(|(_, sector)| &sector.identity);
-        if !student::matches_sector(admission, local) {
+        if !matches_sector(admission, local) {
             return;
         }
         let address = address.clone();
@@ -706,7 +704,7 @@ impl SectorViewer {
         else {
             return;
         };
-        let address = match student::host_address(address.read(cx).value()) {
+        let address = match transport_session::host_address(address.read(cx).value()) {
             Ok(address) => address,
             Err(error) => {
                 self.error = Some(error.into());
@@ -733,7 +731,7 @@ impl SectorViewer {
         self.error = None;
         cx.notify();
 
-        let request = runtime.spawn(student::join(address.clone(), invitation));
+        let request = runtime.spawn(transport_session::join(address.clone(), invitation));
         cx.spawn_in(window, async move |this, cx| {
             let result = request.await;
             let _ = this.update_in(cx, |viewer, window, cx| {
@@ -760,7 +758,7 @@ impl SectorViewer {
             return None;
         };
         let local = self.sector.as_ref().map(|(_, sector)| &sector.identity);
-        student::matches_sector(admission, local).then_some(admission)
+        matches_sector(admission, local).then_some(admission)
     }
 
     fn render_join_screen(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
@@ -827,9 +825,9 @@ impl SectorViewer {
             Some(StudentMode::Admitted { admission, .. }) if self.joined_student().is_none() => {
                 let description = match &self.sector {
                     Some((name, _)) => format!(
-                        "{name} does not match the host’s sector. Choose the matching Aurora .isc file."
+                        "{name} does not match the host’s sector. Choose the matching sector .isc file."
                     ),
-                    None => "Choose the matching Aurora .isc file to open the session.".into(),
+                    None => "Choose the matching sector .isc file to open the session.".into(),
                 };
                 card = card
                     .child(div().text_lg().child("Select the session sector"))
@@ -1361,8 +1359,7 @@ impl Render for SectorViewer {
                 let join_string = info.join_string.clone();
                 let summary = session_summary(
                     self.session.as_deref(),
-                    self.ws_connected,
-                    self.ws_task.is_some(),
+                    self.stream,
                 );
                 root.child(
                     div()
@@ -1404,8 +1401,7 @@ impl Render for SectorViewer {
             .when_some(self.joined_student(), |root, admission| {
                 let summary = session_summary(
                     self.session.as_deref(),
-                    self.ws_connected,
-                    self.ws_task.is_some(),
+                    self.stream,
                 );
                 root.child(
                     div()
@@ -1476,7 +1472,7 @@ impl Render for SectorViewer {
                             map.child(
                                 div().absolute().inset_0().flex().items_center().justify_center()
                                     .text_color(rgb(MUTED))
-                                    .child("Choose a local Aurora .isc file to view its airport layout."),
+                                    .child("Choose a local sector .isc file to view its airport layout."),
                             )
                         })
                         .children(self.render_aircraft_menu(cx))
@@ -1577,26 +1573,6 @@ const fn picking_prompt(
             with_startup: true, ..
         } => Some("Click a pushback anchor for pushback and startup · Esc to cancel"),
         InteractionMode::PickRoute => Some("Click anchors to append route · Esc to cancel"),
-    }
-}
-
-#[must_use]
-fn session_summary(
-    session: Option<&CachedSession>,
-    connected: bool,
-    connecting: bool,
-) -> SharedString {
-    if let Some(session) = session {
-        let count = session.state.aircraft.len();
-        return match session.state.airport_icao.as_deref() {
-            Some(icao) if !icao.is_empty() => format!("{icao} · {count} aircraft").into(),
-            _ => format!("{count} aircraft").into(),
-        };
-    }
-    if connected || connecting {
-        SharedString::new_static("Connecting…")
-    } else {
-        SharedString::new_static("Disconnected")
     }
 }
 
@@ -2614,7 +2590,7 @@ mod tests {
         )
         .unwrap();
 
-        let sector = aurora::load(&manifest).unwrap();
+        let sector = sector::load(&manifest).unwrap();
         let airport = &sector.airports[0];
         assert_eq!(visible_anchors(Some(airport), false).len(), 1);
         assert!(visible_anchors(Some(airport), true).is_empty());
@@ -2794,11 +2770,11 @@ mod tests {
         let mut error = None;
         let mut interaction = InstructorInteraction::default();
         assert_eq!(
-            session_summary(session.as_deref(), false, true),
+            session_summary(session.as_deref(), StreamState::Connecting),
             "Connecting…"
         );
         assert_eq!(
-            session_summary(session.as_deref(), false, false),
+            session_summary(session.as_deref(), StreamState::Disconnected),
             "Disconnected"
         );
 
@@ -2818,7 +2794,7 @@ mod tests {
         let snapshot = SessionState {
             session_id: SessionId::new("sess_1"),
             name: "Coast Ground".into(),
-            sector_id: SectorId::new("aurora-coast"),
+            sector_id: SectorId::new("sector-coast"),
             sector_name: "COAST".into(),
             airport_icao: Some("ZZXY".into()),
             session_hash: SessionHash::new("join-123456"),
@@ -2844,7 +2820,7 @@ mod tests {
         assert_eq!(interaction.mode, InteractionMode::Idle);
         assert_eq!(airport.as_deref(), Some("ZZXY"));
         assert_eq!(
-            session_summary(session.as_deref(), true, true),
+            session_summary(session.as_deref(), StreamState::Connected),
             "ZZXY · 0 aircraft"
         );
 

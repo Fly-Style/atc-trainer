@@ -461,7 +461,7 @@ mod tests {
         heading_layout, heading_popover_bounds, map_anchor_at, pushback_headings,
         supports_pushback, AnchorFilter, InstructorInteraction, InteractionMode,
     };
-    use crate::aurora::Anchor;
+    use crate::sector::Anchor;
 
     fn anchor(headings: &[u16]) -> Anchor {
         Anchor {

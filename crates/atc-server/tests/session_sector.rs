@@ -13,7 +13,7 @@ use reqwest::StatusCode;
 
 fn loaded_sector() -> SectorIdentity {
     SectorIdentity {
-        sector_id: SectorId::new("aurora-0123456789abcdef"),
+        sector_id: SectorId::new("sector-0123456789abcdef"),
         name: "UKBU".into(),
     }
 }
@@ -71,7 +71,7 @@ async fn partial_sector_identity_falls_back_to_the_builtin_sector() {
         .http
         .post(format!("{}/api/v1/sessions", c.http_base))
         .bearer_auth(login.trainer_token.as_str())
-        .json(&serde_json::json!({ "name": "s", "sector_id": "aurora-0123456789abcdef" }))
+        .json(&serde_json::json!({ "name": "s", "sector_id": "sector-0123456789abcdef" }))
         .send()
         .await
         .unwrap();

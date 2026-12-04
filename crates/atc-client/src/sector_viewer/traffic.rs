@@ -7,7 +7,7 @@ use atc_shared::{
 use gpui::{point, px, size, Bounds, Pixels, Point, Size};
 
 use super::silhouettes::SILHOUETTE_VERTEX_COUNT;
-use crate::aurora::{self, Airport};
+use crate::sector::{self, Airport};
 
 /// Typography, padding, and interaction constants for aircraft labels (both roles).
 pub const LABEL_PRIMARY_FONT_PX: f32 = 13.0;
@@ -99,7 +99,7 @@ pub fn build_render_items<'a>(
     viewed_airport: &'a Airport,
     aircraft: &'a [AircraftState],
 ) -> impl Iterator<Item = TrafficRenderItem<'a>> + 'a {
-    let aircraft = if required_airport.is_none_or(|icao| aurora::matches_icao(viewed_airport, icao))
+    let aircraft = if required_airport.is_none_or(|icao| sector::matches_icao(viewed_airport, icao))
     {
         aircraft
     } else {
@@ -468,7 +468,7 @@ mod tests {
         LABEL_DRAG_THRESHOLD_PX, LABEL_MAX_OFFSET_PX, LABEL_PRIMARY_FONT_PX,
         LABEL_SECONDARY_FONT_PX,
     };
-    use crate::aurora::{self, Sector};
+    use crate::sector::{self, Sector};
 
     fn sector_with_stand() -> Sector {
         let directory = tempfile::tempdir().unwrap();
@@ -482,7 +482,7 @@ mod tests {
         )
         .unwrap();
         fs::write(include.join("ukbb.gts"), "100;UKBB;50.335;30.887;\n").unwrap();
-        aurora::load(&manifest).unwrap()
+        sector::load(&manifest).unwrap()
     }
 
     fn stand_scenario(sector: &Sector) -> Vec<AircraftState> {

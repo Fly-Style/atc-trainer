@@ -171,7 +171,7 @@ pub fn spawn(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::ws;
+    use crate::transport::ws;
     use atc_shared::ids::{SectorId, SessionHash};
     use atc_shared::protocol::{JoinStudentRequest, JoinStudentResponse, ServerEvent};
     use atc_shared::scenario::ScenarioFile;
@@ -180,7 +180,7 @@ mod tests {
 
     fn identity() -> SectorIdentity {
         SectorIdentity {
-            sector_id: SectorId::new("aurora-0123456789abcdef"),
+            sector_id: SectorId::new("sector-0123456789abcdef"),
             name: "UKBU".into(),
         }
     }
