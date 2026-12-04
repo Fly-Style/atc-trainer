@@ -1,10 +1,15 @@
+use std::fmt::Write as _;
+
 use atc_shared::{ids::AircraftId, protocol::TrainerCommand, AnchorCapability, GroundAnchorId};
-use gpui::{div, prelude::*, px, rgb, size, Bounds, Context, Pixels, Point};
+use gpui::{
+    div, px, rgb, size, Bounds, Context, InteractiveElement, IntoElement, MouseButton,
+    MouseDownEvent, ParentElement, Pixels, Point, SharedString, StatefulInteractiveElement, Styled,
+};
 
 use super::{
-    context_menu::menu_offset, hovered_anchor, project_map_point, viewport, visible_anchors,
-    Airport, Anchor, InstructorInteraction, InteractionMode, SectorViewer, ANCHOR_HOVERED, BORDER,
-    MUTED, PANEL, SELECTED,
+    context_menu::popover_offset, hovered_anchor, project_map_point, selected_airport, viewport,
+    visible_anchors, Airport, Anchor, InstructorInteraction, InteractionMode, SectorViewer,
+    ANCHOR_HOVERED, BORDER, MUTED, PANEL, SELECTED,
 };
 
 const HEADING_WIDTH: Pixels = px(52.0);
@@ -12,6 +17,43 @@ const HEADING_HEIGHT: Pixels = px(28.0);
 const HEADING_GAP: Pixels = px(4.0);
 const HEADING_HEADER: Pixels = px(25.0);
 const HEADING_PADDING: Pixels = px(6.0);
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum AnchorFilter {
+    All,
+    PushbackOnly,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct PushbackTarget {
+    index: usize,
+    header: SharedString,
+    headings: Vec<(u16, SharedString)>,
+}
+
+impl PushbackTarget {
+    #[must_use]
+    fn new(index: usize, anchor: &Anchor, sorted_headings: Vec<u16>) -> Self {
+        const HEADER_SUFFIX: &str = " · Heading";
+        let mut header = String::with_capacity(anchor.id.len() + HEADER_SUFFIX.len());
+        header.push_str(&anchor.id);
+        header.push_str(HEADER_SUFFIX);
+
+        let mut headings = Vec::with_capacity(sorted_headings.len());
+        for heading in sorted_headings {
+            // 3 ASCII digits plus the 2-byte UTF-8 degree sign.
+            let mut label = String::with_capacity(5);
+            let _ = write!(label, "{heading:03}°");
+            headings.push((heading, SharedString::from(label)));
+        }
+
+        Self {
+            index,
+            header: SharedString::from(header),
+            headings,
+        }
+    }
+}
 
 pub(super) fn pushback_headings(anchor: &Anchor) -> impl Iterator<Item = u16> + '_ {
     anchor
@@ -23,18 +65,27 @@ pub(super) fn pushback_headings(anchor: &Anchor) -> impl Iterator<Item = u16> + 
         })
 }
 
+#[must_use]
+pub(super) fn supports_pushback(anchor: &Anchor) -> bool {
+    pushback_headings(anchor).next().is_some()
+}
+
+#[must_use]
 pub(super) fn map_anchor_at(
     anchors: &[Anchor],
     project: impl Fn([f64; 2]) -> Point<Pixels>,
     cursor: Point<Pixels>,
     bounds: Bounds<Pixels>,
-    pushback_only: bool,
+    filter: AnchorFilter,
 ) -> Option<usize> {
     hovered_anchor(
         anchors
             .iter()
             .enumerate()
-            .filter(|(_, anchor)| !pushback_only || pushback_headings(anchor).next().is_some())
+            .filter(|(_, anchor)| match filter {
+                AnchorFilter::All => true,
+                AnchorFilter::PushbackOnly => supports_pushback(anchor),
+            })
             .map(|(index, anchor)| (index, project(anchor.position))),
         cursor,
         bounds,
@@ -42,13 +93,48 @@ pub(super) fn map_anchor_at(
 }
 
 impl InstructorInteraction {
-    pub(super) fn pushback_selection(&self, is_student: bool) -> Option<(&AircraftId, bool)> {
-        match self.mode {
-            InteractionMode::PickPushback { with_startup } if !is_student => {
-                Some((self.selected_aircraft.as_ref()?, with_startup))
+    #[must_use]
+    pub(super) const fn pushback_selection(&self, is_student: bool) -> Option<(&AircraftId, bool)> {
+        if is_student {
+            return None;
+        }
+        match (&self.mode, self.selected_aircraft.as_ref()) {
+            (InteractionMode::PickPushback { with_startup, .. }, Some(aircraft_id)) => {
+                Some((aircraft_id, *with_startup))
             }
             _ => None,
         }
+    }
+
+    #[must_use]
+    pub(super) const fn has_pushback_target(&self) -> bool {
+        self.pushback_target().is_some()
+    }
+
+    #[must_use]
+    pub(super) const fn pushback_target_index(&self) -> Option<usize> {
+        match self.pushback_target() {
+            Some(target) => Some(target.index),
+            None => None,
+        }
+    }
+
+    #[must_use]
+    const fn pushback_target(&self) -> Option<&PushbackTarget> {
+        match &self.mode {
+            InteractionMode::PickPushback {
+                target: Some(target),
+                ..
+            } => Some(target),
+            _ => None,
+        }
+    }
+
+    pub(super) fn dismiss_pushback_target(&mut self) -> bool {
+        let InteractionMode::PickPushback { target, .. } = &mut self.mode else {
+            return false;
+        };
+        target.take().is_some()
     }
 
     pub(super) fn cancel_pushback(&mut self) -> bool {
@@ -56,11 +142,11 @@ impl InstructorInteraction {
             return false;
         }
         self.mode = InteractionMode::Idle;
-        self.pushback_target = None;
         true
     }
 
-    fn pick_pushback_target(
+    #[must_use]
+    pub(super) fn pick_pushback_target(
         &mut self,
         is_student: bool,
         index: usize,
@@ -68,23 +154,32 @@ impl InstructorInteraction {
     ) -> Option<TrainerCommand> {
         let (aircraft_id, with_startup) = self.pushback_selection(is_student)?;
         let mut headings = pushback_headings(anchor);
-        let facing_deg = headings.next()?;
-        if headings.next().is_some() {
-            self.pushback_target = Some(index);
-            return None;
-        }
-        let command = start_pushback(aircraft_id, anchor, facing_deg, with_startup);
-        self.cancel_pushback();
-        Some(command)
+        let first = headings.next()?;
+        let Some(second) = headings.next() else {
+            let command = start_pushback(aircraft_id, anchor, first, with_startup);
+            self.cancel_pushback();
+            return Some(command);
+        };
+        let mut sorted = Vec::with_capacity(anchor.capabilities.len());
+        sorted.push(first);
+        sorted.push(second);
+        sorted.extend(headings);
+        sorted.sort_unstable();
+        self.mode = InteractionMode::PickPushback {
+            with_startup,
+            target: Some(Box::new(PushbackTarget::new(index, anchor, sorted))),
+        };
+        None
     }
 
+    #[must_use]
     fn choose_pushback_heading(
         &mut self,
         is_student: bool,
         anchor: &Anchor,
         facing_deg: u16,
     ) -> Option<TrainerCommand> {
-        self.pushback_target?;
+        self.pushback_target()?;
         let (aircraft_id, with_startup) = self.pushback_selection(is_student)?;
         if !pushback_headings(anchor).any(|heading| heading == facing_deg) {
             return None;
@@ -95,6 +190,7 @@ impl InstructorInteraction {
     }
 }
 
+#[must_use]
 fn start_pushback(
     aircraft_id: &AircraftId,
     anchor: &Anchor,
@@ -109,6 +205,17 @@ fn start_pushback(
     }
 }
 
+#[must_use]
+fn heading_popover_bounds(
+    center: Point<Pixels>,
+    map: Bounds<Pixels>,
+    heading_count: usize,
+) -> Option<Bounds<Pixels>> {
+    map.contains(&center)
+        .then(|| heading_layout(center, map, heading_count))
+}
+
+#[must_use]
 fn heading_layout(
     center: Point<Pixels>,
     map: Bounds<Pixels>,
@@ -117,19 +224,67 @@ fn heading_layout(
     let borders = px(2.0);
     let sides = HEADING_PADDING * 2.0 + borders;
     let step = HEADING_WIDTH + HEADING_GAP;
-    let fitting_columns =
-        ((f32::from(map.size.width - sides + HEADING_GAP) / f32::from(step)) as usize).clamp(1, 4);
-    let columns = fitting_columns.min(heading_count.max(1));
-    let rows = heading_count.div_ceil(columns);
+    let count = heading_count.max(1);
+    let fitting_columns = ((f32::from(map.size.width - sides + HEADING_GAP).max(0.0)
+        / f32::from(step)) as usize)
+        .clamp(1, 4);
+    let columns = fitting_columns.min(count);
+    let rows = count.div_ceil(columns);
     let dimensions = size(
         (columns as f32 * step - HEADING_GAP + sides).min(map.size.width),
         ((HEADING_HEIGHT + HEADING_GAP) * rows as f32 - HEADING_GAP + HEADING_HEADER + sides)
             .min(map.size.height),
     );
-    Bounds::new(menu_offset(center, map, dimensions), dimensions)
+    Bounds::new(popover_offset(center, map, dimensions), dimensions)
 }
 
 impl SectorViewer {
+    #[must_use]
+    fn pushback_anchor_at(&self, cursor: Point<Pixels>) -> Option<usize> {
+        let is_student = self.student.is_some();
+        let map = self.canvas_bounds.get();
+        let anchors = visible_anchors(
+            selected_airport(self.sector.as_ref(), self.selected),
+            is_student,
+        );
+        self.airport_bounds.and_then(|bounds| {
+            let transform = self.camera.layout(bounds, viewport(map));
+            map_anchor_at(
+                anchors,
+                |position| project_map_point(transform, map.origin, position),
+                cursor,
+                map,
+                AnchorFilter::PushbackOnly,
+            )
+        })
+    }
+
+    pub(super) fn dismiss_offscreen_pushback_target(&mut self) -> bool {
+        let Some(target) = self.interaction.pushback_target_index() else {
+            return false;
+        };
+        let is_student = self.student.is_some();
+        let map = self.canvas_bounds.get();
+        let visible = self
+            .airport_bounds
+            .zip(
+                visible_anchors(
+                    selected_airport(self.sector.as_ref(), self.selected),
+                    is_student,
+                )
+                .get(target),
+            )
+            .is_some_and(|(bounds, anchor)| {
+                let transform = self.camera.layout(bounds, viewport(map));
+                let center = project_map_point(transform, map.origin, anchor.position);
+                map.contains(&center)
+            });
+        if visible {
+            return false;
+        }
+        self.interaction.dismiss_pushback_target()
+    }
+
     pub(super) fn click_pushback_map(
         &mut self,
         cursor: Point<Pixels>,
@@ -139,26 +294,17 @@ impl SectorViewer {
         if self.interaction.pushback_selection(is_student).is_none() {
             return false;
         }
-        let map = self.canvas_bounds.get();
-        let airport = self
-            .sector
-            .as_ref()
-            .and_then(|(_, sector)| sector.airports.get(self.selected));
-        let anchors = visible_anchors(airport, is_student);
-        let picked = self.airport_bounds.and_then(|bounds| {
-            let transform = self.camera.layout(bounds, viewport(map));
-            map_anchor_at(
-                anchors,
-                |position| project_map_point(transform, map.origin, position),
-                cursor,
-                map,
-                true,
-            )
-        });
-        if let Some(index) = picked {
-            if let Some(command) =
-                self.interaction
-                    .pick_pushback_target(is_student, index, &anchors[index])
+        let picked = self.pushback_anchor_at(cursor);
+        let anchors = visible_anchors(
+            selected_airport(self.sector.as_ref(), self.selected),
+            is_student,
+        );
+        if let Some((index, anchor)) =
+            picked.and_then(|index| anchors.get(index).map(|anchor| (index, anchor)))
+        {
+            if let Some(command) = self
+                .interaction
+                .pick_pushback_target(is_student, index, anchor)
             {
                 self.send_trainer_command(command, cx);
             }
@@ -170,15 +316,19 @@ impl SectorViewer {
     }
 
     fn click_pushback_heading(&mut self, target: usize, heading: u16, cx: &mut Context<Self>) {
-        if self.interaction.pushback_target != Some(target) {
+        if self
+            .interaction
+            .pushback_target()
+            .is_none_or(|active| active.index != target)
+        {
             return;
         }
         let is_student = self.student.is_some();
-        let airport = self
-            .sector
-            .as_ref()
-            .and_then(|(_, sector)| sector.airports.get(self.selected));
-        let Some(anchor) = visible_anchors(airport, is_student).get(target) else {
+        let Some(anchor) = visible_anchors(
+            selected_airport(self.sector.as_ref(), self.selected),
+            is_student,
+        )
+        .get(target) else {
             return;
         };
         if let Some(command) = self
@@ -197,14 +347,13 @@ impl SectorViewer {
     ) -> Option<impl IntoElement + use<>> {
         let is_student = self.student.is_some();
         self.interaction.pushback_selection(is_student)?;
-        let target = self.interaction.pushback_target?;
-        let anchor = visible_anchors(airport, is_student).get(target)?;
+        let target = self.interaction.pushback_target()?;
+        let target_index = target.index;
+        let anchor = visible_anchors(airport, is_student).get(target_index)?;
         let map = self.canvas_bounds.get();
         let transform = self.camera.layout(self.airport_bounds?, viewport(map));
         let center = project_map_point(transform, map.origin, anchor.position);
-        let mut headings: Vec<_> = pushback_headings(anchor).collect();
-        headings.sort_unstable();
-        let popover = heading_layout(center, map, headings.len());
+        let popover = heading_popover_bounds(center, map, target.headings.len())?;
 
         Some(
             div()
@@ -222,9 +371,24 @@ impl SectorViewer {
                 .border_1()
                 .border_color(rgb(BORDER))
                 .bg(rgb(PANEL))
-                .on_mouse_down_out(cx.listener(|viewer, event: &gpui::MouseDownEvent, _, cx| {
-                    if viewer.interaction.cancel_pushback() {
-                        if viewer.canvas_bounds.get().contains(&event.position) {
+                .on_mouse_down_out(cx.listener(|viewer, event: &MouseDownEvent, _, cx| {
+                    let active_target = viewer.interaction.pushback_target_index();
+                    if !viewer.canvas_bounds.get().contains(&event.position) {
+                        if viewer.interaction.cancel_pushback() {
+                            cx.notify();
+                        }
+                        return;
+                    }
+                    if event.button == MouseButton::Right {
+                        // Let `open_aircraft_menu` cancel pushback and open the clicked menu.
+                        return;
+                    }
+                    let switching_anchor = event.button == MouseButton::Left
+                        && viewer
+                            .pushback_anchor_at(event.position)
+                            .is_some_and(|index| Some(index) != active_target);
+                    if viewer.interaction.dismiss_pushback_target() {
+                        if !switching_anchor {
                             cx.stop_propagation();
                         }
                         cx.notify();
@@ -241,7 +405,7 @@ impl SectorViewer {
                         .border_color(rgb(BORDER))
                         .text_xs()
                         .text_color(rgb(MUTED))
-                        .child(div().truncate().child(format!("{} · Heading", anchor.id))),
+                        .child(div().truncate().child(target.header.clone())),
                 )
                 .child(
                     div()
@@ -255,7 +419,8 @@ impl SectorViewer {
                                 .flex_wrap()
                                 .p(HEADING_PADDING)
                                 .gap(HEADING_GAP)
-                                .children(headings.into_iter().map(|heading| {
+                                .children(target.headings.iter().map(|(heading, label)| {
+                                    let heading = *heading;
                                     div()
                                         .id(usize::from(heading))
                                         .w(HEADING_WIDTH)
@@ -270,9 +435,13 @@ impl SectorViewer {
                                         .text_sm()
                                         .cursor_pointer()
                                         .hover(|style| style.bg(rgb(SELECTED)))
-                                        .child(format!("{heading:03}°"))
+                                        .child(label.clone())
                                         .on_click(cx.listener(move |viewer, _, _, cx| {
-                                            viewer.click_pushback_heading(target, heading, cx);
+                                            viewer.click_pushback_heading(
+                                                target_index,
+                                                heading,
+                                                cx,
+                                            );
                                         }))
                                 })),
                         ),
@@ -289,7 +458,8 @@ mod tests {
     use gpui::{point, px, size, Bounds};
 
     use super::{
-        heading_layout, map_anchor_at, pushback_headings, InstructorInteraction, InteractionMode,
+        heading_layout, heading_popover_bounds, map_anchor_at, pushback_headings,
+        supports_pushback, AnchorFilter, InstructorInteraction, InteractionMode,
     };
     use crate::aurora::Anchor;
 
@@ -314,24 +484,34 @@ mod tests {
     fn picking(with_startup: bool) -> InstructorInteraction {
         InstructorInteraction {
             selected_aircraft: Some(AircraftId::new("ac_001")),
-            mode: InteractionMode::PickPushback { with_startup },
+            mode: InteractionMode::pick_pushback(with_startup),
             ..Default::default()
         }
     }
 
     fn assert_command(command: Option<TrainerCommand>, facing: u16, startup: bool) {
-        assert!(matches!(
-            command,
-            Some(TrainerCommand::StartPushback {
-                aircraft_id, anchor_id, facing_deg, with_startup,
-            }) if aircraft_id.as_str() == "ac_001" && anchor_id.as_str() == "PB-101"
-                && facing_deg == facing && with_startup == startup
-        ));
+        assert!(
+            matches!(
+                &command,
+                Some(TrainerCommand::StartPushback {
+                    aircraft_id,
+                    anchor_id,
+                    facing_deg,
+                    with_startup,
+                }) if aircraft_id.as_str() == "ac_001"
+                    && anchor_id.as_str() == "PB-101"
+                    && *facing_deg == facing
+                    && *with_startup == startup
+            ),
+            "unexpected command: {command:?}"
+        );
     }
 
     #[test]
     fn only_pushback_capabilities_supply_headings() {
+        assert!(!supports_pushback(&anchor(&[])));
         assert_eq!(pushback_headings(&anchor(&[])).next(), None);
+        assert!(supports_pushback(&anchor(&[270, 0, 90])));
         assert_eq!(
             pushback_headings(&anchor(&[270, 0, 90])).collect::<Vec<_>>(),
             [270, 0, 90]
@@ -349,12 +529,21 @@ mod tests {
         let project = |[x, y]: [f64; 2]| point(px(x as f32), px(y as f32));
         let cursor = point(px(20.), px(20.));
         assert_eq!(
-            map_anchor_at(&anchors, project, cursor, map, false),
+            map_anchor_at(&anchors, project, cursor, map, AnchorFilter::All),
             Some(0)
         );
-        assert_eq!(map_anchor_at(&anchors, project, cursor, map, true), Some(1));
         assert_eq!(
-            map_anchor_at(&anchors[..1], project, cursor, map, true),
+            map_anchor_at(&anchors, project, cursor, map, AnchorFilter::PushbackOnly),
+            Some(1)
+        );
+        assert_eq!(
+            map_anchor_at(
+                &anchors[..1],
+                project,
+                cursor,
+                map,
+                AnchorFilter::PushbackOnly
+            ),
             None
         );
     }
@@ -369,8 +558,18 @@ mod tests {
                 startup,
             );
             assert_eq!(interaction.mode, InteractionMode::Idle);
-            assert_eq!(interaction.pushback_target, None);
+            assert!(!interaction.has_pushback_target());
         }
+    }
+
+    #[test]
+    fn taxi_only_anchor_cannot_open_or_dispatch_pushback() {
+        let mut interaction = picking(false);
+        assert!(interaction
+            .pick_pushback_target(false, 0, &anchor(&[]))
+            .is_none());
+        assert_eq!(interaction.mode, InteractionMode::pick_pushback(false));
+        assert!(!interaction.has_pushback_target());
     }
 
     #[test]
@@ -381,7 +580,17 @@ mod tests {
             assert!(interaction
                 .pick_pushback_target(false, 2, &target)
                 .is_none());
-            assert_eq!(interaction.pushback_target, Some(2));
+            let active = interaction
+                .pushback_target()
+                .expect("multi-heading target opens heading picker");
+            assert_eq!(active.index, 2);
+            assert_eq!(active.header.as_ref(), "PB-101 · Heading");
+            let labels: Vec<_> = active
+                .headings
+                .iter()
+                .map(|(deg, label)| (*deg, label.as_ref()))
+                .collect();
+            assert_eq!(labels, [(90, "090°"), (270, "270°")]);
             assert!(interaction
                 .choose_pushback_heading(false, &target, 180)
                 .is_none());
@@ -391,12 +600,12 @@ mod tests {
                 startup,
             );
             assert_eq!(interaction.mode, InteractionMode::Idle);
-            assert_eq!(interaction.pushback_target, None);
+            assert!(!interaction.has_pushback_target());
         }
     }
 
     #[test]
-    fn outside_click_cancel_and_student_role_cannot_dispatch() {
+    fn student_role_cannot_pick_or_dispatch_pushback() {
         let mut interaction = picking(true);
         let target = anchor(&[90, 270]);
         assert!(interaction.pushback_selection(true).is_none());
@@ -404,14 +613,26 @@ mod tests {
             .pick_pushback_target(true, 2, &anchor(&[90]))
             .is_none());
         assert!(interaction.pick_pushback_target(true, 2, &target).is_none());
-        assert_eq!(interaction.pushback_target, None);
+        assert!(!interaction.has_pushback_target());
+
         assert!(interaction
             .pick_pushback_target(false, 2, &target)
             .is_none());
         assert!(interaction
             .choose_pushback_heading(true, &target, 90)
             .is_none());
+    }
+
+    #[test]
+    fn canceling_pushback_clears_mode_and_target_while_keeping_selection() {
+        let mut interaction = picking(true);
+        let target = anchor(&[90, 270]);
+        assert!(interaction
+            .pick_pushback_target(false, 2, &target)
+            .is_none());
         assert!(interaction.cancel_pushback());
+        assert_eq!(interaction.mode, InteractionMode::Idle);
+        assert!(!interaction.has_pushback_target());
         assert!(interaction
             .choose_pushback_heading(false, &target, 90)
             .is_none());
@@ -422,21 +643,85 @@ mod tests {
     }
 
     #[test]
+    fn cancel_pushback_leaves_idle_and_route_modes_untouched() {
+        let mut interaction = InstructorInteraction {
+            selected_aircraft: Some(AircraftId::new("ac_001")),
+            mode: InteractionMode::Idle,
+            ..Default::default()
+        };
+        assert!(!interaction.cancel_pushback());
+        assert_eq!(interaction.mode, InteractionMode::Idle);
+
+        interaction.mode = InteractionMode::PickRoute;
+        assert!(!interaction.cancel_pushback());
+        assert_eq!(interaction.mode, InteractionMode::PickRoute);
+    }
+
+    #[test]
+    fn dismissing_heading_target_returns_to_anchor_picking_and_allows_switching() {
+        let mut interaction = picking(true);
+        let first = anchor(&[90, 270]);
+        let mut second = anchor(&[180]);
+        second.id = "PB-102".into();
+
+        assert!(!interaction.dismiss_pushback_target());
+        assert!(interaction.pick_pushback_target(false, 1, &first).is_none());
+        assert_eq!(interaction.pushback_target_index(), Some(1));
+
+        assert!(interaction.dismiss_pushback_target());
+        assert_eq!(interaction.pushback_target_index(), None);
+        assert_eq!(interaction.mode, InteractionMode::pick_pushback(true));
+        assert!(!interaction.dismiss_pushback_target());
+
+        let command = interaction.pick_pushback_target(false, 2, &second);
+        assert!(
+            matches!(
+                &command,
+                Some(TrainerCommand::StartPushback {
+                    aircraft_id,
+                    anchor_id,
+                    facing_deg: 180,
+                    with_startup: true,
+                }) if aircraft_id.as_str() == "ac_001" && anchor_id.as_str() == "PB-102"
+            ),
+            "unexpected command: {command:?}"
+        );
+        assert_eq!(interaction.mode, InteractionMode::Idle);
+    }
+
+    #[test]
+    fn heading_popover_hides_when_anchor_is_outside_map_viewport() {
+        let map = Bounds::new(point(px(130.), px(64.)), size(px(500.), px(300.)));
+        assert!(heading_popover_bounds(point(px(200.), px(150.)), map, 2).is_some());
+        for offscreen in [
+            point(px(129.), px(150.)),
+            point(px(631.), px(150.)),
+            point(px(200.), px(63.)),
+            point(px(200.), px(365.)),
+        ] {
+            assert_eq!(heading_popover_bounds(offscreen, map, 2), None);
+        }
+    }
+
+    #[test]
     fn heading_picker_stays_inside_all_edges_and_short_viewports() {
         for map in [
             Bounds::new(point(px(130.), px(64.)), size(px(500.), px(300.))),
             Bounds::new(point(px(130.), px(64.)), size(px(90.), px(64.))),
+            Bounds::default(),
         ] {
-            for cursor in [
-                map.origin,
-                map.top_right(),
-                map.bottom_left(),
-                map.bottom_right(),
-            ] {
-                let popup = heading_layout(cursor, map, 12);
-                assert!(popup.left() >= px(0.) && popup.top() >= px(0.));
-                assert!(popup.right() <= map.size.width);
-                assert!(popup.bottom() <= map.size.height);
+            for count in [0, 2, 12] {
+                for cursor in [
+                    map.origin,
+                    map.top_right(),
+                    map.bottom_left(),
+                    map.bottom_right(),
+                ] {
+                    let popup = heading_layout(cursor, map, count);
+                    assert!(popup.left() >= px(0.) && popup.top() >= px(0.));
+                    assert!(popup.right() <= map.size.width);
+                    assert!(popup.bottom() <= map.size.height);
+                }
             }
         }
     }
