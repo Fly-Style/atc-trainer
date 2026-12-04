@@ -4,11 +4,11 @@
 
 **GitHub Tracking:** Epic [#13](https://github.com/Fly-Style/atc-trainer/issues/13) → Stories [#14](https://github.com/Fly-Style/atc-trainer/issues/14) ([#17](https://github.com/Fly-Style/atc-trainer/issues/17), [#19](https://github.com/Fly-Style/atc-trainer/issues/19)), [#15](https://github.com/Fly-Style/atc-trainer/issues/15) ([#18](https://github.com/Fly-Style/atc-trainer/issues/18), [#20](https://github.com/Fly-Style/atc-trainer/issues/20)), [#16](https://github.com/Fly-Style/atc-trainer/issues/16) ([#21](https://github.com/Fly-Style/atc-trainer/issues/21), [#22](https://github.com/Fly-Style/atc-trainer/issues/22), [#23](https://github.com/Fly-Style/atc-trainer/issues/23)).
 
-**Goal:** Implement Phase 2 ("Scenarios & traffic rendering") from [design-doc.md](../specs/design-doc.md): a per-exercise TOML scenario format referencing a FIR sector and airport with decoupled initial physical vs. student state, host-to-client canonical session/traffic synchronization over WebSocket (without requiring local scenario files on guests), and compact Aurora-style aircraft marker and 2-line label rendering in GPUI.
+**Goal:** Implement Phase 2 ("Scenarios & traffic rendering") from [design-doc.md](../specs/design-doc.md): a per-exercise TOML scenario format referencing a FIR sector and airport with decoupled initial physical vs. student state, host-to-client canonical session/traffic synchronization over WebSocket (without requiring local scenario files on guests), and compact aircraft marker and 2-line label rendering in GPUI.
 
 **Architecture:**
-- **`atc-shared`** replaces the legacy v1 `AircraftCategory` / shared `AircraftStatus` schema with decoupled domain types: `FlightPlan`, `PhysicalAircraftState` (WGS84 `lat_deg`/`lon_deg` + `heading_deg`, altitude, speed, movement mode, transponder), and `StudentAircraftState` (`LabelControlState`: `free`/`assumed`/`transferred`, single `StudentStatus`, optional clearance annotations). `ScenarioFile::resolve` is a pure, storage-agnostic resolver parameterized by a stand-lookup closure so both `atc-client` (with Aurora `.gts` lookup) and `atc-server` (standalone explicit `lat`/`lon` fixtures) share one validation pipeline.
-- **`atc-client/src/aurora.rs`** retains each airport's WGS84 projection origin and raw `.gts` stand coordinates, providing `Airport::project_geo(lat, lon)` (identical math to linework/fills), `Airport::resolve_stand(name)` (unique match or explicit `NotFound`/`Ambiguous` error), and `Sector::resolve_scenario(&ScenarioFile)` (validating FIR sector name + target airport ICAO).
+- **`atc-shared`** replaces the legacy v1 `AircraftCategory` / shared `AircraftStatus` schema with decoupled domain types: `FlightPlan`, `PhysicalAircraftState` (WGS84 `lat_deg`/`lon_deg` + `heading_deg`, altitude, speed, movement mode, transponder), and `StudentAircraftState` (`LabelControlState`: `free`/`assumed`/`transferred`, single `StudentStatus`, optional clearance annotations). `ScenarioFile::resolve` is a pure, storage-agnostic resolver parameterized by a stand-lookup closure so both `atc-client` (with `.gts` lookup) and `atc-server` (standalone explicit `lat`/`lon` fixtures) share one validation pipeline.
+- **`atc-client/src/sector.rs`** retains each airport's WGS84 projection origin and raw `.gts` stand coordinates, providing `Airport::project_geo(lat, lon)` (identical math to linework/fills), `Airport::resolve_stand(name)` (unique match or explicit `NotFound`/`Ambiguous` error), and `Sector::resolve_scenario(&ScenarioFile)` (validating FIR sector name + target airport ICAO).
 - **`atc-server`** binds `airport_icao: Option<String>` and resolved initial `aircraft: Vec<AircraftState>` into `SessionRecord` / `SessionState` / `JoinStudentResponse`, and enforces Section 5 state independence in `commands.rs` (trainers cannot send `StudentCommand`; trainer commands never overwrite `student` state; student commands never mutate `physical` state).
 - **`atc-client`** adds scenario loading in `SectorViewer` (with empty-session hosting still supported), connects both host and joined student to `/api/v1/ws` via `core::ws::open` + `CachedSession`, auto-selects the session's required airport (reporting an error instead of falling back if missing), and paints simple square markers + collision-avoided compact 2-line labels color-coded by `LabelControlState`.
 
@@ -18,11 +18,11 @@
 
 ## Agreed Design Decisions (Confirmed Before Planning)
 
-1. **Initial aircraft locations (Phase 2, pre-anchors):** Support **both** explicit WGS84 `lat`/`lon` and unique Aurora `.gts` `stand` lookup, always with `heading_deg`.
+1. **Initial aircraft locations (Phase 2, pre-anchors):** Support **both** explicit WGS84 `lat`/`lon` and unique `.gts` `stand` lookup, always with `heading_deg`.
    - `(Some(lat), Some(lon), optional_stand)` -> use `(lat, lon)` directly and retain `optional_stand` as `stand_label` metadata (handles UKBB aprons with duplicate `.gts` stand names such as `"1"` or `"10"`).
    - `(None, None, Some(stand))` -> resolve unique stand in the target airport's `.gts` stands; reject with an explicit error if missing or ambiguous (`count > 1`).
    - Partial `(Some(lat), None)` or `(None, Some(lon))`, or neither coordinates nor stand -> reject at load time.
-2. **Sector & airport reference:** Scenarios declare `sector = "<FIR name>"` (e.g., `"UKBU"`, matched case-insensitively against the loaded `.isc` stem / `SectorIdentity.name`) and `airport = "<ICAO>"` (e.g., `"UKBB"`, matched via `aurora::matches_icao`). Validated against the instructor's already-loaded `.isc`.
+2. **Sector & airport reference:** Scenarios declare `sector = "<FIR name>"` (e.g., `"UKBU"`, matched case-insensitively against the loaded `.isc` stem / `SectorIdentity.name`) and `airport = "<ICAO>"` (e.g., `"UKBB"`, matched via `sector::matches_icao`). Validated against the instructor's already-loaded `.isc`.
 3. **Legacy v1 replacement & empty hosting:** Replace legacy v1 `ScenarioFile` / `AircraftState` cleanly in-place (decoupling physical vs. student state immediately per [design-doc.md §5 & §12](../specs/design-doc.md)). Hosting remains allowed either **with a loaded scenario** or **as an empty session**.
 4. **Canvas rendering scope:** Simple dot/square marker at projected `(lat_deg, lon_deg)` + compact 2-line label:
    - Line 1: `CALLSIGN TYPE/WTC` (e.g., `AUI101 B738/M`)
@@ -49,7 +49,7 @@
 | `crates/atc-shared/src/protocol.rs` | Modify | Add `airport_icao` to `CreateSessionRequest` and `JoinStudentResponse`; add optional scenario seed fields to `CreateSessionRequest`; update `TrainerCommand` and `StudentAircraftChanges` to decoupled types. |
 | `docs/scenario-gnd-36-medium.toml` | Modify | Migrate test-fixture scenario to the new Phase 2 TOML schema (explicit `lat`/`lon` for standalone server tests). |
 | `docs/scenarios/ukbb-ground-sample.toml` | Create | Concrete UKBB ground scenario referencing `sector = "UKBU"`, `airport = "UKBB"`, exercising unique `.gts` stands (`100`, `102`, `104`), explicit `lat`/`lon` for duplicate stand `"1"`, all 3 `LabelControlState`s, and independent `StudentStatus`es. |
-| `crates/atc-client/src/aurora.rs` | Modify | Store airport projection origin + raw `.gts` `Stand` coordinates; expose `Airport::project_geo`, `Airport::resolve_stand`, `Sector::find_airport`, `Sector::resolve_scenario`, and `matches_icao`. |
+| `crates/atc-client/src/sector.rs` | Modify | Store airport projection origin + raw `.gts` `Stand` coordinates; expose `Airport::project_geo`, `Airport::resolve_stand`, `Sector::find_airport`, `Sector::resolve_scenario`, and `matches_icao`. |
 | `crates/atc-server/src/scenario.rs` | Modify | Replace `builtin_sector()` lookup with `resolve_standalone_scenario` delegating to `ScenarioFile::resolve`. |
 | `crates/atc-server/src/sessions.rs` | Modify | Store `airport_icao: Option<String>` on `SessionRecord`; add `SessionRegistry::create_with_scenario` for pre-resolved in-app scenarios. |
 | `crates/atc-server/src/http.rs` | Modify | Populate `airport_icao` in `JoinStudentResponse`; wire optional scenario fields in `create_session`. |
@@ -643,7 +643,7 @@ use atc_shared::scenario::{
     ResolvedScenario, ScenarioFile, ScenarioValidationError, StandLookupError,
 };
 
-/// Resolve a scenario file on a standalone server without local Aurora `.gts` stand files.
+/// Resolve a scenario file on a standalone server without local `.gts` stand files.
 /// Scenarios using explicit `lat`/`lon` resolve directly; stand-only entries fail cleanly.
 pub fn resolve_standalone_scenario(
     scenario: &ScenarioFile,
@@ -732,13 +732,13 @@ git commit -m "Sync Phase 2 scenario state and enforce role independence in atc-
 
 ---
 
-## Task 3: Update `atc-client` core adapters and add Aurora WGS84 geo-projection & stand lookup
+## Task 3: Update `atc-client` core adapters and add sector WGS84 geo-projection & stand lookup
 
 **Files:**
 - Modify: `crates/atc-client/src/core/state.rs`
 - Modify: `crates/atc-client/src/core/command.rs`
 - Modify: `crates/atc-client/tests/core_state.rs`
-- Modify: `crates/atc-client/src/aurora.rs`
+- Modify: `crates/atc-client/src/sector.rs`
 
 - [ ] **Step 1: Update `crates/atc-client/src/core/state.rs`, `command.rs`, and `tests/core_state.rs`**
 
@@ -752,9 +752,9 @@ git commit -m "Sync Phase 2 scenario state and enforce role independence in atc-
   - Update `reducer_handles_aircraft_lifecycle` to verify `physical.lat_deg` / `physical.lon_deg` and `student.status` / `student.label_control` updates cleanly.
   - Add unit test `ws_base_from_http_converts_http_and_https_schemes`.
 
-- [ ] **Step 2: Write failing unit tests in `crates/atc-client/src/aurora.rs`**
+- [ ] **Step 2: Write failing unit tests in `crates/atc-client/src/sector.rs`**
 
-Add tests in `aurora::tests`:
+Add tests in `sector::tests`:
 1. `project_geo_matches_projected_linework_and_stand_coordinates`:
    - Load `fixture()` (with `zzxy.geo` starting at `S033.00.00.000;W071.00.00.000` -> `lat = -33.0, lon = -71.0` and ending at `-32.999, -71.000`).
    - Assert `airport.project_geo(-33.0, -71.0) == airport.lines[0].start` and `airport.project_geo(-32.999, -71.0) == airport.lines[0].end`.
@@ -768,14 +768,14 @@ Add tests in `aurora::tests`:
    - Assert unknown `scenario.airport` returns `SectorScenarioError::AirportNotFound`.
    - Assert matching `sector = "coast"` (case-insensitive) and `airport = "ZZXY"` resolves both a stand-located aircraft and an explicit `lat`/`lon` aircraft into a `ResolvedScenario` with exact coordinates.
 
-- [ ] **Step 3: Run the new `aurora` tests to confirm they fail to compile**
+- [ ] **Step 3: Run the new sector parser tests to confirm they fail to compile**
 
-Run: `cargo test --locked -p atc-client --lib aurora`
+Run: `cargo test --locked -p atc-client --lib sector::`
 Expected: Compilation error because `project_geo`, `resolve_stand`, `find_airport`, `resolve_scenario` do not exist yet.
 
-- [ ] **Step 4: Implement geo-origin storage, `Stand`, and `Sector::resolve_scenario` in `crates/atc-client/src/aurora.rs`**
+- [ ] **Step 4: Implement geo-origin storage, `Stand`, and `Sector::resolve_scenario` in `crates/atc-client/src/sector.rs`**
 
-Key changes in `crates/atc-client/src/aurora.rs`:
+Key changes in `crates/atc-client/src/sector.rs`:
 - Add `Stand`:
   ```rust
   #[derive(Debug, PartialEq)]
@@ -871,16 +871,16 @@ Key changes in `crates/atc-client/src/aurora.rs`:
   }
   ```
 
-- [ ] **Step 5: Run `atc-client` core and `aurora` tests**
+- [ ] **Step 5: Run `atc-client` core and sector parser tests**
 
-Run: `cargo test --locked -p atc-client --test core_state && cargo test --locked -p atc-client --lib aurora`
-Expected: All core and Aurora tests pass.
+Run: `cargo test --locked -p atc-client --test core_state && cargo test --locked -p atc-client --lib sector::`
+Expected: All core and sector parser tests pass.
 
 - [ ] **Step 6: Commit Task 3**
 
 ```bash
-git add crates/atc-client/src/core crates/atc-client/tests/core_state.rs crates/atc-client/src/aurora.rs
-git commit -m "Add Aurora WGS84 projection, stand resolution, and updated client core"
+git add crates/atc-client/src/core crates/atc-client/tests/core_state.rs crates/atc-client/src/sector.rs
+git commit -m "Add sector WGS84 projection, stand resolution, and updated client core"
 ```
 
 ---
@@ -965,7 +965,7 @@ Write pure unit tests covering:
 ```rust
 use atc_shared::aircraft::{AircraftState, LabelControlState};
 
-use crate::aurora::{self, Airport};
+use crate::sector::{self, Airport};
 
 pub(super) const CONTROL_FREE_RGB: u32 = 0xd8dedc;
 pub(super) const CONTROL_ASSUMED_RGB: u32 = 0x7ee09b;
@@ -1029,7 +1029,7 @@ pub(super) fn build_render_items(
     aircraft: &[AircraftState],
 ) -> Vec<TrafficRenderItem> {
     if let Some(required) = session_airport {
-        if !aurora::matches_icao(viewed_airport, required) {
+        if !sector::matches_icao(viewed_airport, required) {
             return Vec::new();
         }
     }
@@ -1071,7 +1071,7 @@ git commit -m "Add pure aircraft traffic projection and compact 2-line label for
 
 - [ ] **Step 1: Add optional `--scenario <path>` CLI argument in `crates/atc-client/src/bin/main.rs`**
 
-Parse optional positional `.isc` path and optional `--scenario <path>` flag cleanly (preserving `cargo run --locked -p atc-client -- ukbu-aurora/UKBU.isc` unchanged), passing `(sector_path, scenario_path)` into `atc_client::sector_viewer::run(sector_path, scenario_path)`.
+Parse optional positional `.isc` path and optional `--scenario <path>` flag cleanly (preserving `cargo run --locked -p atc-client -- ukbu-sector/UKBU.isc` unchanged), passing `(sector_path, scenario_path)` into `atc_client::sector_viewer::run(sector_path, scenario_path)`.
 
 - [ ] **Step 2: Add WebSocket connect helper in `crates/atc-client/src/sector_viewer/student.rs`**
 
@@ -1161,12 +1161,12 @@ git commit -m "Load scenarios, sync live session state over WS, and render traff
 ## Task 7: End-to-end verification, lints, and loopback two-instance smoke test
 
 **Files:**
-- Modify (optional test): `crates/atc-client/src/aurora.rs` (local smoke test if `ukbu-aurora/UKBU.isc` exists)
+- Modify (optional test): `crates/atc-client/src/sector.rs` (local smoke test if `ukbu-sector/UKBU.isc` exists)
 
 - [ ] **Step 1: Add a synthetic end-to-end scenario-to-traffic test in `crates/atc-client`**
 
-Ensure a non-ignored test exercises the full pipeline without needing `ukbu-aurora/` on CI:
-1. Build a temporary synthetic Aurora `.isc` + `.geo` + `.gts` package (with both unique stand `"100"` and duplicate stand `"3"`).
+Ensure a non-ignored test exercises the full pipeline without needing `ukbu-sector/` on CI:
+1. Build a temporary synthetic `.isc` + `.geo` + `.gts` package (with both unique stand `"100"` and duplicate stand `"3"`).
 2. Parse a Phase 2 `ScenarioFile` referencing that synthetic sector & airport, with one aircraft at `stand = "100"` and one aircraft at explicit `lat`/`lon` + `stand = "3"`, with distinct `physical` and `student` states.
 3. Resolve via `sector.resolve_scenario(&file)`.
 4. Spawn `host::spawn(sector.identity.clone(), Some(resolved))`.
@@ -1183,11 +1183,11 @@ cargo build --workspace --locked
 ```
 Expected: All tests pass, zero clippy warnings, clean build.
 
-- [ ] **Step 3: Manual two-instance loopback verification with `ukbu-aurora/UKBU.isc`**
+- [ ] **Step 3: Manual two-instance loopback verification with `ukbu-sector/UKBU.isc`**
 
 1. Launch Host instance:
    ```bash
-   cargo run --locked -p atc-client -- ukbu-aurora/UKBU.isc --scenario docs/scenarios/ukbb-ground-sample.toml
+   cargo run --locked -p atc-client -- ukbu-sector/UKBU.isc --scenario docs/scenarios/ukbb-ground-sample.toml
    ```
    Verify:
    - `UKBB` is auto-selected.
@@ -1198,7 +1198,7 @@ Expected: All tests pass, zero clippy warnings, clean build.
    cargo run --locked -p atc-client
    ```
    Verify:
-   - Click **Join as Student**, paste host address & join string, choose local `ukbu-aurora/UKBU.isc` (NO scenario file on student).
+   - Click **Join as Student**, paste host address & join string, choose local `ukbu-sector/UKBU.isc` (NO scenario file on student).
    - `UKBB` is auto-selected and the exact same 4 aircraft + labels appear, remaining completely stationary over idle time.
 3. Negative checks:
    - Loading a scenario referencing a different sector name or missing airport displays a clear error banner and never falls back to `airport_v1`.

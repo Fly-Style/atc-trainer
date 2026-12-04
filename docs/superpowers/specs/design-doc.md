@@ -6,9 +6,9 @@ Status: Written for review following confirmation of the product brief. This is 
 
 ## 1. Purpose and document precedence
 
-Build an instructor-led ATC trainer for both learning controller operations and practising complex traffic situations. IVAO controllers are the primary audience, but the application serves controllers more generally.
+Build an instructor-led ATC trainer for both learning controller operations and practising complex traffic situations. The application serves controllers in training and practising operational procedures.
 
-The student experience should resemble IVAO Aurora in appearance, information presentation and controller workflows. Usability improvements are allowed. The instructor has a separate traffic-management interface suited to operating simulated aircraft.
+The student display should support ground-controller workflows with familiar traffic labels, airport maps, and departure and arrival lists. The instructor has a separate traffic-management interface suited to operating simulated aircraft.
 
 This document supersedes conflicting product requirements from the earlier historical v1 software and protocol designs (previously archived in git history). Those frozen v1 scopes and earlier technical/protocol designs do not constrain this product. This document does not claim the new requirements are implemented.
 
@@ -49,7 +49,7 @@ The following boundaries describe responsibilities, not a requirement to create 
 | --- | --- |
 | Session server | Membership, role authorization, lifecycle and ordering of accepted actions |
 | Simulation | Aircraft physical state and responses to instructor commands |
-| Sector and profile loading | Local IVAO sector data, ground extensions and aircraft performance profiles |
+| Sector and profile loading | Local sector data, ground extensions and aircraft performance profiles |
 | GPUI interface | Role-appropriate controls, 2D displays, local viewing state and student marks |
 | Recording and recovery | Durable movement history and sufficient state to resume an interrupted exercise |
 
@@ -74,11 +74,11 @@ The code currently treats a join string as an access credential, with a separate
 
 ### Sector data
 
-The application must understand IVAO Aurora sector packages. The supplied `ukbu-aurora` directory is the initial concrete compatibility reference, not a hardcoded restriction to one region or fictional airport.
+The application reads local .isc sector packages across FIRs. The sample UKBU sector is one compatibility reference.
 
 Sector support must distinguish display information from executable movement information. The inspected package includes airspace, navigation data, runways, airport geometry, taxi centreline segments, stop bars, stands and procedure definitions. Drawing geometry alone does not establish a validated taxi-routing graph or a complete aircraft flight model.
 
-An extended sector format must describe the named ground anchors, their movement capabilities, relevant routing information and taxi-speed information. Exact syntax and geometry/connectivity representation are deferred. Existing IVAO files and added simulation data must remain distinguishable; the extension must not require modifying Aurora itself.
+An extended sector format must describe the named ground anchors, their movement capabilities, relevant routing information and taxi-speed information. Exact syntax and geometry/connectivity representation are deferred. Store simulation data alongside the sector package so the original sector files can be used as supplied.
 
 Clients identify and open the required sector locally. Unavailable or incompatible local data must be reported rather than silently replaced by the prototype's unrelated built-in airport. How versions are identified and compatibility is checked belongs in the sector-data specification.
 
@@ -189,7 +189,7 @@ These are capability stages, not implementation tasks or commitments to unapprov
 | 4 | Area control | En-route and area-control training extending the same client/server system |
 | 5 | Weather influence | Weather modeling (wind, QNH/atmosphere, visibility/METAR effects) layered onto the completed controller-training stages |
 
-The initial airborne procedure capability must support flying SIDs and STARs from IVAO-based sector files. The precise allocation between tower and approach delivery, and the procedure semantics supported at each milestone, need stage-level specifications; SID/STAR support must not be silently deferred to a distant optional integration.
+The initial airborne procedure capability must support flying SIDs and STARs from local sector files. The precise allocation between tower and approach delivery, and the procedure semantics supported at each milestone, need stage-level specifications; SID/STAR support must not be silently deferred to a distant optional integration.
 
 ### Implementation phases
 
@@ -197,13 +197,13 @@ Each high-level implementation phase maps to a GitHub Epic and builds incrementa
 
 | Phase | Name | Scope |
 | --- | --- | --- |
-| 1 | Core app & session bootstrap | GPUI app renders local IVAO Aurora airports, hosts an in-app HTTP server, verifies local sector identity, and admits a student |
+| 1 | Core app & session bootstrap | GPUI app renders airports from local sector files, hosts an in-app HTTP server, verifies local sector identity, and admits a student |
 | 2 | Scenarios & traffic rendering | Per-exercise scenario format (referencing a specific FIR sector file; initial aircraft with ICAO type/wake metadata, flight plans, and separate initial physical vs. student states), host-to-client state sync, and aircraft/label rendering in the required airport |
 | 3 | Ground anchors & instructor ground movement | Per-airport extended sector format for ground anchors (`TAXI`, `PUSHBACK_FACING_XXX`, `15 kt` / `30 kt` taxi-speed classes), visible instructor route selection by clicking anchors, `move`/`stop` ground commands, finite accel/decel physics, and occupied-anchor auto-stop |
-| 4 | Student ground workflow & transfers | Decoupled student informational marks, right-click label control (`free`/`assumed`/`transferred`), Aurora-style departure/arrival lists, read-only instructor visibility of student marks, and inbound/outbound artificial-neighbor transfers |
+| 4 | Student ground workflow & transfers | Decoupled student informational marks, right-click label control (`free`/`assumed`/`transferred`), departure and arrival lists, read-only instructor visibility of student marks, and inbound/outbound artificial-neighbor transfers |
 | 5 | Multi-instructor & direct-IP session hardening | Co-instructor join string and role permissions, server last-write-wins conflict handling, disconnect and slot takeover (replacing permanent `occupied = true`), and direct-IP remote hosting readiness |
 | 6 | Tower operations & core airborne simulation (Stage 2) | `.lnmperf` performance engine (embedded **A320, B737, C172** + local import + wake-turbulence fallback; no-weather `GS = TAS`), runway operations (takeoff, landing, go-around, ground-to-runway transition), airborne commands (heading, altitude, speed), and VFR traffic patterns |
-| 7 | Approach & procedure flying (Stage 3) | Parsing and flying IVAO sector SIDs and STARs, approach procedures, terminal radar layers (fixes/waypoints/TMA), and approach workflows |
+| 7 | Approach & procedure flying (Stage 3) | Parsing and flying sector SIDs and STARs, approach procedures, terminal radar layers (fixes/waypoints/TMA), and approach workflows |
 | 8 | Area control (Stage 4) | En-route FIR/airway rendering, high-altitude cruise and flight levels, sector handoffs, and larger-traffic ergonomics |
 | 9 | Persistence, recovery & movement replay | Low-priority durable movement history and session persistence, host crash recovery, explicit session end preserving recordings, and movement replay playback |
 | 10 (Interlude) | Dedicated self-hostable server & observers | Standalone self-hostable server binary (joining without exposing instructor IP) and Observer role (up to four read-only participants); **may be executed in parallel with other phases** once live sessions are established |
@@ -281,9 +281,9 @@ The following observations ground this specification in the current prototype. T
 
 - `crates/atc-server/src/sessions.rs` generates a student join string. `crates/atc-server/src/http.rs` admits the student using that string (currently locking the student slot permanently via `occupied = true`) and separately checks a configured trainer credential.
 - `crates/atc-client/src/host.rs` runs an in-process Axum server bound to `127.0.0.1:0` over plain HTTP with `StudentPositionType::Gnd` and empty `trainer_hashes`, while `crates/atc-server` already exists as a separate server binary crate.
-- `crates/atc-client/src/sector_viewer.rs` starts a host from a loaded Aurora sector and accepts a host address and join string in student mode.
-- `crates/atc-client/src/sector_viewer/student.rs` compares the host's sector identity with the sector loaded locally by the student.
+- `crates/atc-client/src/shell/` starts a host from a loaded sector and accepts a host address and join string in student mode.
+- `crates/atc-client/src/core/session.rs` compares the host's sector identity with the sector loaded locally by the student.
 - `crates/atc-server/src/commands.rs` moves aircraft along instructor paths and currently shares `AircraftStatus` across movement and student metadata commands (allowing trainers to mutate student metadata), which must be decoupled to meet Section 5.
-- IVAO importing, realistic aircraft responses, label-control transfers, and durable replay must be implemented and verified separately.
+- Additional sector format support, realistic aircraft responses, label-control transfers, and durable replay must be implemented and verified separately.
 
 The existing code and historical documents are useful migration inputs, but passing their current tests would not establish compliance with this specification.

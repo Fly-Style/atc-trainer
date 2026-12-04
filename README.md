@@ -2,7 +2,7 @@
 
 An instructor-led Air Traffic Control (ATC) trainer built in Rust with [GPUI](https://gpui.rs/), designed for learning controller workflows and practicing complex traffic situations without relying on external flight simulators or live ATC networks.
 
-The student display is modeled on IVAO Aurora workflows, while main and co-instructors operate simulated traffic through a dedicated traffic-management interface.
+The student display follows ground-controller workflows, while main and co-instructors operate simulated traffic through a dedicated traffic-management interface.
 
 ## Documentation & Links
 
@@ -18,13 +18,13 @@ Each phase maps to a GitHub **Epic** and builds incrementally through the five c
 
 | Phase | Name | Status | Summary |
 | --- | --- | --- | --- |
-| **Phase 1** | Core app & session bootstrap | **Completed** | GPUI desktop app renders local IVAO Aurora sector packs, hosts an in-app HTTP server, verifies local sector identity, and admits a student. |
+| **Phase 1** | Core app & session bootstrap | **Completed** | GPUI desktop app renders local .isc sector packs, hosts an in-app HTTP server, verifies local sector identity, and admits a student. |
 | **Phase 2** | Scenarios & traffic rendering | **Completed** | Per-exercise scenario format referencing a specific FIR sector file (initial aircraft, flight plans, separate physical vs. student states), host-to-client WebSocket state sync, airport auto-selection, and aircraft marker/label rendering. |
 | **Phase 3** | Ground anchors & instructor ground movement | **Next** | Per-airport extended sector format for ground anchors (`TAXI`, `PUSHBACK_FACING_XXX`, `15 kt`/`30 kt` taxi speeds), visible instructor anchor-route selection, `move`/`stop` commands, finite accel/decel, and occupied-anchor auto-stop. |
-| **Phase 4** | Student ground workflow & transfers | Planned | Decoupled student informational marks, right-click label control (`free`/`assumed`/`transferred`), Aurora-style departure/arrival lists, instructor read-only mark visibility, and artificial-neighbor transfers. |
+| **Phase 4** | Student ground workflow & transfers | Planned | Decoupled student informational marks, right-click label control (`free`/`assumed`/`transferred`), departure and arrival lists, instructor read-only mark visibility, and artificial-neighbor transfers. |
 | **Phase 5** | Multi-instructor & direct-IP session hardening | Planned | Co-instructor join strings and permissions, server last-write-wins conflict handling, disconnect and slot takeover, and direct-IP remote hosting readiness. *(Completes live Stage 1 — Ground.)* |
 | **Phase 6** | Tower operations & core airborne simulation | Planned | `.lnmperf` performance engine (embedded A320, B737, C172 + local import + wake-turbulence fallback; `GS = TAS`), runway ops, airborne heading/altitude/speed commands, and VFR traffic patterns. *(Stage 2 — Tower.)* |
-| **Phase 7** | Approach & procedure flying | Planned | Parsing and flying IVAO sector SIDs and STARs, approach procedures, terminal radar layers, and approach workflows. *(Stage 3 — Approach.)* |
+| **Phase 7** | Approach & procedure flying | Planned | Parsing and flying sector SIDs and STARs, approach procedures, terminal radar layers, and approach workflows. *(Stage 3 — Approach.)* |
 | **Phase 8** | Area control | Planned | En-route FIR/airway rendering, high-altitude cruise and flight levels, sector handoffs, and larger-traffic ergonomics. *(Stage 4 — Area Control.)* |
 | **Phase 9** | Persistence, recovery & movement replay | Planned | Low-priority durable movement history and session persistence, crash recovery on host restart, preserved recordings after session end, and movement replay. |
 | **Phase 10 (Interlude)** | Dedicated self-hostable server & observers | Planned *(parallelizable)* | Standalone self-hostable server binary (joining without exposing an instructor's IP) and up to four observers. Can be executed in parallel with other phases once live sessions are established. |
@@ -32,7 +32,7 @@ Each phase maps to a GitHub **Epic** and builds incrementally through the five c
 
 ## Workspace Structure
 
-- [`crates/atc-client`](crates/atc-client/) — GPUI desktop application (Aurora sector parser, 2D sector viewer, in-app host, client state and network adapters).
+- [`crates/atc-client`](crates/atc-client/) — GPUI desktop application (sector parser, 2D sector viewer, in-app host, client state and network adapters).
 - [`crates/atc-server`](crates/atc-server/) — Axum HTTP/WebSocket session server, authentication, and authoritative simulation state.
 - [`crates/atc-shared`](crates/atc-shared/) — Protocol and domain types shared by client and server.
 - [`crates/atc-test-support`](crates/atc-test-support/) — Reusable loopback `TestServer`, `TestClient`, and test fixtures.
@@ -45,10 +45,10 @@ Requires the Rust toolchain pinned in [rust-toolchain.toml](rust-toolchain.toml)
 # Build the workspace
 cargo build --workspace --locked
 
-# Launch the GPUI desktop app (optionally pass a local Aurora .isc sector and scenario TOML)
+# Launch the GPUI desktop app (optionally pass a local .isc sector and scenario TOML)
 cargo run --locked -p atc-client
-cargo run --locked -p atc-client -- ukbu-aurora/UKBU.isc
-cargo run --locked -p atc-client -- ukbu-aurora/UKBU.isc --scenario docs/scenarios/ukbb-ground-sample.toml
+cargo run --locked -p atc-client -- ukbu-sector/UKBU.isc
+cargo run --locked -p atc-client -- ukbu-sector/UKBU.isc --scenario docs/scenarios/ukbb-ground-sample.toml
 
 # Run tests and lints
 cargo test --workspace --locked
@@ -57,7 +57,7 @@ cargo clippy --workspace --all-targets --locked
 
 ### Ground anchors
 
-Put an `anchors/<ICAO>.toml` file beside the Aurora sector's `.isc` manifest, using the uppercase airport ICAO in the filename. Copy [the UKBB anchor file](docs/anchors/UKBB.toml) to `ukbu-aurora/anchors/UKBB.toml` and open `ukbu-aurora/UKBU.isc` to see the full set of stands and holding positions from that sector package.
+Put an `anchors/<ICAO>.toml` file beside the sector's `.isc` manifest, using the uppercase airport ICAO in the filename. Copy [the UKBB anchor file](docs/anchors/UKBB.toml) to `ukbu-sector/anchors/UKBB.toml` and open `ukbu-sector/UKBU.isc` to see the full set of stands and holding positions from that sector package.
 
 Each `[[anchors]]` entry places a named point at WGS84 decimal-degree `lat` and `lon`. IDs must be unique within the airfield, ignoring ASCII case. Use points at stands, runway holding positions, and other holding points. In the instructor view, hover over a point to highlight it and read its ID.
 
