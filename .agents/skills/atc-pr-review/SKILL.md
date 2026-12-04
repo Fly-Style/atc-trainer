@@ -1,6 +1,6 @@
 ---
 name: atc-pr-review
-description: Strict pre-PR Rust review for atc-trainer covering memory layout, serialization, dynamic allocations, Tokio concurrency, error handling, arbitrary-sector compatibility, and Cargo dependencies. Use before creating or updating a pull request, or when asked for a strict Rust audit or optimization pass.
+description: Strict pre-PR Rust review for atc-trainer covering memory layout, serialization, dynamic allocations, Tokio concurrency, error handling, arbitrary-sector compatibility, Cargo dependencies, and client architecture alignment. Use before creating or updating a pull request, or when asked for a strict Rust audit or optimization pass.
 ---
 
 # ATC Trainer Pre-PR Review
@@ -10,7 +10,7 @@ Run this review on every branch before creating a PR. Apply every rule to all ch
 ## Workflow
 
 1. **Scope the diff**: Inspect `git diff` (and untracked files) against the base branch; list all modified crates and `Cargo.toml` files.
-2. **Audit against the review checklist**: Check every modified file against all five pillars below. Record each concrete violation with file and line.
+2. **Audit against the review checklist**: Check every modified file against all six pillars below. Record each concrete violation with file and line.
 3. **Apply surgical fixes**: Fix violations surgically. Preserve public contracts and existing decoder behavior, including when omitting fields from serialized payloads. Follow the functional testing rule in `AGENTS.md` when adding coverage.
 4. **Pass the verification gate**: Run every command in the gate below; resolve all failures and warnings before creating the PR.
 
@@ -48,6 +48,13 @@ Run this review on every branch before creating a PR. Apply every rule to all ch
 - Keep Cargo feature flags minimal (enable only features directly used; disable default features when serialization/macros/runtime extras are unused).
 - Refresh `Cargo.lock` whenever `Cargo.toml` changes so `--locked` commands stay green.
 
+### 6. Client Architecture Alignment (`atc-client`)
+- When the diff touches `crates/atc-client/`, read `docs/superpowers/specs/client-architecture.md` and audit against its three-layer split (**Functional Core**, **Imperative GPUI Shell**, **Dumb GPUI Views**).
+- **Functional Core purity**: Keep state transitions, role guards, protocol command construction (`TrainerCommand`/`StudentCommand`), hit-test arbitration, and view-model projections in pure Rust functions/types free of `gpui::Context`, `Window`, `App`, `Entity`, `IntoElement`, `tokio`, or I/O, covered by plain `#[test]` unit tests.
+- **Thin GPUI Shell**: Confine GPUI `Entity` coordinators to bridging UI events/hit-tests to the core, executing returned effects (WS, HTTP, host, OS dialogs, clipboard), holding GPUI-only state (`FocusHandle`, `ScrollHandle`, `TextInput`, `canvas_bounds`, `TrafficLayout`, drag gestures), and calling `cx.notify()`.
+- **Dumb Views**: Verify `Render` / `RenderOnce` views and inline GPUI closures (`.on_click`, `.on_mouse_down_out`, etc.) only render read-only view-model props and forward semantic intents/callbacks — never construct protocol commands, embed role/state-machine branching, mutate workflow state directly, or perform I/O.
+- **Explicit state & incremental compliance**: Prefer explicit role/mode enums over new `is_student` / `student.is_some()` boolean checks. New client features must follow the three-layer split from day one; edits to legacy `sector_viewer.rs` modules must not deepen view/controller coupling or add business logic to render paths.
+
 ## Verification Gate
 
 All four checks must pass with zero warnings before creating a PR:
@@ -59,4 +66,4 @@ cargo clippy --workspace --lib --bins --locked -- -D clippy::unwrap_used -D clip
 cargo test --workspace --locked
 ```
 
-Completion criterion: every modified file audited against all five pillars, all concrete findings fixed, and all four verification commands green (zero warnings, zero test failures).
+Completion criterion: every modified file audited against all six pillars, all concrete findings fixed, and all four verification commands green (zero warnings, zero test failures).

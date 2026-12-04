@@ -5,7 +5,7 @@
 - `crates/atc-client/` contains the GPUI desktop app. The sector viewer is in `src/sector_viewer.rs`, the Aurora parser is in `src/aurora.rs`, and the client state and network adapters are in `src/core/`.
 - `crates/atc-server/` owns the Axum HTTP and WebSocket endpoints, authentication, and session state. Put protocol types shared by the client and server in `crates/atc-shared/`.
 - `crates/atc-test-support/` provides reusable server, client, and fixture helpers. Integration tests live in `crates/atc-server/tests/` and `crates/atc-client/tests/`.
-- `docs/` contains the [design specification](docs/superpowers/specs/design-doc.md), screenshots, and `scenario-gnd-36-medium.toml`. The local `ukbu-aurora/` checkout contains sector data when available.
+- `docs/` contains the [design specification](docs/superpowers/specs/design-doc.md), [client architecture](docs/superpowers/specs/client-architecture.md), screenshots, and `scenario-gnd-36-medium.toml`. The local `ukbu-aurora/` checkout contains sector data when available.
 
 ## Development Workflow
 
@@ -25,6 +25,8 @@ Run these commands from the repository root with the toolchain pinned in `rust-t
 Use four-space indentation and rustfmt defaults. Use `snake_case` for modules, functions, and variables, and `UpperCamelCase` for types and enum variants. Keep formatting edits scoped to the code you change. Run `cargo clippy --workspace --all-targets --locked` to lint the workspace.
 
 Apply `rust-best-practices` to Rust changes and `rust-async-patterns` to Tokio work. Keep blocking work off Tokio workers, release locks before awaiting, and handle cancellation.
+
+When adding or refactoring `crates/atc-client/` UI, interaction, or session code, read [client-architecture.md](docs/superpowers/specs/client-architecture.md) and follow its three-layer split: keep state machines, role guards, command builders, and view-model projections in a pure, unit-testable Functional Core; isolate async/runtime and GPUI handles in a thin Shell; and keep `Render` views dumb.
 
 ## Testing
 
