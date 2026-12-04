@@ -1,9 +1,15 @@
-pub(crate) use crate::core::anchors::{ANCHOR_HOVERED, MAP, TEXT};
 use gpui::{div, prelude::*, px, rgb, SharedString};
+
+pub(crate) const MAP: u32 = 0x0a_0b_0b;
 pub(crate) const PANEL: u32 = 0x17_1a_1b;
 pub(crate) const BORDER: u32 = 0x33_38_39;
+pub(crate) const TEXT: u32 = 0xe0_e4_e1;
 pub(crate) const MUTED: u32 = 0xa3_ad_aa;
 pub(crate) const SELECTED: u32 = 0x29_44_3b;
+pub(crate) const ANCHOR_STANDARD: u32 = 0x79_b6_b4;
+pub(crate) const ANCHOR_MAIN: u32 = 0x5e_c6_e8;
+pub(crate) const ANCHOR_HOVERED: u32 = 0xff_c1_5c;
+pub(crate) const ANCHOR_DIMMED: u32 = 0x42_50_50;
 pub(crate) const AIRCRAFT_SELECTED: u32 = 0x71_da_a1;
 pub(crate) fn error_banner(error: SharedString) -> impl IntoElement {
     div()

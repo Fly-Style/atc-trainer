@@ -21,7 +21,7 @@ Run this review on every branch before creating a PR. Apply every rule to all ch
 - Store immutable shared identifiers as `Arc<str>` with `Borrow<str>` / `AsRef<str>` so clones are O(1) and map lookups accept `&str` without allocating.
 - Wrap shared broadcast payloads in `Arc<T>` (`broadcast::Sender<Arc<ServerEvent>>`) to avoid per-subscriber deep clones.
 - Use `RwLock` (not `Mutex`) for read-heavy shared maps (`TokenStore`, `SessionRegistry`) and maintain O(1) secondary indices instead of scanning inner locks.
-- Box large enum variants (`ServerEvent`, `TrainerCommand`, `AppCommand`) to keep stack/channel footprints small while preserving flat serde wire formats.
+- Box large enum variants (`ServerEvent`, `TrainerCommand`, `WorkspaceIntent`, `WorkspaceEffect`) to keep stack/channel footprints small while preserving flat serde wire formats.
 - Release mutex guards before `.await`, logging, broadcasting, or acquiring another lock; use RAII `Drop` guards for connection/resource cleanup and `oneshot` for single-use cancellation.
 - Cap worker threads explicitly on embedded Tokio runtimes (`host.rs`, `shell/mod.rs`).
 

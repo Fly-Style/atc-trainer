@@ -15,7 +15,10 @@ use tokio::sync::oneshot;
 use crate::{
     core::{
         traffic::TrafficLayout,
-        workspace::{FileKind, HostStartedPayload, WorkspaceEffect, WorkspaceIntent},
+        workspace::{
+            ConnectWebSocketEffect, FileKind, HostStartedPayload, StartHostEffect, WorkspaceEffect,
+            WorkspaceIntent,
+        },
     },
     host, sector,
     transport::{
@@ -67,7 +70,9 @@ impl WorkspaceController {
                             path.display()
                         ));
                     }
-                    sector::load(&path).map_err(|error| error.to_string())
+                    sector::load(&path)
+                        .map(Box::new)
+                        .map_err(|error| error.to_string())
                 });
                 cx.spawn(async move |this, cx| {
                     let result = load.await;
@@ -82,6 +87,7 @@ impl WorkspaceController {
                     let file = ScenarioFile::from_path(path).map_err(|error| error.to_string())?;
                     sector
                         .resolve_scenario(&file)
+                        .map(|(airport, resolved)| (airport, Box::new(resolved)))
                         .map_err(|error| error.to_string())
                 });
                 cx.spawn(async move |this, cx| {
@@ -92,11 +98,12 @@ impl WorkspaceController {
                 })
                 .detach();
             }
-            Effect::StartHost {
-                identity,
-                scenario,
-                anchors,
-            } => {
+            Effect::StartHost(start) => {
+                let StartHostEffect {
+                    identity,
+                    scenario,
+                    anchors,
+                } = *start;
                 Self::start_host(identity, scenario, anchors, cx);
             }
             Effect::JoinStudent {
@@ -105,12 +112,15 @@ impl WorkspaceController {
             } => {
                 self.join_student(address, invitation, window, cx);
             }
-            Effect::ConnectWebSocket {
-                address,
-                token,
-                session_id,
-            } => self.connect_ws(address, token, session_id, cx),
-            Effect::SendTrainerCommand(command) => self.send_command(command, cx),
+            Effect::ConnectWebSocket(connect) => {
+                let ConnectWebSocketEffect {
+                    address,
+                    token,
+                    session_id,
+                } = *connect;
+                self.connect_ws(address, token, session_id, cx);
+            }
+            Effect::SendTrainerCommand(command) => self.send_command(*command, cx),
             Effect::CopyToClipboard(text) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
             }
@@ -131,6 +141,7 @@ impl WorkspaceController {
                     invitation,
                 });
             }
+            Effect::SubmitJoinForm => self.submit_join_inputs(window, cx),
             Effect::CloseJoinFormInputs => self.join_inputs = None,
             Effect::FocusWorkspace => {
                 if let Some(window) = window {
@@ -153,12 +164,12 @@ impl WorkspaceController {
         cx.spawn(async move |this, cx| {
             let result = match start.await {
                 Ok(ready) => match ready.await {
-                    Ok(Ok(info)) => Ok(HostStartedPayload {
+                    Ok(Ok(info)) => Ok(Box::new(HostStartedPayload {
                         address: info.address,
                         join_string: info.join_string,
                         session_id: info.session_id,
                         trainer_token: info.trainer_token.as_str().to_owned(),
-                    }),
+                    })),
                     Ok(Err(error)) => Err(format!("Could not start the session server. {error}")),
                     Err(_) => {
                         Err("The session server stopped before reporting its address.".into())
@@ -204,7 +215,8 @@ impl WorkspaceController {
         cx.spawn_in(window, async move |this, cx| {
             let result = join
                 .await
-                .unwrap_or_else(|_| Err("The join request stopped unexpectedly.".into()));
+                .unwrap_or_else(|_| Err("The join request stopped unexpectedly.".into()))
+                .map(Box::new);
             let _ = this.update_in(cx, |controller, window, cx| {
                 controller.dispatch(Intent::JoinCompleted { address, result }, Some(window), cx);
             });
@@ -277,7 +289,11 @@ impl WorkspaceController {
                     while let Some(event) = events.recv().await {
                         if this
                             .update(cx, |controller, cx| {
-                                controller.dispatch(Intent::ServerEventReceived(event), None, cx);
+                                controller.dispatch(
+                                    Intent::ServerEventReceived(Box::new(event)),
+                                    None,
+                                    cx,
+                                );
                             })
                             .is_err()
                         {

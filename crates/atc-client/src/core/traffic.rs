@@ -1,12 +1,13 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 use atc_shared::{
     aircraft::{AircraftModel, AircraftState, LabelControlState},
     ids::AircraftId,
+    scenario::ResolvedScenario,
 };
 use gpui::{point, px, size, Bounds, Pixels, Point, Size};
 
-use super::silhouettes::SILHOUETTE_VERTEX_COUNT;
+use super::{session::CachedSession, silhouettes::SILHOUETTE_VERTEX_COUNT};
 use crate::sector::{self, Airport};
 
 /// Typography, padding, and interaction constants for aircraft labels (both roles).
@@ -450,9 +451,6 @@ impl LabelDrag {
     }
 }
 
-use super::session::CachedSession;
-use atc_shared::scenario::ResolvedScenario;
-use std::sync::Arc;
 pub(crate) enum TrafficSource {
     Session(Arc<CachedSession>),
     Scenario(Arc<ResolvedScenario>),

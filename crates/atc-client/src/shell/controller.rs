@@ -5,15 +5,14 @@ use std::{
 
 use atc_shared::ids::AircraftId;
 use gpui::{
-    div, prelude::*, px, rgb, Bounds, Context, FocusHandle, KeyDownEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollHandle, Task, Window,
+    div, prelude::*, rgb, Bounds, Context, FocusHandle, KeyDownEvent, MouseButton, Pixels, Point,
+    ScrollHandle, Task, Window,
 };
 
 use crate::{
     core::{
         anchors::visible_anchors,
         pushback::OutsideClickButton,
-        role::{ClientRole, StudentRoleState},
         traffic::{self, AircraftHit, LabelDrag, LabelInteractionOutcome, TrafficLayout},
         view_model::WorkspaceViewModel,
         workspace::{KeyCommand, WorkspaceConfig, WorkspaceIntent, WorkspaceState},
@@ -129,38 +128,36 @@ impl WorkspaceController {
                 }
             }
             UiEvent::SubmitJoin => {
-                let Some(inputs) = &self.join_inputs else {
-                    return;
-                };
-                Intent::SubmitJoin {
-                    address_result: host_address(inputs.address.read(cx).value()),
-                    raw_invitation: inputs.invitation.read(cx).value().to_owned(),
-                }
+                self.submit_join_inputs(Some(window), cx);
+                return;
             }
-            UiEvent::MapMouseDown(event) if event.button == MouseButton::Right => {
+            UiEvent::MapMouseDown {
+                position,
+                button: MouseButton::Right,
+            } => {
                 let aircraft_id =
                     self.traffic_layout
                         .borrow()
-                        .hit_test(event.position)
+                        .hit_test(position)
                         .map(|hit| match hit {
                             AircraftHit::Label(label) => label.aircraft_id.clone(),
                             AircraftHit::Silhouette(id) => id.clone(),
                         });
                 Intent::OpenAircraftMenu {
                     aircraft_id,
-                    anchor: event.position,
+                    anchor: position,
                 }
             }
-            UiEvent::MapMouseDown(event) => {
-                self.mouse_down_left(&event, window);
+            UiEvent::MapMouseDown { position, .. } => {
+                self.mouse_down_left(position, window);
                 return;
             }
-            UiEvent::MapMouseMove(event) => {
-                self.mouse_move(&event, cx);
+            UiEvent::MapMouseMove { position, dragging } => {
+                self.mouse_move(position, dragging, cx);
                 return;
             }
-            UiEvent::MapMouseUp(event) => {
-                self.mouse_up_left(&event, cx);
+            UiEvent::MapMouseUp { position } => {
+                self.mouse_up_left(position, cx);
                 return;
             }
             UiEvent::MapMouseUpOut => {
@@ -171,15 +168,14 @@ impl WorkspaceController {
                 cx.notify();
                 return;
             }
-            UiEvent::MapScrollWheel(event) => {
+            UiEvent::MapScrollWheel { position, delta_y } => {
                 if self.state.airport_bounds.is_none() {
                     return;
                 }
-                let cursor = event.position - map.origin;
-                let delta = f64::from(event.delta.pixel_delta(px(34.0)).y);
+                let cursor = position - map.origin;
                 cx.stop_propagation();
                 Intent::ZoomCamera {
-                    factor: (delta * 0.005).exp(),
+                    factor: (delta_y * 0.005).exp(),
                     cursor: [cursor.x.into(), cursor.y.into()],
                     map_bounds: map,
                 }
@@ -188,43 +184,56 @@ impl WorkspaceController {
         self.dispatch(intent, Some(window), cx);
     }
 
+    pub(super) fn submit_join_inputs(
+        &mut self,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(inputs) = &self.join_inputs else {
+            return;
+        };
+        let intent = WorkspaceIntent::SubmitJoin {
+            address_result: host_address(inputs.address.read(cx).value()),
+            raw_invitation: inputs.invitation.read(cx).value().to_owned(),
+        };
+        self.dispatch(intent, window, cx);
+    }
+
     fn picking_pushback(&self) -> bool {
         self.state
-            .role
+            .role()
             .instructor()
             .is_some_and(|role| role.interaction.pushback_selection().is_some())
     }
 
-    fn mouse_down_left(&mut self, event: &MouseDownEvent, window: &mut Window) {
+    fn mouse_down_left(&mut self, position: Point<Pixels>, window: &mut Window) {
         self.focus.focus(window);
         self.cancel_map_press();
         if self.picking_pushback() {
             self.map_press = Some(MapPress {
-                start: event.position,
+                start: position,
                 last_pan: None,
                 aircraft: None,
             });
             return;
         }
         let layout = self.traffic_layout.borrow();
-        match layout.hit_test(event.position) {
+        match layout.hit_test(position) {
             Some(AircraftHit::Label(label)) => {
                 let offset = label.bounds.origin - label.aircraft_center;
                 self.label_drag = Some(LabelDrag::begin(
                     label.aircraft_id.clone(),
-                    event.position,
+                    position,
                     [offset.x.into(), offset.y.into()],
                 ));
             }
             hit if self.state.airport_bounds.is_some() => {
                 let aircraft = match hit {
-                    Some(AircraftHit::Silhouette(id)) if self.state.role.instructor().is_some() => {
-                        Some(id.clone())
-                    }
+                    Some(AircraftHit::Silhouette(id)) => Some(id.clone()),
                     _ => None,
                 };
                 self.map_press = Some(MapPress {
-                    start: event.position,
+                    start: position,
                     last_pan: None,
                     aircraft,
                 });
@@ -233,10 +242,10 @@ impl WorkspaceController {
         }
     }
 
-    fn mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
-        if !event.dragging() {
+    fn mouse_move(&mut self, position: Point<Pixels>, dragging: bool, cx: &mut Context<Self>) {
+        if !dragging {
             self.cancel_map_press();
-            if !visible_anchors(self.state.airport(), &self.state.role).is_empty() {
+            if !visible_anchors(self.state.airport(), self.state.role()).is_empty() {
                 cx.notify();
             }
             return;
@@ -244,7 +253,7 @@ impl WorkspaceController {
         if let Some(drag) = &mut self.label_drag {
             if drag
                 .update(
-                    event.position,
+                    position,
                     &mut self.traffic_layout.borrow_mut().label_offsets,
                 )
                 .is_some()
@@ -254,14 +263,9 @@ impl WorkspaceController {
             return;
         }
         if let Some(press) = &mut self.map_press {
-            if press.last_pan.is_some()
-                || traffic::crossed_drag_threshold(press.start, event.position)
-            {
-                let previous = press
-                    .last_pan
-                    .replace(event.position)
-                    .unwrap_or(press.start);
-                let delta = event.position - previous;
+            if press.last_pan.is_some() || traffic::crossed_drag_threshold(press.start, position) {
+                let previous = press.last_pan.replace(position).unwrap_or(press.start);
+                let delta = position - previous;
                 self.dispatch(
                     WorkspaceIntent::PanCamera {
                         delta: [delta.x.into(), delta.y.into()],
@@ -274,11 +278,11 @@ impl WorkspaceController {
         }
     }
 
-    fn mouse_up_left(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) {
+    fn mouse_up_left(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
         if let Some(mut drag) = self.label_drag.take() {
             if drag
                 .update(
-                    event.position,
+                    position,
                     &mut self.traffic_layout.borrow_mut().label_offsets,
                 )
                 .is_some()
@@ -289,14 +293,12 @@ impl WorkspaceController {
                 self.dispatch(WorkspaceIntent::SelectAircraft(Some(id)), None, cx);
             }
         } else if let Some(press) = self.map_press.take() {
-            if press.last_pan.is_none()
-                && !traffic::crossed_drag_threshold(press.start, event.position)
-            {
+            if press.last_pan.is_none() && !traffic::crossed_drag_threshold(press.start, position) {
                 let intent = if self.picking_pushback() {
                     WorkspaceIntent::ClickPushbackMap {
                         hit_anchor: self
                             .state
-                            .pushback_anchor_at(event.position, self.canvas_bounds.get()),
+                            .pushback_anchor_at(position, self.canvas_bounds.get()),
                     }
                 } else {
                     WorkspaceIntent::SelectAircraft(press.aircraft)
@@ -313,30 +315,24 @@ impl WorkspaceController {
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
-        if matches!(
-            self.state.role,
-            ClientRole::Student(StudentRoleState::JoinForm)
-        ) && key.key == "enter"
-        {
-            self.handle_ui_event(UiEvent::SubmitJoin, window, cx);
-            return;
-        }
-        let command = if key.key == "escape" {
-            KeyCommand::Escape
-        } else {
-            if key.modifiers.control || key.modifiers.platform || key.modifiers.alt {
-                return;
-            }
-            match (key.modifiers.shift, key.key.as_str()) {
-                (true, "left") => KeyCommand::Pan([30.0, 0.0]),
-                (true, "right") => KeyCommand::Pan([-30.0, 0.0]),
-                (true, "up") => KeyCommand::Pan([0.0, 30.0]),
-                (true, "down") => KeyCommand::Pan([0.0, -30.0]),
-                _ => match key.key_char.as_deref().unwrap_or(&key.key) {
-                    "+" | "=" => KeyCommand::Zoom(1.25),
-                    "-" => KeyCommand::Zoom(0.8),
-                    _ => return,
-                },
+        let command = match key.key.as_str() {
+            "enter" => KeyCommand::Enter,
+            "escape" => KeyCommand::Escape,
+            _ => {
+                if key.modifiers.control || key.modifiers.platform || key.modifiers.alt {
+                    return;
+                }
+                match (key.modifiers.shift, key.key.as_str()) {
+                    (true, "left") => KeyCommand::Pan([30.0, 0.0]),
+                    (true, "right") => KeyCommand::Pan([-30.0, 0.0]),
+                    (true, "up") => KeyCommand::Pan([0.0, 30.0]),
+                    (true, "down") => KeyCommand::Pan([0.0, -30.0]),
+                    _ => match key.key_char.as_deref().unwrap_or(&key.key) {
+                        "+" | "=" => KeyCommand::Zoom(1.25),
+                        "-" => KeyCommand::Zoom(0.8),
+                        _ => return,
+                    },
+                }
             }
         };
         self.dispatch(

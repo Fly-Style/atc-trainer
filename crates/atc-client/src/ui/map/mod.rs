@@ -4,7 +4,7 @@ mod anchors;
 
 use std::sync::Arc;
 
-use gpui::{canvas, div, prelude::*, rgb, MouseButton};
+use gpui::{canvas, div, prelude::*, px, rgb, MouseButton};
 
 use crate::core::{
     anchors::{airport_anchors, AnchorPaintMode},
@@ -35,12 +35,28 @@ pub(super) fn render_map_area(
         .overflow_hidden()
         .on_mouse_down(MouseButton::Left, {
             let dispatch = dispatch.clone();
-            move |event, window, cx| dispatch.emit(UiEvent::MapMouseDown(event.clone()), window, cx)
+            move |event, window, cx| {
+                dispatch.emit(
+                    UiEvent::MapMouseDown {
+                        position: event.position,
+                        button: event.button,
+                    },
+                    window,
+                    cx,
+                );
+            }
         })
         .when(props.chrome.allow_aircraft_menu, |map| {
             let dispatch = dispatch.clone();
             map.on_mouse_down(MouseButton::Right, move |event, window, cx| {
-                dispatch.emit(UiEvent::MapMouseDown(event.clone()), window, cx);
+                dispatch.emit(
+                    UiEvent::MapMouseDown {
+                        position: event.position,
+                        button: event.button,
+                    },
+                    window,
+                    cx,
+                );
             })
         })
         .when(props.chrome.picking_pushback, |map| {
@@ -51,7 +67,15 @@ pub(super) fn render_map_area(
         })
         .on_mouse_up(MouseButton::Left, {
             let dispatch = dispatch.clone();
-            move |event, window, cx| dispatch.emit(UiEvent::MapMouseUp(event.clone()), window, cx)
+            move |event, window, cx| {
+                dispatch.emit(
+                    UiEvent::MapMouseUp {
+                        position: event.position,
+                    },
+                    window,
+                    cx,
+                );
+            }
         })
         .on_mouse_up_out(MouseButton::Left, {
             let dispatch = dispatch.clone();
@@ -59,7 +83,16 @@ pub(super) fn render_map_area(
         })
         .on_mouse_move({
             let dispatch = dispatch.clone();
-            move |event, window, cx| dispatch.emit(UiEvent::MapMouseMove(event.clone()), window, cx)
+            move |event, window, cx| {
+                dispatch.emit(
+                    UiEvent::MapMouseMove {
+                        position: event.position,
+                        dragging: event.dragging(),
+                    },
+                    window,
+                    cx,
+                );
+            }
         })
         .when(props.chrome.anchors_visible, |map| {
             let dispatch = dispatch.clone();
@@ -68,7 +101,14 @@ pub(super) fn render_map_area(
         .on_scroll_wheel({
             let dispatch = dispatch.clone();
             move |event, window, cx| {
-                dispatch.emit(UiEvent::MapScrollWheel(event.clone()), window, cx);
+                dispatch.emit(
+                    UiEvent::MapScrollWheel {
+                        position: event.position,
+                        delta_y: f64::from(event.delta.pixel_delta(px(34.0)).y),
+                    },
+                    window,
+                    cx,
+                );
             }
         })
         .child(canvas)

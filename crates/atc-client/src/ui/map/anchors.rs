@@ -1,10 +1,12 @@
 use super::aircraft::paint_closed_polygon;
-use crate::ui::theme::{ANCHOR_HOVERED, PANEL, TEXT};
+use crate::ui::theme::{
+    ANCHOR_DIMMED, ANCHOR_HOVERED, ANCHOR_MAIN, ANCHOR_STANDARD, MAP, PANEL, TEXT,
+};
 use crate::{
     core::{
         anchors::{
             anchor_marker_style, anchor_tooltip, map_anchor_at, supports_pushback, AnchorFilter,
-            AnchorMarkerShape, AnchorMarkerStyle, AnchorPaintMode,
+            AnchorMarkerShape, AnchorMarkerStyle, AnchorPaintMode, AnchorStroke, AnchorTone,
         },
         traffic::{dot_bounds, label_placement},
     },
@@ -113,7 +115,25 @@ pub(super) fn paint_anchors(
     }
 }
 
+const fn anchor_tone_rgb(tone: AnchorTone) -> u32 {
+    match tone {
+        AnchorTone::Standard => ANCHOR_STANDARD,
+        AnchorTone::Main => ANCHOR_MAIN,
+        AnchorTone::Hovered => ANCHOR_HOVERED,
+        AnchorTone::Dimmed => ANCHOR_DIMMED,
+    }
+}
+
+const fn anchor_stroke_rgb(stroke: AnchorStroke) -> u32 {
+    match stroke {
+        AnchorStroke::Map => MAP,
+        AnchorStroke::Highlight => TEXT,
+    }
+}
+
 fn paint_anchor_marker(center: Point<Pixels>, style: AnchorMarkerStyle, window: &mut Window) {
+    let color_rgb = anchor_tone_rgb(style.tone);
+    let stroke_rgb = anchor_stroke_rgb(style.stroke);
     match style.shape {
         AnchorMarkerShape::Circle => {
             let radius = px(if style.enlarged {
@@ -121,7 +141,7 @@ fn paint_anchor_marker(center: Point<Pixels>, style: AnchorMarkerStyle, window: 
             } else {
                 ANCHOR_RADIUS
             });
-            paint_anchor_dot(center, radius, style.color_rgb, style.stroke_rgb, window);
+            paint_anchor_dot(center, radius, color_rgb, stroke_rgb, window);
         }
         AnchorMarkerShape::Diamond => {
             let radius = px(if style.enlarged {
@@ -135,11 +155,15 @@ fn paint_anchor_marker(center: Point<Pixels>, style: AnchorMarkerStyle, window: 
                 center + point(px(0.0), radius),
                 center + point(-radius, px(0.0)),
             ];
-            let stroke_width = px(if style.stroke_rgb == TEXT { 1.5 } else { 1.0 });
+            let stroke_width = px(if style.stroke == AnchorStroke::Highlight {
+                1.5
+            } else {
+                1.0
+            });
             paint_closed_polygon(
                 &diamond,
-                rgb(style.color_rgb),
-                rgb(style.stroke_rgb),
+                rgb(color_rgb),
+                rgb(stroke_rgb),
                 stroke_width,
                 window,
             );

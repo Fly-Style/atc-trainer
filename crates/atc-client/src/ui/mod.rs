@@ -4,8 +4,8 @@ use std::{
 };
 
 use gpui::{
-    div, prelude::*, App, Bounds, ClickEvent, Entity, EntityId, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollHandle, ScrollWheelEvent, Window,
+    div, prelude::*, App, Bounds, ClickEvent, Entity, EntityId, MouseButton, Pixels, Point,
+    ScrollHandle, Window,
 };
 
 use crate::core::{
@@ -23,7 +23,7 @@ pub(crate) mod text_input;
 pub(crate) mod theme;
 mod toolbar;
 
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 pub(crate) enum UiEvent {
     OpenSector,
     LoadScenario,
@@ -36,11 +36,22 @@ pub(crate) enum UiEvent {
     SubmitJoin,
     CopyAddress,
     CopyInvitation,
-    MapMouseDown(MouseDownEvent),
-    MapMouseMove(MouseMoveEvent),
-    MapMouseUp(MouseUpEvent),
+    MapMouseDown {
+        position: Point<Pixels>,
+        button: MouseButton,
+    },
+    MapMouseMove {
+        position: Point<Pixels>,
+        dragging: bool,
+    },
+    MapMouseUp {
+        position: Point<Pixels>,
+    },
     MapMouseUpOut,
-    MapScrollWheel(ScrollWheelEvent),
+    MapScrollWheel {
+        position: Point<Pixels>,
+        delta_y: f64,
+    },
     MapHoverChanged,
     CancelPushback,
     DismissAircraftMenu,
@@ -71,7 +82,7 @@ impl UiDispatcher {
 
     fn callback(&self, event: UiEvent) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
         let dispatch = self.clone();
-        move |_, window, cx| dispatch.emit(event.clone(), window, cx)
+        move |_, window, cx| dispatch.emit(event, window, cx)
     }
 }
 

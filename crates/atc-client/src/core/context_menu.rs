@@ -23,7 +23,7 @@ pub enum MenuAction {
     Shutdown,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct MenuRow {
     pub label: &'static str,
     pub action: Option<MenuAction>,
@@ -168,6 +168,7 @@ const fn ground_state_label(state: GroundState) -> &'static str {
     }
 }
 
+#[derive(Debug)]
 pub(crate) struct ContextMenuProps {
     pub bounds: Bounds<Pixels>,
     pub header: SharedString,

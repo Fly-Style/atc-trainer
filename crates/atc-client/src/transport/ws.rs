@@ -1,6 +1,8 @@
 //! WebSocket adapter: connect to `/api/v1/ws`, decode envelopes into
 //! [`ServerEvent`]s, and forward them to the caller on a Tokio channel.
 
+use std::time::Duration;
+
 use atc_shared::ids::SessionId;
 use atc_shared::protocol::{ClientEvent, OutgoingWsEnvelope, ServerEvent, WsEnvelope};
 use futures_util::{SinkExt, StreamExt};
@@ -105,7 +107,7 @@ pub async fn open(
                 }
             }
         }
-        let _ = sink.close().await;
+        let _ = tokio::time::timeout(Duration::from_secs(2), sink.close()).await;
     });
     Ok(WsSession {
         events: rx,
@@ -133,9 +135,7 @@ const fn client_event_type(event: &ClientEvent) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
-    use super::{open, SessionId, StreamExt, WsMessage, WsSession};
+    use super::{open, Duration, SessionId, StreamExt, WsMessage, WsSession};
 
     #[tokio::test]
     async fn dropping_the_command_sender_closes_the_session_socket() {

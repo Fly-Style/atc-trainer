@@ -34,7 +34,7 @@ pub enum HostingState {
     Hosting(HostedInvitation),
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct InstructorRoleState {
     pub interaction: InstructorInteraction,
     pub hosting: HostingState,
@@ -42,6 +42,7 @@ pub struct InstructorRoleState {
     pub scenario: Option<Arc<ResolvedScenario>>,
 }
 
+#[derive(Debug)]
 pub enum StudentRoleState {
     JoinForm,
     Admitted {
@@ -50,6 +51,7 @@ pub enum StudentRoleState {
     },
 }
 
+#[derive(Debug)]
 pub enum ClientRole {
     Instructor(InstructorRoleState),
     Student(StudentRoleState),

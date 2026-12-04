@@ -229,6 +229,7 @@ impl InstructorInteraction {
     }
 }
 
+#[derive(Debug)]
 pub(crate) struct PushbackPopoverProps<'a> {
     pub bounds: Bounds<Pixels>,
     pub header: SharedString,

@@ -101,23 +101,23 @@ pub(crate) struct WorkspaceViewModel<'a> {
 
 impl<'a> WorkspaceViewModel<'a> {
     pub(crate) fn project(state: &'a WorkspaceState, map: Bounds<Pixels>) -> Self {
-        let error = state.error.clone();
+        let error = state.error().cloned();
         let file_name = state.sector.as_ref().map(|(name, _)| name);
         let student = state.joined_student();
-        let busy = state.pending_op.is_some();
+        let busy = state.pending_op().is_some();
         if let Some(screen) = join_screen(state, file_name, student.is_some(), busy) {
             return Self {
                 screen: ScreenViewModel::Join(screen),
                 error,
             };
         }
-        let instructor = state.role.instructor();
+        let instructor = state.role().instructor();
         let interaction = instructor.map(|role| &role.interaction);
         let local = instructor.is_some_and(|role| matches!(role.hosting, HostingState::Local));
         let selected_aircraft =
             interaction.and_then(|interaction| interaction.selected_aircraft.as_ref());
         let airport = state.airport();
-        let anchors = visible_anchors(airport, &state.role);
+        let anchors = visible_anchors(airport, state.role());
         let picking_pushback =
             interaction.is_some_and(|interaction| interaction.pushback_selection().is_some());
         let target =
@@ -169,8 +169,8 @@ impl<'a> WorkspaceViewModel<'a> {
                     summary: &state.summary,
                 }),
                 status: file_name.map(|_| StatusBarProps {
-                    hint: status_bar_hint(&state.role),
-                    prompt: picking_prompt(&state.role, anchors.iter().any(supports_pushback)),
+                    hint: status_bar_hint(state.role()),
+                    prompt: picking_prompt(state.role(), anchors.iter().any(supports_pushback)),
                 }),
                 chrome: MapChromeProps {
                     airport,
@@ -223,7 +223,7 @@ fn join_screen(
     matching_sector: bool,
     busy: bool,
 ) -> Option<JoinScreenProps> {
-    match &state.role {
+    match state.role() {
         ClientRole::Student(StudentRoleState::JoinForm) => Some(JoinScreenProps::Form { busy }),
         ClientRole::Student(StudentRoleState::Admitted { admission, .. }) if !matching_sector => {
             let description = file_name.map_or_else(
@@ -291,7 +291,6 @@ mod tests {
             status_bar_hint(&instructor),
             "Left-click aircraft to select · Right-click aircraft for actions · Drag labels to reposition · Click anchors to append route · Drag to pan · Scroll to zoom"
         );
-        assert_eq!(picking_prompt(&student, true), None);
         assert_eq!(picking_prompt(&student, true), None);
         assert_eq!(picking_prompt(&instructor, true), None);
         for (mode, available, expected) in [

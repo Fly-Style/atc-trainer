@@ -1,11 +1,33 @@
-use atc_client::core::*;
-use atc_shared::ids::*;
-use atc_shared::protocol::{
-    AircraftEventPayload, AircraftRemovedPayload, HelloPayload, ServerEvent, SessionUpdatedPayload,
-    WsEnvelope,
+use atc_client::{
+    core::{
+        context_menu::MenuAction,
+        role::{ClientRole, HostingState, InteractionMode, PendingOp, StudentRoleState},
+        session::StreamState,
+        workspace::{
+            FileKind, KeyCommand, Transition, WorkspaceConfig, WorkspaceEffect, WorkspaceIntent,
+            WorkspaceState,
+        },
+        ws_base_from_http, CachedSession,
+    },
+    sector::{self, Sector},
 };
-use atc_shared::role::Role;
-use atc_shared::session::{SessionState, SessionStatus};
+use atc_shared::{
+    aircraft::{
+        AircraftOrigin, AircraftState, FlightPlan, FlightRuleType, MovementMode,
+        PhysicalAircraftState, SquawkMode, StudentAircraftState, StudentStatus,
+        WakeTurbulenceCategory,
+    },
+    ground::GroundState,
+    ids::{AircraftId, ConnectionId, PositionId, SectorId, SessionHash, SessionId, StudentToken},
+    protocol::{
+        AircraftEventPayload, AircraftRemovedPayload, CommandRejectedPayload, HelloPayload,
+        JoinStudentResponse, ServerEvent, SessionUpdatedPayload, TrainerCommand, WsEnvelope,
+    },
+    role::{Role, StudentPositionType},
+    scenario::ResolvedScenario,
+    session::{SessionState, SessionStatus},
+};
+use gpui::{point, px, Bounds};
 use time::OffsetDateTime;
 
 fn empty_snapshot() -> SessionState {
@@ -27,8 +49,7 @@ fn empty_snapshot() -> SessionState {
     }
 }
 
-fn sample_aircraft(id: &str, lon: f64, lat: f64) -> atc_shared::aircraft::AircraftState {
-    use atc_shared::aircraft::*;
+fn sample_aircraft(id: &str, lon: f64, lat: f64) -> AircraftState {
     AircraftState {
         aircraft_id: AircraftId::new(id),
         origin: AircraftOrigin::Manual,
@@ -52,7 +73,7 @@ fn sample_aircraft(id: &str, lon: f64, lat: f64) -> atc_shared::aircraft::Aircra
             squawk_mode: SquawkMode::Standby,
             squawk_code: None,
             stand_label: None,
-            ground_state: atc_shared::GroundState::New,
+            ground_state: GroundState::New,
             active_ground_route: Vec::new(),
             draft_ground_route: Vec::new(),
             active_pushback: None,
@@ -187,26 +208,6 @@ fn ws_base_from_http_converts_http_and_https_schemes() {
     assert!(ws_base_from_http("https:///").is_err());
 }
 
-use atc_client::{
-    core::{
-        context_menu::MenuAction,
-        role::{ClientRole, HostingState, InteractionMode, PendingOp, StudentRoleState},
-        session::StreamState,
-        workspace::{
-            FileKind, KeyCommand, Transition, WorkspaceConfig, WorkspaceEffect, WorkspaceIntent,
-            WorkspaceState,
-        },
-    },
-    sector::{self, Sector},
-};
-use atc_shared::{
-    ground::GroundState,
-    protocol::{CommandRejectedPayload, JoinStudentResponse, TrainerCommand},
-    role::StudentPositionType,
-    scenario::ResolvedScenario,
-};
-use gpui::{point, px, Bounds};
-
 fn sector_with_anchors(invalid: bool) -> Sector {
     let dir = tempfile::tempdir().unwrap();
     let include = dir.path().join("Include");
@@ -241,7 +242,7 @@ fn open_sector(workspace: &mut WorkspaceState, sector: Sector) -> Transition {
     ));
     workspace.apply(WorkspaceIntent::SectorLoaded {
         file_name: "test.isc".into(),
-        result: Ok(sector),
+        result: Ok(Box::new(sector)),
     })
 }
 
@@ -255,7 +256,7 @@ fn load_scenario(workspace: &mut WorkspaceState) -> Transition {
     aircraft.physical.ground_state = GroundState::Cleared;
     workspace.apply(WorkspaceIntent::ScenarioLoaded(Ok((
         1,
-        ResolvedScenario {
+        Box::new(ResolvedScenario {
             scenario_id: "test".into(),
             name: "Exercise".into(),
             sector: "test".into(),
@@ -264,7 +265,7 @@ fn load_scenario(workspace: &mut WorkspaceState) -> Transition {
             initial_active_runway: "18".into(),
             metar: String::new(),
             aircraft: vec![aircraft],
-        },
+        }),
     ))))
 }
 
@@ -279,16 +280,16 @@ fn hosting_uses_the_scenario_airport_and_rejects_a_broken_anchor_catalog() {
         if invalid {
             assert!(transition.effects.is_empty());
             assert!(workspace
-                .error
-                .as_deref()
+                .error()
+                .map(AsRef::as_ref)
                 .unwrap()
                 .starts_with("Could not load the session anchor catalog."));
             assert!(workspace.can_open());
         } else {
-            let [WorkspaceEffect::StartHost { anchors, .. }] = transition.effects.as_slice() else {
+            let [WorkspaceEffect::StartHost(start)] = transition.effects.as_slice() else {
                 panic!("expected hosting to start");
             };
-            assert_eq!(anchors.len(), 1);
+            assert_eq!(start.anchors.len(), 1);
             assert!(!workspace.can_open());
         }
     }
@@ -308,9 +309,9 @@ fn startup_auto_host_waits_for_the_sector() {
     assert!(transition
         .effects
         .iter()
-        .any(|effect| matches!(effect, WorkspaceEffect::StartHost { .. })));
+        .any(|effect| matches!(effect, WorkspaceEffect::StartHost(_))));
     assert!(
-        matches!(workspace.role, ClientRole::Instructor(ref instructor) if matches!(instructor.hosting, HostingState::Starting))
+        matches!(workspace.role(), ClientRole::Instructor(instructor) if matches!(instructor.hosting, HostingState::Starting))
     );
 }
 
@@ -318,14 +319,25 @@ fn startup_auto_host_waits_for_the_sector() {
 fn admitted_student_can_replace_mismatched_sector_and_never_emit_trainer_actions() {
     let mut workspace = WorkspaceState::new(WorkspaceConfig::default());
     assert!(workspace.can_open());
+    assert!(workspace
+        .apply(WorkspaceIntent::Key(KeyCommand::Enter, Bounds::default()))
+        .effects
+        .is_empty());
     workspace.apply(WorkspaceIntent::ShowJoinForm);
     assert!(!workspace.can_open());
+    assert!(matches!(
+        workspace
+            .apply(WorkspaceIntent::Key(KeyCommand::Enter, Bounds::default()))
+            .effects
+            .as_slice(),
+        [WorkspaceEffect::SubmitJoinForm]
+    ));
     let invalid = workspace.apply(WorkspaceIntent::SubmitJoin {
         address_result: Err("invalid"),
         raw_invitation: "invite".into(),
     });
     assert!(invalid.effects.is_empty());
-    assert_eq!(workspace.error.as_ref().map(AsRef::as_ref), Some("invalid"));
+    assert_eq!(workspace.error().map(AsRef::as_ref), Some("invalid"));
     let join = workspace.apply(WorkspaceIntent::SubmitJoin {
         address_result: Ok("http://localhost:3000".into()),
         raw_invitation: " invite ".into(),
@@ -334,11 +346,11 @@ fn admitted_student_can_replace_mismatched_sector_and_never_emit_trainer_actions
         matches!(join.effects.as_slice(), [WorkspaceEffect::JoinStudent { invitation, .. }] if invitation == "invite")
     );
     workspace.apply(WorkspaceIntent::Key(KeyCommand::Escape, Bounds::default()));
-    assert_eq!(workspace.pending_op, Some(PendingOp::JoiningSession));
+    assert_eq!(workspace.pending_op(), Some(PendingOp::JoiningSession));
     let sector = sector_with_anchors(false);
     let transition = workspace.apply(WorkspaceIntent::JoinCompleted {
         address: "http://localhost:3000".into(),
-        result: Ok(JoinStudentResponse {
+        result: Ok(Box::new(JoinStudentResponse {
             student_token: StudentToken::new("token"),
             session_id: SessionId::new("session"),
             position_id: PositionId::new("position"),
@@ -346,22 +358,22 @@ fn admitted_student_can_replace_mismatched_sector_and_never_emit_trainer_actions
             sector_id: sector.identity.sector_id.clone(),
             sector_name: sector.identity.name.clone(),
             airport_icao: Some("BBBB".into()),
-        }),
+        })),
     });
     assert!(matches!(
-        workspace.role,
+        workspace.role(),
         ClientRole::Student(StudentRoleState::Admitted { .. })
     ));
     assert!(transition
         .effects
         .iter()
-        .all(|effect| !matches!(effect, WorkspaceEffect::ConnectWebSocket { .. })));
+        .all(|effect| !matches!(effect, WorkspaceEffect::ConnectWebSocket(_))));
     assert!(workspace.can_open());
     assert!(workspace.joined_student().is_none());
 
     let transition = open_sector(&mut workspace, sector);
-    assert!(transition.effects.iter().any(|effect| matches!(effect, WorkspaceEffect::ConnectWebSocket { token, .. } if token == "token")));
-    assert_eq!(workspace.stream, StreamState::Connecting);
+    assert!(transition.effects.iter().any(|effect| matches!(effect, WorkspaceEffect::ConnectWebSocket(connect) if connect.token == "token")));
+    assert_eq!(workspace.stream(), StreamState::Connecting);
     assert!(!workspace.can_open());
     assert!(workspace.joined_student().is_some());
     for intent in [
@@ -405,7 +417,7 @@ fn escape_dismisses_heading_then_mode_then_selection() {
         hit_anchor: Some(0),
     });
     let interaction = |workspace: &WorkspaceState| {
-        let ClientRole::Instructor(instructor) = &workspace.role else {
+        let ClientRole::Instructor(instructor) = workspace.role() else {
             panic!("expected instructor");
         };
         (
@@ -442,11 +454,11 @@ fn workspace_handles_session_snapshots_and_command_rejections() {
     });
     assert!(
         workspace
-            .apply(WorkspaceIntent::ServerEventReceived(rejection))
+            .apply(WorkspaceIntent::ServerEventReceived(Box::new(rejection)))
             .changed
     );
     assert_eq!(
-        workspace.error.as_ref().map(AsRef::as_ref),
+        workspace.error().map(AsRef::as_ref),
         Some("Command rejected: Clearance is required before pushback.")
     );
     open_sector(&mut workspace, sector_with_anchors(false));
@@ -454,9 +466,9 @@ fn workspace_handles_session_snapshots_and_command_rejections() {
     let mut snapshot = empty_snapshot();
     snapshot.airport_icao = Some("BBBB".into());
     snapshot.aircraft.push(sample_aircraft("ac1", 0.0, 0.0));
-    let transition = workspace.apply(WorkspaceIntent::ServerEventReceived(
+    let transition = workspace.apply(WorkspaceIntent::ServerEventReceived(Box::new(
         ServerEvent::SessionState(Box::new(snapshot.clone())),
-    ));
+    )));
     assert!(transition
         .effects
         .iter()
@@ -466,15 +478,15 @@ fn workspace_handles_session_snapshots_and_command_rejections() {
     ))));
     snapshot.aircraft.clear();
     snapshot.airport_icao = Some("MISSING".into());
-    workspace.apply(WorkspaceIntent::ServerEventReceived(
+    workspace.apply(WorkspaceIntent::ServerEventReceived(Box::new(
         ServerEvent::SessionState(Box::new(snapshot)),
-    ));
+    )));
     assert!(workspace
-        .error
-        .as_deref()
+        .error()
+        .map(AsRef::as_ref)
         .unwrap()
         .contains("Session requires airport MISSING"));
-    let ClientRole::Instructor(instructor) = &workspace.role else {
+    let ClientRole::Instructor(instructor) = workspace.role() else {
         panic!("expected instructor");
     };
     assert!(instructor.interaction.selected_aircraft.is_none());
@@ -491,19 +503,25 @@ fn menu_refuses_a_stale_row_and_dispatches_a_current_command() {
         anchor: point(px(0.), px(0.)),
     };
     snapshot.aircraft.push(entry.clone());
-    workspace.apply(WorkspaceIntent::ServerEventReceived(
+    workspace.apply(WorkspaceIntent::ServerEventReceived(Box::new(
         ServerEvent::SessionState(Box::new(snapshot)),
-    ));
+    )));
     let clearance = || WorkspaceIntent::ChooseAircraftMenuAction(MenuAction::ClearanceReceived);
     assert!(!workspace.apply(clearance()).changed);
     workspace.apply(open());
-    assert!(matches!(workspace.apply(clearance()).effects.as_slice(),
-        [WorkspaceEffect::SendTrainerCommand(TrainerCommand::MarkClearanceReceived { aircraft_id })] if aircraft_id.as_str() == "ac1"));
+    assert!(matches!(
+        workspace.apply(clearance()).effects.as_slice(),
+        [WorkspaceEffect::SendTrainerCommand(command)]
+            if matches!(
+                command.as_ref(),
+                TrainerCommand::MarkClearanceReceived { aircraft_id } if aircraft_id.as_str() == "ac1"
+            )
+    ));
     workspace.apply(open());
     entry.physical.ground_state = GroundState::Cleared;
-    workspace.apply(WorkspaceIntent::ServerEventReceived(
+    workspace.apply(WorkspaceIntent::ServerEventReceived(Box::new(
         ServerEvent::AircraftUpdated(Box::new(AircraftEventPayload { aircraft: entry })),
-    ));
+    )));
     let stale = workspace.apply(clearance());
     assert!(stale.changed);
     assert!(stale.effects.is_empty());

@@ -24,7 +24,7 @@ use super::{
 };
 use crate::sector::{Airport, Sector};
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct WorkspaceConfig {
     pub pending_scenario: Option<PathBuf>,
     pub auto_host: bool,
@@ -35,11 +35,11 @@ pub struct WorkspaceState {
     pub(crate) selected: usize,
     pub(crate) airport_bounds: Option<MapBounds>,
     pub(crate) camera: SectorCamera,
-    pub role: ClientRole,
-    pub pending_op: Option<PendingOp>,
-    pub error: Option<SharedString>,
+    role: ClientRole,
+    pending_op: Option<PendingOp>,
+    error: Option<SharedString>,
     pub(crate) session: Option<Arc<CachedSession>>,
-    pub stream: StreamState,
+    stream: StreamState,
     pub(crate) summary: SharedString,
     pub(crate) anchor_error: Option<SharedString>,
     pub(crate) scenario_summary: Option<SharedString>,
@@ -48,19 +48,21 @@ pub struct WorkspaceState {
     suspended_scenario: Option<(Option<PathBuf>, Option<Arc<ResolvedScenario>>)>,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileKind {
     Sector,
     Scenario,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum KeyCommand {
+    Enter,
     Escape,
     Pan([f64; 2]),
     Zoom(f64),
 }
 
+#[derive(Debug)]
 pub struct HostStartedPayload {
     pub address: String,
     pub join_string: String,
@@ -68,6 +70,21 @@ pub struct HostStartedPayload {
     pub trainer_token: String,
 }
 
+#[derive(Debug)]
+pub struct StartHostEffect {
+    pub identity: SectorIdentity,
+    pub scenario: Option<Arc<ResolvedScenario>>,
+    pub anchors: Vec<GroundAnchor>,
+}
+
+#[derive(Debug)]
+pub struct ConnectWebSocketEffect {
+    pub address: String,
+    pub token: String,
+    pub session_id: SessionId,
+}
+
+#[derive(Debug)]
 pub enum WorkspaceIntent {
     OpenSectorRequested,
     LoadScenarioRequested,
@@ -78,9 +95,9 @@ pub enum WorkspaceIntent {
     },
     SectorLoaded {
         file_name: SharedString,
-        result: Result<Sector, String>,
+        result: Result<Box<Sector>, String>,
     },
-    ScenarioLoaded(Result<(usize, ResolvedScenario), String>),
+    ScenarioLoaded(Result<(usize, Box<ResolvedScenario>), String>),
     ClearScenario,
     SelectAirport(usize),
     NextAirport,
@@ -96,7 +113,7 @@ pub enum WorkspaceIntent {
         map_bounds: Bounds<Pixels>,
     },
     HostSessionRequested,
-    HostStarted(Result<HostStartedPayload, String>),
+    HostStarted(Result<Box<HostStartedPayload>, String>),
     ShowJoinForm,
     CloseJoinForm,
     SubmitJoin {
@@ -105,12 +122,12 @@ pub enum WorkspaceIntent {
     },
     JoinCompleted {
         address: String,
-        result: Result<JoinStudentResponse, String>,
+        result: Result<Box<JoinStudentResponse>, String>,
     },
     CopyHostAddress,
     CopyHostJoinString,
     WebSocketConnected,
-    ServerEventReceived(ServerEvent),
+    ServerEventReceived(Box<ServerEvent>),
     WebSocketDisconnected {
         error: Option<String>,
     },
@@ -138,41 +155,27 @@ pub enum WorkspaceIntent {
     Key(KeyCommand, Bounds<Pixels>),
 }
 
+#[derive(Debug)]
 pub enum WorkspaceEffect {
     PromptSectorFile,
     PromptScenarioFile,
-    LoadSector {
-        path: PathBuf,
-    },
-    LoadScenario {
-        path: PathBuf,
-        sector: Arc<Sector>,
-    },
-    StartHost {
-        identity: SectorIdentity,
-        scenario: Option<Arc<ResolvedScenario>>,
-        anchors: Vec<GroundAnchor>,
-    },
-    JoinStudent {
-        address: String,
-        invitation: String,
-    },
-    ConnectWebSocket {
-        address: String,
-        token: String,
-        session_id: SessionId,
-    },
-    SendTrainerCommand(TrainerCommand),
+    LoadSector { path: PathBuf },
+    LoadScenario { path: PathBuf, sector: Arc<Sector> },
+    StartHost(Box<StartHostEffect>),
+    JoinStudent { address: String, invitation: String },
+    ConnectWebSocket(Box<ConnectWebSocketEffect>),
+    SendTrainerCommand(Box<TrainerCommand>),
     CopyToClipboard(SharedString),
     ScrollAirportIntoView(usize),
     ResetTrafficLayout,
     CancelPointerGesture,
     OpenJoinFormInputs,
+    SubmitJoinForm,
     CloseJoinFormInputs,
     FocusWorkspace,
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct Transition {
     pub changed: bool,
     pub stop_propagation: bool,
@@ -201,6 +204,26 @@ impl WorkspaceState {
             anchor_error: None,
             scenario_summary: None,
         }
+    }
+
+    #[must_use]
+    pub const fn role(&self) -> &ClientRole {
+        &self.role
+    }
+
+    #[must_use]
+    pub const fn pending_op(&self) -> Option<PendingOp> {
+        self.pending_op
+    }
+
+    #[must_use]
+    pub fn error(&self) -> Option<&SharedString> {
+        self.error.as_ref()
+    }
+
+    #[must_use]
+    pub const fn stream(&self) -> StreamState {
+        self.stream
     }
 
     #[must_use]
@@ -374,7 +397,7 @@ impl WorkspaceState {
                 self.set_stream(StreamState::Connected);
                 transition.changed = true;
             }
-            Intent::ServerEventReceived(event) => self.server_event(event, &mut transition),
+            Intent::ServerEventReceived(event) => self.server_event(*event, &mut transition),
             Intent::WebSocketDisconnected { error } => {
                 self.set_stream(StreamState::Disconnected);
                 self.error = Some(
@@ -418,14 +441,14 @@ impl WorkspaceState {
     fn finish_sector_load(
         &mut self,
         file_name: SharedString,
-        result: Result<Sector, String>,
+        result: Result<Box<Sector>, String>,
         transition: &mut Transition,
     ) {
         self.pending_op = None;
         transition.changed = true;
         match result {
             Ok(sector) => {
-                self.sector = Some((file_name, Arc::new(sector)));
+                self.sector = Some((file_name, Arc::from(sector)));
                 if let Some(instructor) = self.role.instructor_mut() {
                     instructor.scenario = None;
                     self.scenario_summary = None;
@@ -451,7 +474,7 @@ impl WorkspaceState {
 
     fn finish_scenario_load(
         &mut self,
-        result: Result<(usize, ResolvedScenario), String>,
+        result: Result<(usize, Box<ResolvedScenario>), String>,
         transition: &mut Transition,
     ) {
         self.pending_op = None;
@@ -469,7 +492,7 @@ impl WorkspaceState {
                         )
                         .into(),
                     );
-                    instructor.scenario = Some(Arc::new(scenario));
+                    instructor.scenario = Some(Arc::from(scenario));
                     self.select_airport(airport, transition);
                     if self.auto_host {
                         self.start_host(transition);
@@ -485,7 +508,7 @@ impl WorkspaceState {
     fn finish_join(
         &mut self,
         address: String,
-        result: Result<JoinStudentResponse, String>,
+        result: Result<Box<JoinStudentResponse>, String>,
         transition: &mut Transition,
     ) {
         self.pending_op = None;
@@ -494,7 +517,10 @@ impl WorkspaceState {
             Ok(admission) => {
                 self.suspended_scenario = None;
                 self.scenario_summary = None;
-                self.role = ClientRole::Student(StudentRoleState::Admitted { address, admission });
+                self.role = ClientRole::Student(StudentRoleState::Admitted {
+                    address,
+                    admission: *admission,
+                });
                 transition.push(WorkspaceEffect::CloseJoinFormInputs);
                 transition.push(WorkspaceEffect::FocusWorkspace);
                 self.connect_student(transition);
@@ -590,16 +616,16 @@ impl WorkspaceState {
         };
         instructor.hosting = HostingState::Starting;
         self.error = None;
-        transition.push(WorkspaceEffect::StartHost {
+        transition.push(WorkspaceEffect::StartHost(Box::new(StartHostEffect {
             identity: sector.identity.clone(),
             scenario: instructor.scenario.clone(),
             anchors,
-        });
+        })));
     }
 
     fn host_started(
         &mut self,
-        result: Result<HostStartedPayload, String>,
+        result: Result<Box<HostStartedPayload>, String>,
         transition: &mut Transition,
     ) {
         let Some(instructor) = self.role.instructor_mut() else {
@@ -610,17 +636,18 @@ impl WorkspaceState {
         }
         match result {
             Ok(host) => {
+                let HostStartedPayload {
+                    address,
+                    join_string,
+                    session_id,
+                    trainer_token,
+                } = *host;
                 instructor.hosting = HostingState::Hosting(HostedInvitation {
-                    address: host.address.clone().into(),
-                    join_string: host.join_string.into(),
-                    session_id: host.session_id.clone(),
+                    address: address.clone().into(),
+                    join_string: join_string.into(),
+                    session_id: session_id.clone(),
                 });
-                self.connect(
-                    host.address,
-                    host.trainer_token,
-                    host.session_id,
-                    transition,
-                );
+                self.connect(address, trainer_token, session_id, transition);
             }
             Err(error) => {
                 instructor.hosting = HostingState::Local;
@@ -714,11 +741,13 @@ impl WorkspaceState {
             instructor.interaction = InstructorInteraction::default();
         }
         transition.push(WorkspaceEffect::ResetTrafficLayout);
-        transition.push(WorkspaceEffect::ConnectWebSocket {
-            address,
-            token,
-            session_id,
-        });
+        transition.push(WorkspaceEffect::ConnectWebSocket(Box::new(
+            ConnectWebSocketEffect {
+                address,
+                token,
+                session_id,
+            },
+        )));
     }
 
     fn set_stream(&mut self, state: StreamState) {
@@ -854,7 +883,7 @@ impl WorkspaceState {
                 let outcome = interaction.choose_menu_action(action, selected);
                 transition.changed = !matches!(outcome, ContextMenuOutcome::Ignored);
                 if let ContextMenuOutcome::DispatchCommand(command) = outcome {
-                    transition.push(WorkspaceEffect::SendTrainerCommand(command));
+                    transition.push(WorkspaceEffect::SendTrainerCommand(Box::new(command)));
                 }
             }
             Intent::ClickPushbackMap { hit_anchor }
@@ -867,7 +896,7 @@ impl WorkspaceState {
                         .map(|anchor| (index, anchor))
                 }) {
                     if let Some(command) = interaction.pick_pushback_target(index, anchor) {
-                        transition.push(WorkspaceEffect::SendTrainerCommand(command));
+                        transition.push(WorkspaceEffect::SendTrainerCommand(Box::new(command)));
                     }
                 } else {
                     interaction.cancel_pushback();
@@ -879,7 +908,7 @@ impl WorkspaceState {
             } if interaction.pushback_target_index() == Some(target_index) => {
                 if let Some(anchor) = airport_anchors(airport).get(target_index) {
                     if let Some(command) = interaction.choose_pushback_heading(anchor, heading) {
-                        transition.push(WorkspaceEffect::SendTrainerCommand(command));
+                        transition.push(WorkspaceEffect::SendTrainerCommand(Box::new(command)));
                     }
                 }
             }
@@ -903,6 +932,12 @@ impl WorkspaceState {
 
     fn apply_key(&mut self, key: KeyCommand, map: Bounds<Pixels>) -> Transition {
         let mut transition = Transition::default();
+        if matches!(key, KeyCommand::Enter) {
+            if matches!(self.role, ClientRole::Student(StudentRoleState::JoinForm)) {
+                transition.effects.push(WorkspaceEffect::SubmitJoinForm);
+            }
+            return transition;
+        }
         if matches!(key, KeyCommand::Escape) {
             if let Some(instructor) = self.role.instructor_mut() {
                 transition
@@ -931,7 +966,7 @@ impl WorkspaceState {
                 cursor: viewport(map).map(|axis| axis / 2.0),
                 map_bounds: map,
             }),
-            KeyCommand::Escape => transition,
+            KeyCommand::Enter | KeyCommand::Escape => transition,
         }
     }
 }

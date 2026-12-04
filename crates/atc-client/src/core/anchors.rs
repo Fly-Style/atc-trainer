@@ -2,12 +2,7 @@ use crate::sector::{Airport, Anchor};
 use atc_shared::{AnchorCapability, AnchorSpeedClass};
 use gpui::{Bounds, Pixels, Point};
 use std::fmt::Write as _;
-pub(crate) const MAP: u32 = 0x0a_0b_0b;
-pub(crate) const TEXT: u32 = 0xe0_e4_e1;
-pub(crate) const ANCHOR_STANDARD: u32 = 0x79_b6_b4;
-pub(crate) const ANCHOR_MAIN: u32 = 0x5e_c6_e8;
-pub(crate) const ANCHOR_HOVERED: u32 = 0xff_c1_5c;
-pub(crate) const ANCHOR_DIMMED: u32 = 0x42_50_50;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum AnchorFilter {
     All,
@@ -64,16 +59,30 @@ pub(crate) enum AnchorMarkerShape {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AnchorTone {
+    Standard,
+    Main,
+    Hovered,
+    Dimmed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AnchorStroke {
+    Map,
+    Highlight,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct AnchorVisual {
-    pub(crate) color_rgb: u32,
+    pub(crate) tone: AnchorTone,
     pub(crate) shape: AnchorMarkerShape,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct AnchorMarkerStyle {
     pub(crate) shape: AnchorMarkerShape,
-    pub(crate) color_rgb: u32,
-    pub(crate) stroke_rgb: u32,
+    pub(crate) tone: AnchorTone,
+    pub(crate) stroke: AnchorStroke,
     pub(crate) enlarged: bool,
 }
 
@@ -84,30 +93,30 @@ pub(crate) fn anchor_marker_style(
     emphasized: bool,
 ) -> AnchorMarkerStyle {
     let visual = classify_anchor_visual(anchor);
-    let (color_rgb, stroke_rgb, enlarged) = match mode {
+    let (tone, stroke, enlarged) = match mode {
         AnchorPaintMode::Normal => {
             if emphasized {
-                (ANCHOR_HOVERED, MAP, true)
+                (AnchorTone::Hovered, AnchorStroke::Map, true)
             } else {
-                (visual.color_rgb, MAP, false)
+                (visual.tone, AnchorStroke::Map, false)
             }
         }
         AnchorPaintMode::PickingPushback { .. } => {
             if supports_pushback(anchor) {
                 if emphasized {
-                    (ANCHOR_HOVERED, TEXT, true)
+                    (AnchorTone::Hovered, AnchorStroke::Highlight, true)
                 } else {
-                    (ANCHOR_HOVERED, MAP, false)
+                    (AnchorTone::Hovered, AnchorStroke::Map, false)
                 }
             } else {
-                (ANCHOR_DIMMED, MAP, false)
+                (AnchorTone::Dimmed, AnchorStroke::Map, false)
             }
         }
     };
     AnchorMarkerStyle {
         shape: visual.shape,
-        color_rgb,
-        stroke_rgb,
+        tone,
+        stroke,
         enlarged,
     }
 }
@@ -132,16 +141,16 @@ pub(crate) fn airport_anchors(airport: Option<&Airport>) -> &[Anchor] {
 #[must_use]
 pub(crate) fn classify_anchor_visual(anchor: &Anchor) -> AnchorVisual {
     let has_pushback = supports_pushback(anchor);
-    let color_rgb = match anchor.speed_class {
-        AnchorSpeedClass::Standard => ANCHOR_STANDARD,
-        AnchorSpeedClass::Main => ANCHOR_MAIN,
+    let tone = match anchor.speed_class {
+        AnchorSpeedClass::Standard => AnchorTone::Standard,
+        AnchorSpeedClass::Main => AnchorTone::Main,
     };
     let shape = if has_pushback {
         AnchorMarkerShape::Diamond
     } else {
         AnchorMarkerShape::Circle
     };
-    AnchorVisual { color_rgb, shape }
+    AnchorVisual { tone, shape }
 }
 
 #[must_use]
@@ -250,7 +259,7 @@ mod tests {
             )),
             AnchorVisual {
                 shape: AnchorMarkerShape::Circle,
-                color_rgb: ANCHOR_STANDARD,
+                tone: AnchorTone::Standard,
             }
         );
         assert_eq!(
@@ -261,7 +270,7 @@ mod tests {
             )),
             AnchorVisual {
                 shape: AnchorMarkerShape::Circle,
-                color_rgb: ANCHOR_MAIN,
+                tone: AnchorTone::Main,
             }
         );
         assert_eq!(
@@ -276,7 +285,7 @@ mod tests {
             )),
             AnchorVisual {
                 shape: AnchorMarkerShape::Diamond,
-                color_rgb: ANCHOR_STANDARD,
+                tone: AnchorTone::Standard,
             }
         );
         assert_eq!(
@@ -287,7 +296,7 @@ mod tests {
             )),
             AnchorVisual {
                 shape: AnchorMarkerShape::Diamond,
-                color_rgb: ANCHOR_MAIN,
+                tone: AnchorTone::Main,
             }
         );
     }
@@ -401,17 +410,26 @@ mod tests {
             sector_name: sector.identity.name.clone(),
             airport_icao: Some("UKBB".into()),
         };
+        // Corrupt the local anchor catalog; anchor files sit outside the sector hash, so
+        // the student still matches while the instructor would surface the anchor error.
+        std::fs::write(anchors_dir.join("UKBB.toml"), "invalid").unwrap();
+        let broken_anchors_sector = sector::load(&manifest).unwrap();
+
         let mut workspace = WorkspaceState::new(WorkspaceConfig::default());
+        workspace.apply(WorkspaceIntent::ShowJoinForm);
+        workspace.apply(WorkspaceIntent::SubmitJoin {
+            address_result: Ok("http://localhost".into()),
+            raw_invitation: "join-123".into(),
+        });
+        workspace.apply(WorkspaceIntent::JoinCompleted {
+            address: "http://localhost".into(),
+            result: Ok(Box::new(admission)),
+        });
         workspace.apply(WorkspaceIntent::StartSectorLoad(manifest));
         workspace.apply(WorkspaceIntent::SectorLoaded {
             file_name: "UKBU.isc".into(),
-            result: Ok(sector),
+            result: Ok(Box::new(broken_anchors_sector)),
         });
-        workspace.role = ClientRole::Student(StudentRoleState::Admitted {
-            address: "http://localhost".into(),
-            admission,
-        });
-        workspace.anchor_error = Some("Instructor anchor catalog error".into());
         let view = WorkspaceViewModel::project(&workspace, Bounds::default());
         let ScreenViewModel::Workspace(props) = view.screen else {
             panic!("an admitted student with a matching sector can view the map");
@@ -451,19 +469,19 @@ mod tests {
             selected_target: None,
         };
         let dimmed = anchor_marker_style(&taxi, picking, false);
-        assert_eq!(dimmed.color_rgb, ANCHOR_DIMMED);
+        assert_eq!(dimmed.tone, AnchorTone::Dimmed);
         assert!(!dimmed.enlarged);
 
         let highlighted = anchor_marker_style(&pushback, picking, false);
         let emphasized = anchor_marker_style(&pushback, picking, true);
-        assert_eq!(highlighted.color_rgb, ANCHOR_HOVERED);
+        assert_eq!(highlighted.tone, AnchorTone::Hovered);
         assert!(!highlighted.enlarged);
-        assert_eq!(emphasized.color_rgb, ANCHOR_HOVERED);
+        assert_eq!(emphasized.tone, AnchorTone::Hovered);
         assert!(emphasized.enlarged);
         assert_ne!(highlighted, emphasized);
 
         let normal = anchor_marker_style(&pushback, AnchorPaintMode::Normal, false);
-        assert_eq!(normal.color_rgb, ANCHOR_STANDARD);
+        assert_eq!(normal.tone, AnchorTone::Standard);
         assert!(!normal.enlarged);
     }
 }
