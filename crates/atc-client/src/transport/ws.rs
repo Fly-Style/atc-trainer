@@ -62,10 +62,7 @@ pub async fn open(
         let (mut sink, mut s) = stream.split();
         loop {
             tokio::select! {
-                _ = &mut close_rx => {
-                    let _ = sink.send(WsMessage::Close(None)).await;
-                    break;
-                }
+                _ = &mut close_rx => break,
                 outbound = cmd_rx.recv() => {
                     let Some(outbound) = outbound else { break };
                     let message_id = atc_server::sessions::prefixed_id("cli_", 16);
@@ -99,6 +96,7 @@ pub async fn open(
                 }
             }
         }
+        let _ = sink.close().await;
     });
     Ok(WsSession {
         events: rx,
@@ -117,5 +115,41 @@ const fn client_event_type(event: &ClientEvent) -> &'static str {
     match event {
         ClientEvent::TrainerCommand(_) => "trainer_command",
         ClientEvent::StudentCommand(_) => "student_command",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::{open, SessionId, StreamExt, WsMessage, WsSession};
+
+    #[tokio::test]
+    async fn dropping_the_command_sender_closes_the_session_socket() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let peer = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
+            socket.next().await
+        });
+        let WsSession {
+            commands,
+            events: _events,
+            _close,
+        } = open(
+            &format!("ws://{address}"),
+            "test",
+            &SessionId::new("session"),
+        )
+        .await
+        .unwrap();
+
+        drop(commands);
+        let frame = tokio::time::timeout(Duration::from_secs(3), peer)
+            .await
+            .expect("peer should receive a Close frame")
+            .unwrap();
+        assert!(matches!(frame, Some(Ok(WsMessage::Close(_)))), "{frame:?}");
     }
 }
