@@ -2,8 +2,8 @@ use atc_shared::aircraft::MovementMode;
 use atc_shared::{AnchorCapability, GroundAnchor, GroundAnchorId, GroundState, PushbackPlan};
 
 use crate::error::AppError;
-use crate::ground_sim::GroundMotion;
 use crate::sessions::SessionRecord;
+use crate::sim::{AircraftMotion, TrafficSnapshot};
 
 pub(super) enum GroundCommand<'a> {
     MarkClearanceReceived,
@@ -92,7 +92,7 @@ pub(super) fn apply(
                 facing_deg,
                 with_startup,
             };
-            rec.ground_motions
+            rec.motions
                 .entry(id.clone())
                 .or_default()
                 .start_pushback(p, anchor, plan);
@@ -121,7 +121,7 @@ pub(super) fn apply(
                 p.draft_ground_route
                     .extend(route.iter().map(|anchor| anchor.id.clone()));
             } else {
-                rec.ground_motions
+                rec.motions
                     .entry(id.clone())
                     .or_default()
                     .replace_route(p, &route, &rec.anchors);
@@ -138,7 +138,7 @@ pub(super) fn apply(
             let others = before
                 .iter()
                 .chain(after.iter())
-                .map(|other| &other.physical);
+                .map(|other| TrafficSnapshot::from(&other.physical));
             let starting = matches!(state, Startup | Arrived);
             let ids = if starting {
                 &p.draft_ground_route
@@ -152,13 +152,13 @@ pub(super) fn apply(
                 || AppError::BadRequest("Occupied anchor within 35 m on the ground route".into());
             if starting {
                 let route = taxi_route(&rec.anchors, ids)?;
-                let motion = GroundMotion::start_taxi(p, &route, &rec.anchors, others)
+                let motion = AircraftMotion::start_taxi(p, &route, &rec.anchors, others)
                     .ok_or_else(occupied)?;
-                rec.ground_motions.insert(id.clone(), motion);
+                rec.motions.insert(id.clone(), motion);
                 p.draft_ground_route.clear();
             } else {
                 let motion = rec
-                    .ground_motions
+                    .motions
                     .get_mut(id)
                     .ok_or_else(|| AppError::BadRequest("No active taxi route".into()))?;
                 if !motion.resume(p, others) {
@@ -176,7 +176,7 @@ pub(super) fn apply(
             if !matches!(state, TaxiOut | TaxiIn) {
                 return Err(unavailable(state));
             }
-            if let Some(motion) = rec.ground_motions.get_mut(id) {
+            if let Some(motion) = rec.motions.get_mut(id) {
                 motion.request_stop();
             }
             Ok("stop_ground_aircraft")
@@ -199,7 +199,7 @@ pub(super) fn apply(
             {
                 return Err(AppError::BadRequest("Aircraft must be stationary".into()));
             }
-            rec.ground_motions.remove(id);
+            rec.motions.remove(id);
             p.active_ground_route.clear();
             p.draft_ground_route.clear();
             p.auto_stopped_for_occupancy = false;

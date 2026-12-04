@@ -350,7 +350,6 @@ impl ScenarioAircraft {
             student: self.student.clone(),
             draft_path: None,
             active_path: None,
-            path_run_id: 0,
             revision: 1,
         })
     }

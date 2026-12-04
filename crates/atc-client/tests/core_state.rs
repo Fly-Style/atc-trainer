@@ -71,7 +71,6 @@ fn sample_aircraft(id: &str, lon: f64, lat: f64) -> atc_shared::aircraft::Aircra
         },
         draft_path: None,
         active_path: None,
-        path_run_id: 0,
         revision: 1,
     }
 }
