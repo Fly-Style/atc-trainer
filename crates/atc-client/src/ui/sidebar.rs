@@ -1,0 +1,49 @@
+use super::{
+    theme::{BORDER, MUTED, PANEL, SELECTED},
+    UiDispatcher, UiEvent,
+};
+use crate::sector::Airport;
+use gpui::{div, prelude::*, px, rgb, ScrollHandle};
+
+pub(super) fn render_sidebar(
+    airports: &[Airport],
+    selected: usize,
+    scroll: &ScrollHandle,
+    dispatch: &UiDispatcher,
+) -> gpui::Div {
+    div()
+        .flex()
+        .flex_col()
+        .w(px(132.0))
+        .flex_shrink_0()
+        .bg(rgb(PANEL))
+        .border_r_1()
+        .border_color(rgb(BORDER))
+        .child(
+            div()
+                .px_3()
+                .py_2()
+                .text_xs()
+                .text_color(rgb(MUTED))
+                .child("AIRPORTS"),
+        )
+        .child(
+            div()
+                .id("airports")
+                .min_h_0()
+                .track_scroll(scroll)
+                .overflow_y_scroll()
+                .children(airports.iter().enumerate().map(|(index, airport)| {
+                    div()
+                        .id(index)
+                        .px_3()
+                        .py_1()
+                        .text_sm()
+                        .cursor_pointer()
+                        .when(index == selected, |row| row.bg(rgb(SELECTED)))
+                        .hover(|row| row.bg(rgb(0x303a37)))
+                        .child(airport.id.clone())
+                        .on_click(dispatch.callback(UiEvent::SelectAirport(index)))
+                })),
+        )
+}

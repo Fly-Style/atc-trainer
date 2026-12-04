@@ -9,7 +9,7 @@
 
 use atc_shared::aircraft::{AircraftModel, WakeTurbulenceCategory};
 
-use crate::sector_camera::SectorTransform;
+use crate::core::camera::SectorTransform;
 
 /// Minimum natural screen-space major extent (px) required to render the detailed metric
 /// silhouette; below this breakpoint, aircraft render as a fixed-size directional pentagon.
@@ -267,7 +267,7 @@ const PROP_CONTOUR: [[f64; 2]; SILHOUETTE_VERTEX_COUNT] = mirror_starboard_conto
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sector_camera::{MapBounds, SectorCamera};
+    use crate::core::camera::{MapBounds, SectorCamera};
 
     fn bounding_size(points: &[[f64; 2]]) -> [f64; 2] {
         let mut min = points[0];

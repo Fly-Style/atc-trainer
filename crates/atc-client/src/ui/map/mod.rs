@@ -1,0 +1,170 @@
+mod aircraft;
+mod airport;
+mod anchors;
+
+use std::sync::Arc;
+
+use gpui::{canvas, div, prelude::*, rgb, MouseButton};
+
+use crate::core::{
+    anchors::{airport_anchors, AnchorPaintMode},
+    camera::{project_map_point, viewport},
+    traffic::{self, TrafficSource},
+    view_model::MapWorkspaceViewModel,
+};
+
+use super::{
+    overlays::{context_menu::render_context_menu, pushback_picker::render_pushback_picker},
+    theme::MUTED,
+    UiDispatcher, UiEvent, WorkspaceWidgets,
+};
+
+pub(super) fn render_map_area(
+    props: MapWorkspaceViewModel<'_>,
+    widgets: WorkspaceWidgets<'_>,
+    dispatch: &UiDispatcher,
+) -> impl IntoElement {
+    let sector = props.sector.map(Arc::clone);
+    let selected = props.selected;
+    let camera = props.camera;
+    let map_bounds = props.airport_bounds;
+    let anchor_paint = props.anchor_paint;
+    let selected_aircraft = props.selected_aircraft.cloned();
+    let traffic_source = props.traffic;
+    let has_overlay = props.has_overlay;
+    let map = canvas(
+        move |bounds, window, _| {
+            let previous = widgets.canvas_bounds.replace(bounds);
+            if has_overlay && previous != bounds {
+                let owner = widgets.owner;
+                window.on_next_frame(move |_, cx| cx.notify(owner));
+            }
+        },
+        move |bounds, _, window, cx| {
+            let mut layout = widgets.traffic_layout.borrow_mut();
+            layout.labels.clear();
+            layout.markers.clear();
+            let (Some(sector), Some(map_bounds)) = (&sector, map_bounds) else {
+                return;
+            };
+            let airport = &sector.airports[selected];
+            let transform = camera.layout(map_bounds, viewport(bounds));
+            let project = |position| project_map_point(transform, bounds.origin, position);
+            let anchors = anchor_paint.map_or(&[][..], |_| airport_anchors(Some(airport)));
+            airport::paint_airport(
+                airport,
+                anchors,
+                anchor_paint.unwrap_or(AnchorPaintMode::Normal),
+                project,
+                bounds,
+                window,
+                cx,
+            );
+            if let Some(source) = &traffic_source {
+                let (required_airport, aircraft) = match source {
+                    TrafficSource::Session(session) => (
+                        session.state.airport_icao.as_deref(),
+                        session.state.aircraft.as_slice(),
+                    ),
+                    TrafficSource::Scenario(scenario) => (
+                        Some(scenario.airport_icao.as_str()),
+                        scenario.aircraft.as_slice(),
+                    ),
+                };
+                let traffic = traffic::build_render_items(required_airport, airport, aircraft);
+                aircraft::paint_aircraft(
+                    traffic,
+                    &mut layout,
+                    selected_aircraft.as_ref(),
+                    transform,
+                    bounds,
+                    window,
+                    cx,
+                );
+            }
+        },
+    )
+    .size_full();
+
+    div()
+        .id("airport-map")
+        .relative()
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .overflow_hidden()
+        .on_mouse_down(MouseButton::Left, {
+            let dispatch = dispatch.clone();
+            move |event, window, cx| dispatch.emit(UiEvent::MapMouseDown(event.clone()), window, cx)
+        })
+        .when(props.chrome.allow_aircraft_menu, |map| {
+            let dispatch = dispatch.clone();
+            map.on_mouse_down(MouseButton::Right, move |event, window, cx| {
+                dispatch.emit(UiEvent::MapMouseDown(event.clone()), window, cx)
+            })
+        })
+        .when(props.chrome.picking_pushback, |map| {
+            let dispatch = dispatch.clone();
+            map.on_mouse_down_out(move |_, window, cx| {
+                dispatch.emit(UiEvent::CancelPushback, window, cx)
+            })
+        })
+        .on_mouse_up(MouseButton::Left, {
+            let dispatch = dispatch.clone();
+            move |event, window, cx| dispatch.emit(UiEvent::MapMouseUp(event.clone()), window, cx)
+        })
+        .on_mouse_up_out(MouseButton::Left, {
+            let dispatch = dispatch.clone();
+            move |_, window, cx| dispatch.emit(UiEvent::MapMouseUpOut, window, cx)
+        })
+        .on_mouse_move({
+            let dispatch = dispatch.clone();
+            move |event, window, cx| dispatch.emit(UiEvent::MapMouseMove(event.clone()), window, cx)
+        })
+        .when(props.chrome.anchors_visible, |map| {
+            let dispatch = dispatch.clone();
+            map.on_hover(move |_, window, cx| dispatch.emit(UiEvent::MapHoverChanged, window, cx))
+        })
+        .on_scroll_wheel({
+            let dispatch = dispatch.clone();
+            move |event, window, cx| {
+                dispatch.emit(UiEvent::MapScrollWheel(event.clone()), window, cx)
+            }
+        })
+        .child(map)
+        .when_some(props.chrome.airport, |map, airport| {
+            map.child(div().absolute().top_3().left_4().child(airport.id.clone()))
+                .child(
+                    div()
+                        .absolute()
+                        .top_3()
+                        .right_4()
+                        .text_color(rgb(MUTED))
+                        .child("↑ N"),
+                )
+        })
+        .when(props.chrome.blank, |map| {
+            map.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_color(rgb(MUTED))
+                    .child("Choose a local sector .isc file to view its airport layout."),
+            )
+        })
+        .children(
+            props
+                .menu
+                .as_ref()
+                .map(|menu| render_context_menu(menu, dispatch)),
+        )
+        .children(
+            props
+                .pushback
+                .as_ref()
+                .map(|picker| render_pushback_picker(picker, dispatch)),
+        )
+}

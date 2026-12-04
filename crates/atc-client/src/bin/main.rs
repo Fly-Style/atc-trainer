@@ -70,7 +70,7 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Ok(ParseOutcome::Run(args)) => {
-            atc_client::sector_viewer::run(args.sector, args.scenario);
+            atc_client::shell::run(args.sector, args.scenario);
             ExitCode::SUCCESS
         }
         Err(error) => {

@@ -1,31 +1,21 @@
+use super::{
+    anchors::pushback_headings,
+    context_menu::popover_offset,
+    role::{InstructorInteraction, InteractionMode},
+};
+use crate::sector::Anchor;
+use atc_shared::{ids::AircraftId, protocol::TrainerCommand, GroundAnchorId};
+use gpui::{px, size, Bounds, Pixels, Point, SharedString};
 use std::fmt::Write as _;
 
-use atc_shared::{ids::AircraftId, protocol::TrainerCommand, AnchorCapability, GroundAnchorId};
-use gpui::{
-    div, px, rgb, size, Bounds, Context, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, ParentElement, Pixels, Point, SharedString, StatefulInteractiveElement, Styled,
-};
-
-use super::{
-    context_menu::popover_offset, hovered_anchor, project_map_point, selected_airport, viewport,
-    visible_anchors, Airport, Anchor, InstructorInteraction, InteractionMode, SectorViewer,
-    ANCHOR_HOVERED, BORDER, MUTED, PANEL, SELECTED,
-};
-
-const HEADING_WIDTH: Pixels = px(52.0);
-const HEADING_HEIGHT: Pixels = px(28.0);
-const HEADING_GAP: Pixels = px(4.0);
-const HEADING_HEADER: Pixels = px(25.0);
-const HEADING_PADDING: Pixels = px(6.0);
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum AnchorFilter {
-    All,
-    PushbackOnly,
-}
+pub(crate) const HEADING_WIDTH: Pixels = px(52.0);
+pub(crate) const HEADING_HEIGHT: Pixels = px(28.0);
+pub(crate) const HEADING_GAP: Pixels = px(4.0);
+pub(crate) const HEADING_HEADER: Pixels = px(25.0);
+pub(crate) const HEADING_PADDING: Pixels = px(6.0);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct PushbackTarget {
+pub struct PushbackTarget {
     index: usize,
     header: SharedString,
     headings: Vec<(u16, SharedString)>,
@@ -55,49 +45,9 @@ impl PushbackTarget {
     }
 }
 
-pub(super) fn pushback_headings(anchor: &Anchor) -> impl Iterator<Item = u16> + '_ {
-    anchor
-        .capabilities
-        .iter()
-        .filter_map(|capability| match *capability {
-            AnchorCapability::PushbackFacing(heading) => Some(heading),
-            AnchorCapability::Taxi => None,
-        })
-}
-
-#[must_use]
-pub(super) fn supports_pushback(anchor: &Anchor) -> bool {
-    pushback_headings(anchor).next().is_some()
-}
-
-#[must_use]
-pub(super) fn map_anchor_at(
-    anchors: &[Anchor],
-    project: impl Fn([f64; 2]) -> Point<Pixels>,
-    cursor: Point<Pixels>,
-    bounds: Bounds<Pixels>,
-    filter: AnchorFilter,
-) -> Option<usize> {
-    hovered_anchor(
-        anchors
-            .iter()
-            .enumerate()
-            .filter(|(_, anchor)| match filter {
-                AnchorFilter::All => true,
-                AnchorFilter::PushbackOnly => supports_pushback(anchor),
-            })
-            .map(|(index, anchor)| (index, project(anchor.position))),
-        cursor,
-        bounds,
-    )
-}
-
 impl InstructorInteraction {
     #[must_use]
-    pub(super) const fn pushback_selection(&self, is_student: bool) -> Option<(&AircraftId, bool)> {
-        if is_student {
-            return None;
-        }
+    pub(crate) const fn pushback_selection(&self) -> Option<(&AircraftId, bool)> {
         match (&self.mode, self.selected_aircraft.as_ref()) {
             (InteractionMode::PickPushback { with_startup, .. }, Some(aircraft_id)) => {
                 Some((aircraft_id, *with_startup))
@@ -107,12 +57,13 @@ impl InstructorInteraction {
     }
 
     #[must_use]
-    pub(super) const fn has_pushback_target(&self) -> bool {
+    #[cfg(test)]
+    pub(crate) const fn has_pushback_target(&self) -> bool {
         self.pushback_target().is_some()
     }
 
     #[must_use]
-    pub(super) const fn pushback_target_index(&self) -> Option<usize> {
+    pub(crate) const fn pushback_target_index(&self) -> Option<usize> {
         match self.pushback_target() {
             Some(target) => Some(target.index),
             None => None,
@@ -120,7 +71,7 @@ impl InstructorInteraction {
     }
 
     #[must_use]
-    const fn pushback_target(&self) -> Option<&PushbackTarget> {
+    pub(crate) const fn pushback_target(&self) -> Option<&PushbackTarget> {
         match &self.mode {
             InteractionMode::PickPushback {
                 target: Some(target),
@@ -130,14 +81,14 @@ impl InstructorInteraction {
         }
     }
 
-    pub(super) fn dismiss_pushback_target(&mut self) -> bool {
+    pub(crate) fn dismiss_pushback_target(&mut self) -> bool {
         let InteractionMode::PickPushback { target, .. } = &mut self.mode else {
             return false;
         };
         target.take().is_some()
     }
 
-    pub(super) fn cancel_pushback(&mut self) -> bool {
+    pub(crate) fn cancel_pushback(&mut self) -> bool {
         if !matches!(self.mode, InteractionMode::PickPushback { .. }) {
             return false;
         }
@@ -146,13 +97,12 @@ impl InstructorInteraction {
     }
 
     #[must_use]
-    pub(super) fn pick_pushback_target(
+    pub(crate) fn pick_pushback_target(
         &mut self,
-        is_student: bool,
         index: usize,
         anchor: &Anchor,
     ) -> Option<TrainerCommand> {
-        let (aircraft_id, with_startup) = self.pushback_selection(is_student)?;
+        let (aircraft_id, with_startup) = self.pushback_selection()?;
         let mut headings = pushback_headings(anchor);
         let first = headings.next()?;
         let Some(second) = headings.next() else {
@@ -173,14 +123,13 @@ impl InstructorInteraction {
     }
 
     #[must_use]
-    fn choose_pushback_heading(
+    pub(crate) fn choose_pushback_heading(
         &mut self,
-        is_student: bool,
         anchor: &Anchor,
         facing_deg: u16,
     ) -> Option<TrainerCommand> {
         self.pushback_target()?;
-        let (aircraft_id, with_startup) = self.pushback_selection(is_student)?;
+        let (aircraft_id, with_startup) = self.pushback_selection()?;
         if !pushback_headings(anchor).any(|heading| heading == facing_deg) {
             return None;
         }
@@ -238,218 +187,66 @@ fn heading_layout(
     Bounds::new(popover_offset(center, map, dimensions), dimensions)
 }
 
-impl SectorViewer {
-    #[must_use]
-    fn pushback_anchor_at(&self, cursor: Point<Pixels>) -> Option<usize> {
-        let is_student = self.student.is_some();
-        let map = self.canvas_bounds.get();
-        let anchors = visible_anchors(
-            selected_airport(self.sector.as_ref(), self.selected),
-            is_student,
-        );
-        self.airport_bounds.and_then(|bounds| {
-            let transform = self.camera.layout(bounds, viewport(map));
-            map_anchor_at(
-                anchors,
-                |position| project_map_point(transform, map.origin, position),
-                cursor,
-                map,
-                AnchorFilter::PushbackOnly,
-            )
-        })
-    }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutsideClickButton {
+    Left,
+    Right,
+    Other,
+}
 
-    pub(super) fn dismiss_offscreen_pushback_target(&mut self) -> bool {
-        let Some(target) = self.interaction.pushback_target_index() else {
-            return false;
-        };
-        let is_student = self.student.is_some();
-        let map = self.canvas_bounds.get();
-        let visible = self
-            .airport_bounds
-            .zip(
-                visible_anchors(
-                    selected_airport(self.sector.as_ref(), self.selected),
-                    is_student,
-                )
-                .get(target),
-            )
-            .is_some_and(|(bounds, anchor)| {
-                let transform = self.camera.layout(bounds, viewport(map));
-                let center = project_map_point(transform, map.origin, anchor.position);
-                map.contains(&center)
-            });
-        if visible {
-            return false;
-        }
-        self.interaction.dismiss_pushback_target()
-    }
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct OutsideClickOutcome {
+    pub changed: bool,
+    pub stop_propagation: bool,
+}
 
-    pub(super) fn click_pushback_map(
+impl InstructorInteraction {
+    pub(crate) fn handle_pushback_popover_outside_click(
         &mut self,
-        cursor: Point<Pixels>,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let is_student = self.student.is_some();
-        if self.interaction.pushback_selection(is_student).is_none() {
-            return false;
+        in_map: bool,
+        button: OutsideClickButton,
+        hit_pushback_anchor: Option<usize>,
+    ) -> OutsideClickOutcome {
+        if !in_map {
+            return OutsideClickOutcome {
+                changed: self.cancel_pushback(),
+                stop_propagation: false,
+            };
         }
-        let picked = self.pushback_anchor_at(cursor);
-        let anchors = visible_anchors(
-            selected_airport(self.sector.as_ref(), self.selected),
-            is_student,
-        );
-        if let Some((index, anchor)) =
-            picked.and_then(|index| anchors.get(index).map(|anchor| (index, anchor)))
-        {
-            if let Some(command) = self
-                .interaction
-                .pick_pushback_target(is_student, index, anchor)
-            {
-                self.send_trainer_command(command, cx);
-            }
-        } else {
-            self.interaction.cancel_pushback();
+        if button == OutsideClickButton::Right {
+            return OutsideClickOutcome::default();
         }
-        cx.notify();
-        true
-    }
-
-    fn click_pushback_heading(&mut self, target: usize, heading: u16, cx: &mut Context<Self>) {
-        if self
-            .interaction
-            .pushback_target()
-            .is_none_or(|active| active.index != target)
-        {
-            return;
+        let switching = button == OutsideClickButton::Left
+            && hit_pushback_anchor.is_some_and(|index| Some(index) != self.pushback_target_index());
+        let changed = self.dismiss_pushback_target();
+        OutsideClickOutcome {
+            changed,
+            stop_propagation: changed && !switching,
         }
-        let is_student = self.student.is_some();
-        let Some(anchor) = visible_anchors(
-            selected_airport(self.sector.as_ref(), self.selected),
-            is_student,
-        )
-        .get(target) else {
-            return;
-        };
-        if let Some(command) = self
-            .interaction
-            .choose_pushback_heading(is_student, anchor, heading)
-        {
-            self.send_trainer_command(command, cx);
-            cx.notify();
-        }
-    }
-
-    pub(super) fn render_pushback_headings(
-        &self,
-        airport: Option<&Airport>,
-        cx: &Context<Self>,
-    ) -> Option<impl IntoElement + use<>> {
-        let is_student = self.student.is_some();
-        self.interaction.pushback_selection(is_student)?;
-        let target = self.interaction.pushback_target()?;
-        let target_index = target.index;
-        let anchor = visible_anchors(airport, is_student).get(target_index)?;
-        let map = self.canvas_bounds.get();
-        let transform = self.camera.layout(self.airport_bounds?, viewport(map));
-        let center = project_map_point(transform, map.origin, anchor.position);
-        let popover = heading_popover_bounds(center, map, target.headings.len())?;
-
-        Some(
-            div()
-                .id("pushback-heading-picker")
-                .absolute()
-                .top(popover.origin.y)
-                .left(popover.origin.x)
-                .w(popover.size.width)
-                .h(popover.size.height)
-                .flex()
-                .flex_col()
-                .occlude()
-                .overflow_hidden()
-                .rounded_sm()
-                .border_1()
-                .border_color(rgb(BORDER))
-                .bg(rgb(PANEL))
-                .on_mouse_down_out(cx.listener(|viewer, event: &MouseDownEvent, _, cx| {
-                    let active_target = viewer.interaction.pushback_target_index();
-                    if !viewer.canvas_bounds.get().contains(&event.position) {
-                        if viewer.interaction.cancel_pushback() {
-                            cx.notify();
-                        }
-                        return;
-                    }
-                    if event.button == MouseButton::Right {
-                        // Let `open_aircraft_menu` cancel pushback and open the clicked menu.
-                        return;
-                    }
-                    let switching_anchor = event.button == MouseButton::Left
-                        && viewer
-                            .pushback_anchor_at(event.position)
-                            .is_some_and(|index| Some(index) != active_target);
-                    if viewer.interaction.dismiss_pushback_target() {
-                        if !switching_anchor {
-                            cx.stop_propagation();
-                        }
-                        cx.notify();
-                    }
-                }))
-                .child(
-                    div()
-                        .h(HEADING_HEADER)
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .px(HEADING_PADDING)
-                        .border_b_1()
-                        .border_color(rgb(BORDER))
-                        .text_xs()
-                        .text_color(rgb(MUTED))
-                        .child(div().truncate().child(target.header.clone())),
-                )
-                .child(
-                    div()
-                        .id("pushback-heading-list")
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .p(HEADING_PADDING)
-                                .gap(HEADING_GAP)
-                                .children(target.headings.iter().map(|(heading, label)| {
-                                    let heading = *heading;
-                                    div()
-                                        .id(usize::from(heading))
-                                        .w(HEADING_WIDTH)
-                                        .h(HEADING_HEIGHT)
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .rounded_sm()
-                                        .border_1()
-                                        .border_color(rgb(BORDER))
-                                        .text_color(rgb(ANCHOR_HOVERED))
-                                        .text_sm()
-                                        .cursor_pointer()
-                                        .hover(|style| style.bg(rgb(SELECTED)))
-                                        .child(label.clone())
-                                        .on_click(cx.listener(move |viewer, _, _, cx| {
-                                            viewer.click_pushback_heading(
-                                                target_index,
-                                                heading,
-                                                cx,
-                                            );
-                                        }))
-                                })),
-                        ),
-                ),
-        )
     }
 }
 
+pub(crate) struct PushbackPopoverProps<'a> {
+    pub bounds: Bounds<Pixels>,
+    pub header: SharedString,
+    pub headings: &'a [(u16, SharedString)],
+    pub target_index: usize,
+}
+
+pub(crate) fn pushback_popover(
+    interaction: &InstructorInteraction,
+    center: Point<Pixels>,
+    map: Bounds<Pixels>,
+) -> Option<PushbackPopoverProps<'_>> {
+    interaction.pushback_selection()?;
+    let target = interaction.pushback_target()?;
+    Some(PushbackPopoverProps {
+        bounds: heading_popover_bounds(center, map, target.headings.len())?,
+        header: target.header.clone(),
+        headings: &target.headings,
+        target_index: target.index,
+    })
+}
 #[cfg(test)]
 mod tests {
     use atc_shared::{
@@ -457,10 +254,8 @@ mod tests {
     };
     use gpui::{point, px, size, Bounds};
 
-    use super::{
-        heading_layout, heading_popover_bounds, map_anchor_at, pushback_headings,
-        supports_pushback, AnchorFilter, InstructorInteraction, InteractionMode,
-    };
+    use super::{heading_layout, heading_popover_bounds, InstructorInteraction, InteractionMode};
+    use crate::core::anchors::{map_anchor_at, pushback_headings, supports_pushback, AnchorFilter};
     use crate::sector::Anchor;
 
     fn anchor(headings: &[u16]) -> Anchor {
@@ -553,7 +348,7 @@ mod tests {
         for startup in [false, true] {
             let mut interaction = picking(startup);
             assert_command(
-                interaction.pick_pushback_target(false, 2, &anchor(&[90])),
+                interaction.pick_pushback_target(2, &anchor(&[90])),
                 90,
                 startup,
             );
@@ -565,9 +360,7 @@ mod tests {
     #[test]
     fn taxi_only_anchor_cannot_open_or_dispatch_pushback() {
         let mut interaction = picking(false);
-        assert!(interaction
-            .pick_pushback_target(false, 0, &anchor(&[]))
-            .is_none());
+        assert!(interaction.pick_pushback_target(0, &anchor(&[])).is_none());
         assert_eq!(interaction.mode, InteractionMode::pick_pushback(false));
         assert!(!interaction.has_pushback_target());
     }
@@ -577,9 +370,7 @@ mod tests {
         for startup in [false, true] {
             let mut interaction = picking(startup);
             let target = anchor(&[270, 90]);
-            assert!(interaction
-                .pick_pushback_target(false, 2, &target)
-                .is_none());
+            assert!(interaction.pick_pushback_target(2, &target).is_none());
             let active = interaction
                 .pushback_target()
                 .expect("multi-heading target opens heading picker");
@@ -591,11 +382,9 @@ mod tests {
                 .map(|(deg, label)| (*deg, label.as_ref()))
                 .collect();
             assert_eq!(labels, [(90, "090°"), (270, "270°")]);
-            assert!(interaction
-                .choose_pushback_heading(false, &target, 180)
-                .is_none());
+            assert!(interaction.choose_pushback_heading(&target, 180).is_none());
             assert_command(
-                interaction.choose_pushback_heading(false, &target, 270),
+                interaction.choose_pushback_heading(&target, 270),
                 270,
                 startup,
             );
@@ -605,37 +394,14 @@ mod tests {
     }
 
     #[test]
-    fn student_role_cannot_pick_or_dispatch_pushback() {
-        let mut interaction = picking(true);
-        let target = anchor(&[90, 270]);
-        assert!(interaction.pushback_selection(true).is_none());
-        assert!(interaction
-            .pick_pushback_target(true, 2, &anchor(&[90]))
-            .is_none());
-        assert!(interaction.pick_pushback_target(true, 2, &target).is_none());
-        assert!(!interaction.has_pushback_target());
-
-        assert!(interaction
-            .pick_pushback_target(false, 2, &target)
-            .is_none());
-        assert!(interaction
-            .choose_pushback_heading(true, &target, 90)
-            .is_none());
-    }
-
-    #[test]
     fn canceling_pushback_clears_mode_and_target_while_keeping_selection() {
         let mut interaction = picking(true);
         let target = anchor(&[90, 270]);
-        assert!(interaction
-            .pick_pushback_target(false, 2, &target)
-            .is_none());
+        assert!(interaction.pick_pushback_target(2, &target).is_none());
         assert!(interaction.cancel_pushback());
         assert_eq!(interaction.mode, InteractionMode::Idle);
         assert!(!interaction.has_pushback_target());
-        assert!(interaction
-            .choose_pushback_heading(false, &target, 90)
-            .is_none());
+        assert!(interaction.choose_pushback_heading(&target, 90).is_none());
         assert_eq!(
             interaction.selected_aircraft,
             Some(AircraftId::new("ac_001"))
@@ -665,7 +431,7 @@ mod tests {
         second.id = "PB-102".into();
 
         assert!(!interaction.dismiss_pushback_target());
-        assert!(interaction.pick_pushback_target(false, 1, &first).is_none());
+        assert!(interaction.pick_pushback_target(1, &first).is_none());
         assert_eq!(interaction.pushback_target_index(), Some(1));
 
         assert!(interaction.dismiss_pushback_target());
@@ -673,7 +439,7 @@ mod tests {
         assert_eq!(interaction.mode, InteractionMode::pick_pushback(true));
         assert!(!interaction.dismiss_pushback_target());
 
-        let command = interaction.pick_pushback_target(false, 2, &second);
+        let command = interaction.pick_pushback_target(2, &second);
         assert!(
             matches!(
                 &command,
@@ -724,5 +490,47 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn outside_click_controls_heading_switching_and_map_propagation() {
+        use super::OutsideClickButton::{Left, Other, Right};
+        for (in_map, button, hit, changed, consumed, mode_active, target_active) in [
+            (false, Left, None, true, false, false, false),
+            (true, Right, None, false, false, true, true),
+            (true, Left, Some(2), true, true, true, false),
+            (true, Left, None, true, true, true, false),
+            (true, Left, Some(3), true, false, true, false),
+            (true, Other, Some(3), true, true, true, false),
+        ] {
+            let mut interaction = picking(true);
+            assert!(interaction
+                .pick_pushback_target(2, &anchor(&[90, 180]))
+                .is_none());
+            let outcome = interaction.handle_pushback_popover_outside_click(in_map, button, hit);
+            assert_eq!(
+                (outcome.changed, outcome.stop_propagation),
+                (changed, consumed)
+            );
+            assert_eq!(interaction.pushback_selection().is_some(), mode_active);
+            assert_eq!(interaction.has_pushback_target(), target_active);
+        }
+    }
+
+    #[test]
+    fn heading_popover_only_projects_a_visible_selected_target() {
+        let mut interaction = picking(false);
+        let map = Bounds::new(point(px(10.), px(10.)), size(px(140.), px(100.)));
+        let center = map.bottom_right() - point(px(1.), px(1.));
+        assert!(super::pushback_popover(&interaction, center, map).is_none());
+        assert!(interaction
+            .pick_pushback_target(2, &anchor(&[180, 90]))
+            .is_none());
+        let props = super::pushback_popover(&interaction, center, map).unwrap();
+        assert_eq!(props.target_index, 2);
+        assert_eq!(props.headings[0].1, "090°");
+        assert!(props.bounds.bottom_right().x <= map.size.width);
+        assert!(props.bounds.bottom_right().y <= map.size.height);
+        assert!(super::pushback_popover(&interaction, point(px(0.), px(0.)), map).is_none());
     }
 }

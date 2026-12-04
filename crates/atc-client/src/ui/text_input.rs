@@ -9,9 +9,9 @@ use gpui::{
     SharedString, TextRun, UTF16Selection, Window,
 };
 
-use super::{BORDER, MUTED, TEXT};
+use super::theme::{BORDER, MUTED, TEXT};
 
-pub(super) struct TextInput {
+pub(crate) struct TextInput {
     focus: FocusHandle,
     placeholder: &'static str,
     value: String,
@@ -22,7 +22,7 @@ pub(super) struct TextInput {
 }
 
 impl TextInput {
-    pub(super) fn new(placeholder: &'static str, cx: &Context<Self>) -> Self {
+    pub(crate) fn new(placeholder: &'static str, cx: &Context<Self>) -> Self {
         Self {
             focus: cx.focus_handle().tab_stop(true),
             placeholder,
@@ -34,7 +34,7 @@ impl TextInput {
         }
     }
 
-    pub(super) fn value(&self) -> &str {
+    pub(crate) fn value(&self) -> &str {
         &self.value
     }
 

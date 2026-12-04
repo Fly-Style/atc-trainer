@@ -5,7 +5,7 @@ use std::time::Duration;
 use atc_client::sector::{self, ScenarioResolveError};
 use atc_client::core::CachedSession;
 use atc_client::host;
-use atc_client::sector_viewer::traffic;
+use atc_client::core::traffic;
 use atc_client::{core::session::matches_sector, transport::session as transport_session};
 use atc_shared::aircraft::{LabelControlState, MovementMode, StudentStatus};
 use atc_shared::ground::GroundState;

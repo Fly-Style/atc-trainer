@@ -98,6 +98,21 @@ impl SectorTransform {
     }
 }
 
+use gpui::{point, px, Bounds, Pixels, Point};
+pub(crate) fn viewport(bounds: Bounds<Pixels>) -> [f64; 2] {
+    [bounds.size.width.into(), bounds.size.height.into()]
+}
+
+#[must_use]
+pub(crate) fn project_map_point(
+    transform: SectorTransform,
+    origin: Point<Pixels>,
+    position: [f64; 2],
+) -> Point<Pixels> {
+    let [x, y] = transform.project(position);
+    origin + point(px(x as f32), px(y as f32))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

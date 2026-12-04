@@ -84,10 +84,10 @@ mod tests {
 
     use super::*;
     use crate::core::session::matches_sector;
+    use crate::core::traffic;
     use crate::core::CachedSession;
     use crate::host;
     use crate::sector;
-    use crate::sector_viewer::traffic;
     use atc_shared::ids::SectorId;
     use atc_shared::protocol::ServerEvent;
     use atc_shared::scenario::ScenarioFile;

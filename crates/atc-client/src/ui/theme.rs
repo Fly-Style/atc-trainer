@@ -1,0 +1,33 @@
+pub(crate) use crate::core::anchors::{ANCHOR_HOVERED, MAP, TEXT};
+use gpui::{div, prelude::*, px, rgb, SharedString};
+pub(crate) const PANEL: u32 = 0x171a1b;
+pub(crate) const BORDER: u32 = 0x333839;
+pub(crate) const MUTED: u32 = 0xa3adaa;
+pub(crate) const SELECTED: u32 = 0x29443b;
+pub(crate) const AIRCRAFT_SELECTED: u32 = 0x71daa1;
+pub(crate) fn error_banner(error: SharedString) -> impl IntoElement {
+    div()
+        .flex_shrink_0()
+        .max_h(px(84.0))
+        .id("load-error")
+        .overflow_y_scroll()
+        .px_3()
+        .py_2()
+        .bg(rgb(0x332121))
+        .text_color(rgb(0xffc9bd))
+        .child(error)
+}
+
+pub(crate) fn toolbar_button(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .flex_shrink_0()
+        .px_2()
+        .py_1()
+        .bg(rgb(0x252a2b))
+        .border_1()
+        .border_color(rgb(BORDER))
+        .hover(|button| button.bg(rgb(0x343b3b)))
+        .cursor_pointer()
+        .child(label)
+}
