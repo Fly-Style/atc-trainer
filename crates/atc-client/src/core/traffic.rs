@@ -456,6 +456,16 @@ pub(crate) enum TrafficSource {
     Scenario(Arc<ResolvedScenario>),
 }
 
+impl TrafficSource {
+    #[must_use]
+    pub(crate) fn required_airport(&self) -> Option<&str> {
+        match self {
+            Self::Session(session) => session.state.airport_icao.as_deref(),
+            Self::Scenario(scenario) => Some(scenario.airport_icao.as_str()),
+        }
+    }
+}
+
 pub(crate) fn label_placement(
     anchor: Point<Pixels>,
     dimensions: Size<Pixels>,

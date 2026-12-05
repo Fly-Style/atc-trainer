@@ -5,8 +5,9 @@ use crate::ui::theme::{
 use crate::{
     core::{
         anchors::{
-            anchor_marker_style, anchor_tooltip, map_anchor_at, supports_pushback, AnchorFilter,
-            AnchorMarkerShape, AnchorMarkerStyle, AnchorPaintMode, AnchorStroke, AnchorTone,
+            anchor_marker_style, anchor_tooltip, map_anchor_at, supports_pushback, supports_taxi,
+            AnchorFilter, AnchorMarkerShape, AnchorMarkerStyle, AnchorPaintMode, AnchorStroke,
+            AnchorTone,
         },
         traffic::{dot_bounds, label_placement},
     },
@@ -46,6 +47,13 @@ pub(super) fn paint_anchors(
         AnchorPaintMode::PickingPushback {
             selected_target: Some(_),
         } => None,
+        AnchorPaintMode::PickingRoute => map_anchor_at(
+            anchors,
+            &project,
+            window.mouse_position(),
+            bounds,
+            AnchorFilter::TaxiOnly,
+        ),
     };
 
     let mut paint_one = |anchor: &Anchor, emphasized: bool| {
@@ -71,6 +79,15 @@ pub(super) fn paint_anchors(
                 paint_one(anchor, false);
             }
             for anchor in anchors.iter().filter(|anchor| supports_pushback(anchor)) {
+                paint_one(anchor, false);
+            }
+        }
+        AnchorPaintMode::PickingRoute => {
+            // Paint dimmed non-taxi anchors first so taxi-capable targets always stay on top.
+            for anchor in anchors.iter().filter(|anchor| !supports_taxi(anchor)) {
+                paint_one(anchor, false);
+            }
+            for anchor in anchors.iter().filter(|anchor| supports_taxi(anchor)) {
                 paint_one(anchor, false);
             }
         }

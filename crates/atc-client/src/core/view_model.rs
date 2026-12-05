@@ -6,11 +6,12 @@ use gpui::{Bounds, Pixels, SharedString};
 use crate::sector::{Airport, Sector};
 
 use super::{
-    anchors::{supports_pushback, visible_anchors, AnchorPaintMode},
+    anchors::{supports_pushback, supports_taxi, visible_anchors, AnchorPaintMode},
     camera::{project_map_point, viewport, MapBounds, SectorCamera},
     context_menu::{context_menu_props, ContextMenuProps},
     pushback::{pushback_popover, PushbackPopoverProps},
     role::{ClientRole, HostingState, InteractionMode, StudentRoleState},
+    route::{build_route_overlay, route_panel_props, RouteOverlayModel, RoutePanelProps},
     traffic::TrafficSource,
     workspace::WorkspaceState,
 };
@@ -80,6 +81,8 @@ pub(crate) struct MapWorkspaceViewModel<'a> {
     pub anchor_paint: Option<AnchorPaintMode>,
     pub traffic: Option<TrafficSource>,
     pub selected_aircraft: Option<&'a AircraftId>,
+    pub selected_route: Option<RouteOverlayModel>,
+    pub route_panel: Option<RoutePanelProps>,
     pub menu: Option<ContextMenuProps>,
     pub has_overlay: bool,
     pub pushback: Option<PushbackPopoverProps<'a>>,
@@ -120,16 +123,30 @@ impl<'a> WorkspaceViewModel<'a> {
         let anchors = visible_anchors(airport, state.role());
         let picking_pushback =
             interaction.is_some_and(|interaction| interaction.pushback_selection().is_some());
+        let picking_route = interaction.is_some_and(super::role::InstructorInteraction::picking_route);
         let target =
             interaction.and_then(super::role::InstructorInteraction::pushback_target_index);
-        let menu = interaction.and_then(|interaction| {
-            let id = selected_aircraft?;
-            interaction.menu_anchor?;
-            let aircraft = state
+        let selected_aircraft_state = selected_aircraft.and_then(|id| {
+            state
                 .aircraft()
                 .iter()
-                .find(|aircraft| &aircraft.aircraft_id == id)?;
-            context_menu_props(interaction, aircraft, map)
+                .find(|aircraft| &aircraft.aircraft_id == id)
+        });
+        let menu = interaction.and_then(|interaction| {
+            interaction.menu_anchor?;
+            context_menu_props(interaction, selected_aircraft_state?, map)
+        });
+        let traffic = state.traffic();
+        let required_airport = traffic.as_ref().and_then(TrafficSource::required_airport);
+        let selected_route = instructor.and_then(|_| {
+            build_route_overlay(selected_aircraft_state?, airport?, required_airport)
+        });
+        let route_panel = interaction.and_then(|interaction| {
+            Some(route_panel_props(
+                interaction,
+                selected_aircraft_state?,
+                anchors,
+            ))
         });
         let pushback = interaction.and_then(|interaction| {
             let anchor = anchors.get(target?)?;
@@ -170,7 +187,11 @@ impl<'a> WorkspaceViewModel<'a> {
                 }),
                 status: file_name.map(|_| StatusBarProps {
                     hint: status_bar_hint(state.role()),
-                    prompt: picking_prompt(state.role(), anchors.iter().any(supports_pushback)),
+                    prompt: picking_prompt(
+                        state.role(),
+                        anchors.iter().any(supports_pushback),
+                        anchors.iter().any(supports_taxi),
+                    ),
                 }),
                 chrome: MapChromeProps {
                     airport,
@@ -187,12 +208,16 @@ impl<'a> WorkspaceViewModel<'a> {
                         AnchorPaintMode::PickingPushback {
                             selected_target: target,
                         }
+                    } else if picking_route {
+                        AnchorPaintMode::PickingRoute
                     } else {
                         AnchorPaintMode::Normal
                     }
                 }),
-                traffic: state.traffic(),
+                traffic,
                 selected_aircraft,
+                selected_route,
+                route_panel,
                 has_overlay: interaction.is_some_and(|interaction| {
                     interaction.menu_anchor.is_some() || target.is_some()
                 }),
@@ -250,7 +275,11 @@ const fn status_bar_hint(role: &ClientRole) -> &'static str {
 }
 
 #[must_use]
-const fn picking_prompt(role: &ClientRole, has_pushback_anchors: bool) -> Option<&'static str> {
+const fn picking_prompt(
+    role: &ClientRole,
+    has_pushback_anchors: bool,
+    has_taxi_anchors: bool,
+) -> Option<&'static str> {
     let ClientRole::Instructor(instructor) = role else {
         return None;
     };
@@ -269,6 +298,9 @@ const fn picking_prompt(role: &ClientRole, has_pushback_anchors: bool) -> Option
         InteractionMode::PickPushback {
             with_startup: true, ..
         } => Some("Click a pushback anchor for pushback and startup · Esc to cancel"),
+        InteractionMode::PickRoute if !has_taxi_anchors => {
+            Some("No taxi anchors for this airport · Esc to cancel")
+        }
         InteractionMode::PickRoute => Some("Click anchors to append route · Esc to cancel"),
     }
 }
@@ -291,32 +323,45 @@ mod tests {
             status_bar_hint(&instructor),
             "Left-click aircraft to select · Right-click aircraft for actions · Drag labels to reposition · Click anchors to append route · Drag to pan · Scroll to zoom"
         );
-        assert_eq!(picking_prompt(&student, true), None);
-        assert_eq!(picking_prompt(&instructor, true), None);
-        for (mode, available, expected) in [
+        assert_eq!(picking_prompt(&student, true, true), None);
+        assert_eq!(picking_prompt(&instructor, true, true), None);
+        for (mode, pushback_available, taxi_available, expected) in [
             (
                 InteractionMode::PickRoute,
+                true,
                 true,
                 "Click anchors to append route · Esc to cancel",
             ),
             (
+                InteractionMode::PickRoute,
+                true,
+                false,
+                "No taxi anchors for this airport · Esc to cancel",
+            ),
+            (
                 InteractionMode::pick_pushback(false),
+                true,
                 true,
                 "Click a pushback anchor · Esc to cancel",
             ),
             (
                 InteractionMode::pick_pushback(true),
                 true,
+                true,
                 "Click a pushback anchor for pushback and startup · Esc to cancel",
             ),
             (
                 InteractionMode::pick_pushback(false),
                 false,
+                true,
                 "No pushback anchors for this airport · Esc to cancel",
             ),
         ] {
             instructor.instructor_mut().unwrap().interaction.mode = mode;
-            assert_eq!(picking_prompt(&instructor, available), Some(expected));
+            assert_eq!(
+                picking_prompt(&instructor, pushback_available, taxi_available),
+                Some(expected)
+            );
         }
         let mut interaction = InstructorInteraction {
             selected_aircraft: Some(AircraftId::new("ac_1")),
@@ -337,9 +382,9 @@ mod tests {
         assert!(interaction.pick_pushback_target(0, &multi).is_none());
         instructor.instructor_mut().unwrap().interaction = interaction;
         assert_eq!(
-            picking_prompt(&instructor, true),
+            picking_prompt(&instructor, true, true),
             Some("Choose a pushback heading · Esc to cancel")
         );
-        assert_eq!(picking_prompt(&student, true), None);
+        assert_eq!(picking_prompt(&student, true, true), None);
     }
 }

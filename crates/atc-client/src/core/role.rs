@@ -116,12 +116,17 @@ impl InstructorInteraction {
     }
 
     pub(crate) fn retain_selection(&mut self, aircraft: &[AircraftState]) {
-        if self
-            .selected_aircraft
-            .as_ref()
-            .is_some_and(|selected| !aircraft.iter().any(|entry| &entry.aircraft_id == selected))
-        {
+        let Some(selected_id) = self.selected_aircraft.as_ref() else {
+            return;
+        };
+        let Some(selected) = aircraft.iter().find(|entry| &entry.aircraft_id == selected_id) else {
             *self = Self::default();
+            return;
+        };
+        if matches!(self.mode, InteractionMode::PickRoute)
+            && !super::route::can_edit_ground_route(selected.physical.ground_state)
+        {
+            self.mode = InteractionMode::Idle;
         }
     }
 }

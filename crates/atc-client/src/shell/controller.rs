@@ -11,7 +11,7 @@ use gpui::{
 
 use crate::{
     core::{
-        anchors::visible_anchors,
+        anchors::{visible_anchors, AnchorFilter},
         pushback::OutsideClickButton,
         traffic::{self, AircraftHit, LabelDrag, LabelInteractionOutcome, TrafficLayout},
         view_model::WorkspaceViewModel,
@@ -104,6 +104,10 @@ impl WorkspaceController {
             UiEvent::CopyAddress => Intent::CopyHostAddress,
             UiEvent::CopyInvitation => Intent::CopyHostJoinString,
             UiEvent::CancelPushback => Intent::CancelPushback,
+            UiEvent::ToggleRoutePicking => Intent::ToggleRoutePicking,
+            UiEvent::UndoRouteAnchor => Intent::UndoRouteAnchor,
+            UiEvent::ClearRoute => Intent::ClearRoute,
+            UiEvent::DeselectAircraft => Intent::SelectAircraft(None),
             UiEvent::DismissAircraftMenu => Intent::DismissAircraftMenu,
             UiEvent::ChooseAircraftMenuAction(action) => Intent::ChooseAircraftMenuAction(action),
             UiEvent::ChoosePushbackHeading {
@@ -206,10 +210,22 @@ impl WorkspaceController {
             .is_some_and(|role| role.interaction.pushback_selection().is_some())
     }
 
+    fn picking_route(&self) -> bool {
+        self.state
+            .role()
+            .instructor()
+            .is_some_and(|role| role.interaction.picking_route())
+    }
+
     fn mouse_down_left(&mut self, position: Point<Pixels>, window: &mut Window) {
         self.focus.focus(window);
         self.cancel_map_press();
-        if self.picking_pushback() {
+        let on_route_anchor = self.picking_route()
+            && self
+                .state
+                .route_anchor_at(position, self.canvas_bounds.get(), AnchorFilter::All)
+                .is_some();
+        if self.picking_pushback() || on_route_anchor {
             self.map_press = Some(MapPress {
                 start: position,
                 last_pan: None,
@@ -294,11 +310,19 @@ impl WorkspaceController {
             }
         } else if let Some(press) = self.map_press.take() {
             if press.last_pan.is_none() && !traffic::crossed_drag_threshold(press.start, position) {
+                let map = self.canvas_bounds.get();
                 let intent = if self.picking_pushback() {
                     WorkspaceIntent::ClickPushbackMap {
-                        hit_anchor: self
-                            .state
-                            .pushback_anchor_at(position, self.canvas_bounds.get()),
+                        hit_anchor: self.state.pushback_anchor_at(position, map),
+                    }
+                } else if self.picking_route() {
+                    WorkspaceIntent::ClickRouteMap {
+                        hit_taxi_anchor: self.state.route_anchor_at(
+                            position,
+                            map,
+                            AnchorFilter::TaxiOnly,
+                        ),
+                        hit_aircraft: press.aircraft,
                     }
                 } else {
                     WorkspaceIntent::SelectAircraft(press.aircraft)

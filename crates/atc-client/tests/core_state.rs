@@ -389,6 +389,13 @@ fn admitted_student_can_replace_mismatched_sector_and_never_emit_trainer_actions
             target_index: 0,
             heading: 90,
         },
+        WorkspaceIntent::ToggleRoutePicking,
+        WorkspaceIntent::ClickRouteMap {
+            hit_taxi_anchor: Some(0),
+            hit_aircraft: None,
+        },
+        WorkspaceIntent::UndoRouteAnchor,
+        WorkspaceIntent::ClearRoute,
         WorkspaceIntent::HostSessionRequested,
     ] {
         let transition = workspace.apply(intent);
@@ -524,4 +531,129 @@ fn menu_refuses_a_stale_row_and_dispatches_a_current_command() {
     let stale = workspace.apply(clearance());
     assert!(stale.changed);
     assert!(stale.effects.is_empty());
+}
+
+#[test]
+fn route_picking_workflow_handles_live_edits_escape_and_state_transitions() {
+    let mut workspace = WorkspaceState::new(WorkspaceConfig::default());
+    open_sector(&mut workspace, sector_with_anchors(false));
+
+    let mut ac1 = sample_aircraft("ac1", 0.0, 0.0);
+    ac1.physical.ground_state = GroundState::Startup;
+    ac1.physical.movement_mode = MovementMode::Holding;
+    let mut ac2 = sample_aircraft("ac2", 0.001, 0.001);
+    ac2.physical.ground_state = GroundState::Cleared;
+    let mut snapshot = empty_snapshot();
+    snapshot.airport_icao = Some("BBBB".into());
+    snapshot.aircraft = vec![ac1.clone(), ac2];
+    workspace.apply(WorkspaceIntent::ServerEventReceived(Box::new(
+        ServerEvent::SessionState(Box::new(snapshot)),
+    )));
+
+    let interaction = |workspace: &WorkspaceState| {
+        let ClientRole::Instructor(instructor) = workspace.role() else {
+            panic!("expected instructor");
+        };
+        (
+            instructor.interaction.mode.clone(),
+            instructor.interaction.selected_aircraft.clone(),
+        )
+    };
+
+    // Select ac1 and toggle PickRoute via Route Box [+ Pick].
+    workspace.apply(WorkspaceIntent::SelectAircraft(Some(AircraftId::new("ac1"))));
+    assert!(workspace.apply(WorkspaceIntent::ToggleRoutePicking).changed);
+    assert_eq!(
+        interaction(&workspace),
+        (InteractionMode::PickRoute, Some(AircraftId::new("ac1")))
+    );
+
+    // Click taxi anchor 0 -> emits SetGroundRoute(["PB-B"]).
+    let appended = workspace.apply(WorkspaceIntent::ClickRouteMap {
+        hit_taxi_anchor: Some(0),
+        hit_aircraft: None,
+    });
+    assert!(matches!(
+        appended.effects.as_slice(),
+        [WorkspaceEffect::SendTrainerCommand(command)]
+            if matches!(
+                command.as_ref(),
+                TrainerCommand::SetGroundRoute { aircraft_id, anchor_ids }
+                    if aircraft_id.as_str() == "ac1"
+                        && anchor_ids.len() == 1
+                        && anchor_ids[0].as_str() == "PB-B"
+            )
+    ));
+
+    // Clicking empty space or non-taxi anchor while picking route is ignored cleanly.
+    let miss = workspace.apply(WorkspaceIntent::ClickRouteMap {
+        hit_taxi_anchor: None,
+        hit_aircraft: None,
+    });
+    assert!(!miss.changed && miss.effects.is_empty());
+    assert_eq!(interaction(&workspace).0, InteractionMode::PickRoute);
+
+    // Server updates ac1 into TaxiOut with active route; Undo and Clear emit SetGroundRoute.
+    ac1.physical.ground_state = GroundState::TaxiOut;
+    ac1.physical.movement_mode = MovementMode::Taxiing;
+    ac1.physical.active_ground_route.push("PB-B".into());
+    workspace.apply(WorkspaceIntent::ServerEventReceived(Box::new(
+        ServerEvent::AircraftUpdated(Box::new(AircraftEventPayload {
+            aircraft: ac1.clone(),
+        })),
+    )));
+    assert_eq!(interaction(&workspace).0, InteractionMode::PickRoute);
+    assert!(matches!(
+        workspace.apply(WorkspaceIntent::UndoRouteAnchor).effects.as_slice(),
+        [WorkspaceEffect::SendTrainerCommand(command)]
+            if matches!(command.as_ref(), TrainerCommand::SetGroundRoute { anchor_ids, .. } if anchor_ids.is_empty())
+    ));
+    assert!(matches!(
+        workspace.apply(WorkspaceIntent::ClearRoute).effects.as_slice(),
+        [WorkspaceEffect::SendTrainerCommand(command)]
+            if matches!(command.as_ref(), TrainerCommand::SetGroundRoute { anchor_ids, .. } if anchor_ids.is_empty())
+    ));
+
+    // Transitioning out of an editable state exits PickRoute automatically.
+    ac1.physical.ground_state = GroundState::DepReady;
+    ac1.physical.movement_mode = MovementMode::Holding;
+    ac1.physical.active_ground_route.clear();
+    workspace.apply(WorkspaceIntent::ServerEventReceived(Box::new(
+        ServerEvent::AircraftUpdated(Box::new(AircraftEventPayload {
+            aircraft: ac1.clone(),
+        })),
+    )));
+    assert_eq!(
+        interaction(&workspace),
+        (InteractionMode::Idle, Some(AircraftId::new("ac1")))
+    );
+
+    // Re-enter Startup + PickRoute; Esc exits PickRoute first, then deselects on second Esc.
+    ac1.physical.ground_state = GroundState::Startup;
+    workspace.apply(WorkspaceIntent::ServerEventReceived(Box::new(
+        ServerEvent::AircraftUpdated(Box::new(AircraftEventPayload { aircraft: ac1 })),
+    )));
+    assert!(workspace.apply(WorkspaceIntent::ToggleRoutePicking).changed);
+    assert_eq!(interaction(&workspace).0, InteractionMode::PickRoute);
+    let escape = || WorkspaceIntent::Key(KeyCommand::Escape, Bounds::default());
+    assert!(workspace.apply(escape()).changed);
+    assert_eq!(
+        interaction(&workspace),
+        (InteractionMode::Idle, Some(AircraftId::new("ac1")))
+    );
+    assert!(workspace.apply(escape()).changed);
+    assert_eq!(interaction(&workspace), (InteractionMode::Idle, None));
+
+    // Clicking another aircraft while in PickRoute selects it and exits PickRoute cleanly.
+    workspace.apply(WorkspaceIntent::SelectAircraft(Some(AircraftId::new("ac1"))));
+    assert!(workspace.apply(WorkspaceIntent::ToggleRoutePicking).changed);
+    let switched = workspace.apply(WorkspaceIntent::ClickRouteMap {
+        hit_taxi_anchor: None,
+        hit_aircraft: Some(AircraftId::new("ac2")),
+    });
+    assert!(switched.changed);
+    assert_eq!(
+        interaction(&workspace),
+        (InteractionMode::Idle, Some(AircraftId::new("ac2")))
+    );
 }
