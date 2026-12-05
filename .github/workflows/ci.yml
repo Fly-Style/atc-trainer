@@ -18,19 +18,21 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  test:
-    name: Test (Linux)
+  lint:
+    name: Lint (Linux)
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    env:
+    env: &linux-cargo-env
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_PROFILE_TEST_DEBUG: '0'
       RUSTFLAGS: '-C link-arg=-fuse-ld=mold'
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install GPUI system dependencies and mold linker
+      - &install-linux-dependencies
+        name: Install GPUI system dependencies and mold linker
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y \
@@ -40,22 +42,41 @@ jobs:
             libxkbcommon-x11-dev \
             mold \
             pkg-config
-      - name: Ensure pinned Rust toolchain is installed
+      - &install-rust
+        name: Ensure pinned Rust toolchain is installed
         run: |
           rustup show active-toolchain
           rustc --version
           cargo --version
-          cargo clippy --version
       - name: Cache Rust dependencies and build artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: test-linux
+          key: lint-linux
           env-vars: RUSTFLAGS CARGO_PROFILE_DEV_DEBUG CARGO_PROFILE_TEST_DEBUG
           cache-on-failure: 'true'
       - name: Run Clippy checks
         run: |
           cargo clippy --workspace --all-targets --all-features --locked -- -D warnings -D clippy::perf
           cargo clippy --workspace --lib --bins --all-features --locked -- -D clippy::unwrap_used -D clippy::redundant_clone -D clippy::needless_collect -D clippy::large_enum_variant
+      - name: Build workspace
+        run: cargo build --workspace --all-features --locked
+
+  test:
+    name: Test (Linux)
+    needs: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env: *linux-cargo-env
+    steps:
+      - *checkout
+      - *install-linux-dependencies
+      - *install-rust
+      - name: Cache Rust dependencies and build artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: test-linux
+          env-vars: RUSTFLAGS CARGO_PROFILE_DEV_DEBUG CARGO_PROFILE_TEST_DEBUG
+          cache-on-failure: 'true'
       - name: Run all workspace tests
         run: cargo test --workspace --all-features --locked --no-fail-fast
 

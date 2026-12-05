@@ -57,13 +57,11 @@ Run this review on every branch before creating a PR. Apply every rule to all ch
 
 ## Verification Gate
 
-All four checks must pass with zero warnings before creating a PR:
+Run both Clippy checks locally before creating or updating a PR:
 
 ```sh
-cargo build --workspace --locked
-cargo clippy --workspace --all-targets --locked -- -D warnings -D clippy::perf
-cargo clippy --workspace --lib --bins --locked -- -D clippy::unwrap_used -D clippy::redundant_clone -D clippy::needless_collect -D clippy::large_enum_variant
-cargo test --workspace --locked
+cargo clippy --workspace --all-targets --all-features --locked -- -D warnings -D clippy::perf
+cargo clippy --workspace --lib --bins --all-features --locked -- -D clippy::unwrap_used -D clippy::redundant_clone -D clippy::needless_collect -D clippy::large_enum_variant
 ```
 
-Completion criterion: every modified file audited against all six pillars, all concrete findings fixed, and all four verification commands green (zero warnings, zero test failures).
+Before creating or updating the PR, complete the six-pillar audit, fix concrete findings, and pass both local Clippy checks. After pushing, CI runs both Clippy checks and the workspace build in `Lint (Linux)`. `Test (Linux)` runs after lint passes.
