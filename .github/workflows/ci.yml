@@ -22,7 +22,7 @@ jobs:
     name: Lint (Linux)
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    env: &linux-cargo-env
+    env:
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_PROFILE_TEST_DEBUG: '0'
       RUSTFLAGS: '-C link-arg=-fuse-ld=mold'
@@ -42,8 +42,7 @@ jobs:
             libxkbcommon-x11-dev \
             mold \
             pkg-config
-      - &install-rust
-        name: Ensure pinned Rust toolchain is installed
+      - name: Ensure pinned Rust toolchain is installed
         run: |
           rustup show active-toolchain
           rustc --version
@@ -60,25 +59,36 @@ jobs:
           cargo clippy --workspace --lib --bins --all-features --locked -- -D clippy::unwrap_used -D clippy::redundant_clone -D clippy::needless_collect -D clippy::large_enum_variant
       - name: Build workspace
         run: cargo build --workspace --all-features --locked
+      - &install-nextest
+        name: Install cargo-nextest
+        uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
+        with:
+          tool: nextest
+      - name: Build and archive workspace tests
+        run: cargo nextest archive --workspace --all-features --locked --archive-file linux-tests.tar.zst
+      - name: Upload Linux test archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-tests
+          path: linux-tests.tar.zst
+          compression-level: 0
+          if-no-files-found: error
 
   test:
     name: Test (Linux)
     needs: lint
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    env: *linux-cargo-env
     steps:
       - *checkout
       - *install-linux-dependencies
-      - *install-rust
-      - name: Cache Rust dependencies and build artifacts
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - *install-nextest
+      - name: Download Linux test archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          key: test-linux
-          env-vars: RUSTFLAGS CARGO_PROFILE_DEV_DEBUG CARGO_PROFILE_TEST_DEBUG
-          cache-on-failure: 'true'
-      - name: Run all workspace tests
-        run: cargo test --workspace --all-features --locked --no-fail-fast
+          name: linux-tests
+      - name: Run archived workspace tests
+        run: cargo-nextest nextest run --archive-file linux-tests.tar.zst --workspace-remap "$GITHUB_WORKSPACE" --no-fail-fast
 
   assemble:
     name: Assemble (${{ matrix.platform }})

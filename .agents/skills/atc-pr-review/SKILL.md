@@ -64,4 +64,4 @@ cargo clippy --workspace --all-targets --all-features --locked -- -D warnings -D
 cargo clippy --workspace --lib --bins --all-features --locked -- -D clippy::unwrap_used -D clippy::redundant_clone -D clippy::needless_collect -D clippy::large_enum_variant
 ```
 
-Before creating or updating the PR, complete the six-pillar audit, fix concrete findings, and pass both local Clippy checks. After pushing, CI runs both Clippy checks and the workspace build in `Lint (Linux)`. `Test (Linux)` runs after lint passes.
+Before creating or updating the PR, complete the six-pillar audit, fix concrete findings, and pass both local Clippy checks. After pushing, `Lint (Linux)` runs Clippy, builds the workspace, and archives the compiled tests. `Test (Linux)` runs the tests from that archive after lint passes.
