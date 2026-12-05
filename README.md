@@ -20,8 +20,8 @@ Each phase maps to a GitHub **Epic** and builds incrementally through the five c
 | --- | --- | --- | --- |
 | **Phase 1** | Core app & session bootstrap | **Completed** | GPUI desktop app renders local .isc sector packs, hosts an in-app HTTP server, verifies local sector identity, and admits a student. |
 | **Phase 2** | Scenarios & traffic rendering | **Completed** | Per-exercise scenario format referencing a specific FIR sector file (initial aircraft, flight plans, separate physical vs. student states), host-to-client WebSocket state sync, airport auto-selection, and aircraft marker/label rendering. |
-| **Phase 3** | Ground anchors & instructor ground movement | **Next** | Per-airport extended sector format for ground anchors (`TAXI`, `PUSHBACK_FACING_XXX`, `15 kt`/`30 kt` taxi speeds), visible instructor anchor-route selection, `move`/`stop` commands, finite accel/decel, and occupied-anchor auto-stop. |
-| **Phase 4** | Student ground workflow & transfers | Planned | Decoupled student informational marks, right-click label control (`free`/`assumed`/`transferred`), departure and arrival lists, instructor read-only mark visibility, and artificial-neighbor transfers. |
+| **Phase 3** | Ground anchors & instructor ground movement | **Completed** | Per-airport extended sector format for ground anchors (`TAXI`, `PUSHBACK_FACING_XXX`, `15 kt`/`30 kt` taxi speeds), visible instructor anchor-route selection, `move`/`stop` commands, finite accel/decel, and occupied-anchor auto-stop. |
+| **Phase 4** | Student ground workflow & transfers | **Next** | Decoupled student informational marks, right-click label control (`free`/`assumed`/`transferred`), departure and arrival lists, instructor read-only mark visibility, and artificial-neighbor transfers. |
 | **Phase 5** | Multi-instructor & direct-IP session hardening | Planned | Co-instructor join strings and permissions, server last-write-wins conflict handling, disconnect and slot takeover, and direct-IP remote hosting readiness. *(Completes live Stage 1 — Ground.)* |
 | **Phase 6** | Tower operations & core airborne simulation | Planned | `.lnmperf` performance engine (embedded A320, B737, C172 + local import + wake-turbulence fallback; `GS = TAS`), runway ops, airborne heading/altitude/speed commands, and VFR traffic patterns. *(Stage 2 — Tower.)* |
 | **Phase 7** | Approach & procedure flying | Planned | Parsing and flying sector SIDs and STARs, approach procedures, terminal radar layers, and approach workflows. *(Stage 3 — Approach.)* |
@@ -63,7 +63,9 @@ Each `[[anchors]]` entry places a named point at WGS84 decimal-degree `lat` and 
 
 Each scenario aircraft needs a `ground_state` under `[aircraft.physical]`. Use `"new"` for a departure awaiting clearance, `"arrived"` for an arrival ready to taxi in, or `"flight"` for airborne traffic.
 
-To start an aircraft at one of these points, set `anchor = "HOLD-A1"` under `[aircraft.physical]` and omit `lat`, `lon`, and `stand`. The instructor's desktop resolves the anchor in the scenario airport. The standalone server requires explicit `lat` and `lon`. Route selection and ground movement are planned for Phase 3.
+To start an aircraft at one of these points, set `anchor = "HOLD-A1"` under `[aircraft.physical]` and omit `lat`, `lon`, and `stand`. The instructor's desktop resolves the anchor in the scenario airport. The standalone server requires explicit `lat` and `lon`.
+
+Instructors can select taxi anchors on the map to build a route and use the selected aircraft's Path & Control panel to start or stop ground movement.
 
 ## License
 
