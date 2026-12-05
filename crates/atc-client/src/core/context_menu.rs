@@ -1,6 +1,9 @@
-use super::role::{InstructorInteraction, InteractionMode};
+use super::{
+    control_panel::{ground_movement_eligibility, is_pushback_in_progress, TerminalGroundAction},
+    role::{InstructorInteraction, InteractionMode},
+};
 use atc_shared::{
-    aircraft::{AircraftState, MovementMode, PhysicalAircraftState},
+    aircraft::{AircraftState, PhysicalAircraftState},
     protocol::TrainerCommand,
     GroundState,
 };
@@ -72,7 +75,7 @@ fn menu_rows(physical: &PhysicalAircraftState) -> [Option<MenuRow>; 4] {
             approve_startup(),
             None,
         ],
-        Pushback if physical.active_pushback.is_none() && physical.ground_speed_kt == 0.0 => {
+        Pushback if !is_pushback_in_progress(physical) => {
             [approve_startup(), None, None, None]
         }
         Pushback => [
@@ -82,40 +85,36 @@ fn menu_rows(physical: &PhysicalAircraftState) -> [Option<MenuRow>; 4] {
             None,
         ],
         Startup | Arrived | TaxiOut | TaxiIn => {
-            let starting = matches!(physical.ground_state, Startup | Arrived);
-            let has_route = if starting {
-                !physical.draft_ground_route.is_empty()
-            } else {
-                !physical.active_ground_route.is_empty()
-            };
-            let taxiing = physical.movement_mode == MovementMode::Taxiing;
-            let stationary = physical.ground_speed_kt == 0.0 && !taxiing;
-            let can_finish_taxi = stationary
-                && matches!(
-                    physical.movement_mode,
-                    MovementMode::Parked | MovementMode::Holding
-                );
-            let route_label = if starting {
+            let eligibility = ground_movement_eligibility(physical);
+            let route_label = if eligibility.starting_taxi {
                 "Select Taxi Route"
             } else {
                 "Edit Taxi Route"
             };
-            let terminal_action = match physical.ground_state {
-                TaxiOut if can_finish_taxi => action("Mark Dep Ready", MenuAction::MarkDepReady),
-                TaxiIn if can_finish_taxi => action("Shutdown", MenuAction::Shutdown),
-                _ => None,
+            let terminal_action = if eligibility.can_finish_taxi {
+                match eligibility.terminal_action {
+                    Some(TerminalGroundAction::MarkDepReady) => {
+                        action("Mark Dep Ready", MenuAction::MarkDepReady)
+                    }
+                    Some(TerminalGroundAction::Shutdown) => {
+                        action("Shutdown", MenuAction::Shutdown)
+                    }
+                    None => None,
+                }
+            } else {
+                None
             };
             [
                 action(route_label, MenuAction::PickRoute),
                 Some(MenuRow::action(
                     "Move",
                     MenuAction::Move,
-                    has_route && stationary,
+                    eligibility.can_move,
                 )),
                 Some(MenuRow::action(
                     "Stop",
                     MenuAction::Stop,
-                    !starting && taxiing,
+                    eligibility.can_stop,
                 )),
                 terminal_action,
             ]
@@ -153,7 +152,7 @@ pub(crate) fn popover_offset(
     )
 }
 
-const fn ground_state_label(state: GroundState) -> &'static str {
+pub(crate) const fn ground_state_label(state: GroundState) -> &'static str {
     match state {
         GroundState::New => "NEW",
         GroundState::Cleared => "CLEARED",

@@ -459,7 +459,7 @@ mod tests {
             && props.menu.is_none()
             && props.pushback.is_none()
             && props.selected_route.is_none()
-            && props.route_panel.is_none());
+            && props.control_panel.is_none());
         assert!(props.toolbar.host.is_none() && props.scenario.is_none());
         assert!(props.student.is_some());
         assert!(props.status.unwrap().prompt.is_none());

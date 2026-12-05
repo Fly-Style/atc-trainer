@@ -5,6 +5,7 @@ pub mod silhouettes;
 pub mod traffic;
 pub use session::{ws_base_from_http, CachedSession};
 pub mod context_menu;
+pub mod control_panel;
 pub mod pushback;
 pub mod role;
 pub mod route;

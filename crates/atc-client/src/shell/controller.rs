@@ -107,7 +107,8 @@ impl WorkspaceController {
             UiEvent::ToggleRoutePicking => Intent::ToggleRoutePicking,
             UiEvent::UndoRouteAnchor => Intent::UndoRouteAnchor,
             UiEvent::ClearRoute => Intent::ClearRoute,
-            UiEvent::DeselectAircraft => Intent::SelectAircraft(None),
+            UiEvent::CloseControlPanel => Intent::SelectAircraft(None),
+            UiEvent::ControlPanelAction(action) => Intent::ControlPanelAction(action),
             UiEvent::DismissAircraftMenu => Intent::DismissAircraftMenu,
             UiEvent::ChooseAircraftMenuAction(action) => Intent::ChooseAircraftMenuAction(action),
             UiEvent::ChoosePushbackHeading {
