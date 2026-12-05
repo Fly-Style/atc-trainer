@@ -1,73 +1,17 @@
-use gpui::{div, prelude::*, px, rgb, MouseButton};
+use gpui::{div, prelude::*, px, rgb};
 
 use crate::{
-    core::route::{
-        waypoint_number_label, RouteAnchorRow, RouteBoxProps, RouteLegSpeed, RoutePanelProps,
-    },
+    core::route::{waypoint_number_label, RouteAnchorRow, RouteBoxProps, RouteLegSpeed},
     ui::{
         theme::{
             AIRCRAFT_SELECTED, ANCHOR_MAIN, BORDER, BUTTON_BG, BUTTON_DISABLED, BUTTON_HOVER,
-            MUTED, PANEL, ROUTE_AMBER, SELECTED, TEXT,
+            MUTED, ROUTE_AMBER, SELECTED, TEXT,
         },
         UiDispatcher, UiEvent,
     },
 };
 
-const ROUTE_PANEL_WIDTH: f32 = 280.0;
 const ROUTE_LIST_MAX_HEIGHT: f32 = 168.0;
-
-pub(crate) fn render_route_panel(
-    props: &RoutePanelProps,
-    dispatch: &UiDispatcher,
-) -> impl IntoElement {
-    div()
-        .id("route-panel-overlay")
-        .absolute()
-        .top_3()
-        .right_3()
-        .w(px(ROUTE_PANEL_WIDTH))
-        .occlude()
-        .flex()
-        .flex_col()
-        .gap_2()
-        .p_3()
-        .rounded_sm()
-        .bg(rgb(PANEL))
-        .border_1()
-        .border_color(rgb(BORDER))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .pb_2()
-                .border_b_1()
-                .border_color(rgb(BORDER))
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(rgb(TEXT))
-                        .truncate()
-                        .child(props.callsign.clone()),
-                )
-                .child(
-                    div()
-                        .id("close-route-panel")
-                        .px_1()
-                        .rounded_sm()
-                        .text_xs()
-                        .text_color(rgb(MUTED))
-                        .cursor_pointer()
-                        .hover(|style| style.bg(rgb(BUTTON_HOVER)).text_color(rgb(TEXT)))
-                        .on_click(dispatch.callback(UiEvent::DeselectAircraft))
-                        .child("×"),
-                ),
-        )
-        .child(render_route_box(&props.route_box, dispatch))
-}
 
 pub(crate) fn render_route_box(props: &RouteBoxProps, dispatch: &UiDispatcher) -> gpui::Div {
     div()

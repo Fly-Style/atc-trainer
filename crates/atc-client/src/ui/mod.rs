@@ -10,6 +10,7 @@ use gpui::{
 
 use crate::core::{
     context_menu::MenuAction,
+    control_panel::ControlPanelAction,
     traffic::TrafficLayout,
     view_model::{ScreenViewModel, WorkspaceViewModel},
 };
@@ -57,7 +58,8 @@ pub(crate) enum UiEvent {
     ToggleRoutePicking,
     UndoRouteAnchor,
     ClearRoute,
-    DeselectAircraft,
+    CloseControlPanel,
+    ControlPanelAction(ControlPanelAction),
     DismissAircraftMenu,
     ChooseAircraftMenuAction(MenuAction),
     ChoosePushbackHeading {

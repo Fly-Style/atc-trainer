@@ -80,12 +80,6 @@ pub(crate) struct RouteBoxProps {
     pub can_clear: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct RoutePanelProps {
-    pub route_box: RouteBoxProps,
-    pub callsign: SharedString,
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct RouteOverlayModel {
     pub filleted_points_m: Vec<[f64; 2]>,
@@ -405,18 +399,6 @@ fn first_leg_speed(
                 .map(|origin| RouteLegSpeed::from_classes(origin, to_class))
         }
         _ => None,
-    }
-}
-
-#[must_use]
-pub(crate) fn route_panel_props(
-    interaction: &InstructorInteraction,
-    aircraft: &AircraftState,
-    anchors: &[Anchor],
-) -> RoutePanelProps {
-    RoutePanelProps {
-        callsign: SharedString::from(aircraft.callsign.clone()),
-        route_box: route_box_props(interaction, aircraft, anchors),
     }
 }
 

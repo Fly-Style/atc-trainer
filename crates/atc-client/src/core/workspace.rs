@@ -14,6 +14,7 @@ use super::{
     anchors::{airport_anchors, map_anchor_at, AnchorFilter},
     camera::{project_map_point, viewport, MapBounds, SectorCamera},
     context_menu::{ContextMenuOutcome, MenuAction},
+    control_panel::{self, ControlPanelAction},
     pushback::OutsideClickButton,
     role::{
         ClientRole, HostedInvitation, HostingState, InstructorInteraction, InstructorRoleState,
@@ -159,6 +160,7 @@ pub enum WorkspaceIntent {
     },
     DismissAircraftMenu,
     ChooseAircraftMenuAction(MenuAction),
+    ControlPanelAction(ControlPanelAction),
     Key(KeyCommand, Bounds<Pixels>),
 }
 
@@ -932,6 +934,13 @@ impl WorkspaceState {
                 let outcome = interaction.choose_menu_action(action, selected);
                 transition.changed = !matches!(outcome, ContextMenuOutcome::Ignored);
                 if let ContextMenuOutcome::DispatchCommand(command) = outcome {
+                    transition.push(WorkspaceEffect::SendTrainerCommand(Box::new(command)));
+                }
+            }
+            Intent::ControlPanelAction(action) => {
+                if let Some(command) =
+                    selected.and_then(|aircraft| control_panel::command_for_action(aircraft, action))
+                {
                     transition.push(WorkspaceEffect::SendTrainerCommand(Box::new(command)));
                 }
             }

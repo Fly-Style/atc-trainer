@@ -9,9 +9,10 @@ use super::{
     anchors::{supports_pushback, supports_taxi, visible_anchors, AnchorPaintMode},
     camera::{project_map_point, viewport, MapBounds, SectorCamera},
     context_menu::{context_menu_props, ContextMenuProps},
+    control_panel::{control_panel_props, ControlPanelProps},
     pushback::{pushback_popover, PushbackPopoverProps},
     role::{ClientRole, HostingState, InteractionMode, StudentRoleState},
-    route::{build_route_overlay, route_panel_props, RouteOverlayModel, RoutePanelProps},
+    route::{build_route_overlay, RouteOverlayModel},
     traffic::TrafficSource,
     workspace::WorkspaceState,
 };
@@ -82,7 +83,7 @@ pub(crate) struct MapWorkspaceViewModel<'a> {
     pub traffic: Option<TrafficSource>,
     pub selected_aircraft: Option<&'a AircraftId>,
     pub selected_route: Option<RouteOverlayModel>,
-    pub route_panel: Option<RoutePanelProps>,
+    pub control_panel: Option<ControlPanelProps>,
     pub menu: Option<ContextMenuProps>,
     pub has_overlay: bool,
     pub pushback: Option<PushbackPopoverProps<'a>>,
@@ -146,13 +147,7 @@ impl<'a> WorkspaceViewModel<'a> {
                 required_airport,
             )
         });
-        let route_panel = interaction.and_then(|interaction| {
-            Some(route_panel_props(
-                interaction,
-                selected_aircraft_state?,
-                anchors,
-            ))
-        });
+        let control_panel = control_panel_props(state.role(), selected_aircraft_state, anchors, map);
         let pushback = interaction.and_then(|interaction| {
             let anchor = anchors.get(target?)?;
             let transform = state.camera.layout(state.airport_bounds?, viewport(map));
@@ -222,10 +217,11 @@ impl<'a> WorkspaceViewModel<'a> {
                 traffic,
                 selected_aircraft,
                 selected_route,
-                route_panel,
-                has_overlay: interaction.is_some_and(|interaction| {
-                    interaction.menu_anchor.is_some() || target.is_some()
-                }),
+                has_overlay: control_panel.is_some()
+                    || interaction.is_some_and(|interaction| {
+                        interaction.menu_anchor.is_some() || target.is_some()
+                    }),
+                control_panel,
                 menu,
                 pushback,
             }),

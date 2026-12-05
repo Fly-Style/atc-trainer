@@ -10,14 +10,15 @@ use gpui::{canvas, div, prelude::*, px, rgb, MouseButton};
 use crate::core::{
     anchors::{airport_anchors, AnchorPaintMode},
     camera::{project_map_point, viewport},
+    control_panel::{CONTROL_PANEL_INSET, CONTROL_PANEL_WIDTH},
     traffic::{self, TrafficSource},
     view_model::MapWorkspaceViewModel,
 };
 
 use super::{
     overlays::{
-        context_menu::render_context_menu, pushback_picker::render_pushback_picker,
-        route_box::render_route_panel,
+        context_menu::render_context_menu, control_panel::render_control_panel,
+        pushback_picker::render_pushback_picker,
     },
     theme::MUTED,
     UiDispatcher, UiEvent, WorkspaceWidgets,
@@ -117,8 +118,8 @@ pub(super) fn render_map_area(
         })
         .child(canvas)
         .when_some(props.chrome.airport, |map, airport| {
-            let north_right = if props.route_panel.is_some() {
-                px(304.0)
+            let north_right = if props.control_panel.is_some() {
+                CONTROL_PANEL_WIDTH + CONTROL_PANEL_INSET * 2.0
             } else {
                 px(16.0)
             };
@@ -146,9 +147,9 @@ pub(super) fn render_map_area(
         })
         .children(
             props
-                .route_panel
+                .control_panel
                 .as_ref()
-                .map(|panel| render_route_panel(panel, dispatch)),
+                .map(|panel| render_control_panel(panel, dispatch)),
         )
         .children(
             props

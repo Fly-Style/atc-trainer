@@ -1,0 +1,1111 @@
+use std::fmt::Write as _;
+
+use atc_shared::{
+    aircraft::{AircraftState, MovementMode, PhysicalAircraftState},
+    protocol::TrainerCommand,
+    GroundState,
+};
+use gpui::{px, Bounds, Pixels, SharedString};
+
+use crate::sector::Anchor;
+
+use super::{
+    context_menu::ground_state_label,
+    role::{ClientRole, InstructorInteraction},
+    route::{aircraft_ground_route, can_edit_ground_route, route_box_props, RouteBoxProps},
+};
+
+pub(crate) const CONTROL_PANEL_WIDTH: Pixels = px(280.0);
+pub(crate) const CONTROL_PANEL_INSET: Pixels = px(12.0);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ControlPanelAction {
+    Move,
+    Stop,
+    MarkDepReady,
+    Shutdown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TerminalGroundAction {
+    MarkDepReady,
+    Shutdown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct GroundMovementEligibility {
+    pub terminal_action: Option<TerminalGroundAction>,
+    pub starting_taxi: bool,
+    pub can_move: bool,
+    pub can_stop: bool,
+    pub can_finish_taxi: bool,
+}
+
+#[must_use]
+pub(crate) fn ground_movement_eligibility(
+    physical: &PhysicalAircraftState,
+) -> GroundMovementEligibility {
+    use GroundState::{Arrived, Startup, TaxiIn, TaxiOut};
+
+    if !can_edit_ground_route(physical.ground_state) {
+        return GroundMovementEligibility {
+            terminal_action: None,
+            starting_taxi: false,
+            can_move: false,
+            can_stop: false,
+            can_finish_taxi: false,
+        };
+    }
+
+    let starting_taxi = matches!(physical.ground_state, Startup | Arrived);
+    let has_route = !aircraft_ground_route(physical).is_empty();
+    let taxiing = physical.movement_mode == MovementMode::Taxiing;
+    let stationary = physical.ground_speed_kt == 0.0 && !taxiing;
+    let can_finish_taxi = stationary
+        && matches!(
+            physical.movement_mode,
+            MovementMode::Parked | MovementMode::Holding
+        );
+    let terminal_action = match physical.ground_state {
+        TaxiOut => Some(TerminalGroundAction::MarkDepReady),
+        TaxiIn => Some(TerminalGroundAction::Shutdown),
+        _ => None,
+    };
+
+    GroundMovementEligibility {
+        terminal_action,
+        starting_taxi,
+        can_move: has_route && stationary,
+        can_stop: !starting_taxi && taxiing,
+        can_finish_taxi,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GroundStateTone {
+    Green,
+    Amber,
+    Cyan,
+    Muted,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MotionStatus {
+    AutoStoppedOccupancy,
+    PushingBack,
+    Moving,
+    Holding,
+}
+
+impl MotionStatus {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::AutoStoppedOccupancy => "Auto-stopped: anchor occupied",
+            Self::PushingBack => "Pushing back",
+            Self::Moving => "Moving",
+            Self::Holding => "Holding",
+        }
+    }
+
+    #[must_use]
+    pub const fn is_amber(self) -> bool {
+        matches!(self, Self::AutoStoppedOccupancy | Self::PushingBack)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TerminalActionProps {
+    pub label: &'static str,
+    pub disabled_reason: Option<&'static str>,
+    pub action: ControlPanelAction,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RouteSlotProps {
+    /// Active/editable slot mounting the shared Route Box view model (`#69`).
+    Editable(RouteBoxProps),
+    /// Disabled slot for pre-taxi, terminal, and airborne states with a concise cue.
+    Disabled { cue: &'static str },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ControlPanelProps {
+    pub callsign: SharedString,
+    pub type_and_wake: SharedString,
+    pub speed_heading: SharedString,
+    pub state_label: &'static str,
+    pub route_slot: RouteSlotProps,
+    pub terminal: Option<TerminalActionProps>,
+    pub max_height: Option<Pixels>,
+    pub state_tone: GroundStateTone,
+    pub motion_status: MotionStatus,
+    pub can_move: bool,
+    pub can_stop: bool,
+}
+
+#[must_use]
+pub const fn ground_state_tone(state: GroundState) -> GroundStateTone {
+    match state {
+        GroundState::Startup | GroundState::TaxiOut | GroundState::TaxiIn => GroundStateTone::Green,
+        GroundState::Pushback => GroundStateTone::Amber,
+        GroundState::Cleared | GroundState::Arrived => GroundStateTone::Cyan,
+        GroundState::New | GroundState::DepReady | GroundState::Shutdown | GroundState::Flight => {
+            GroundStateTone::Muted
+        }
+    }
+}
+
+#[must_use]
+pub fn motion_status(physical: &PhysicalAircraftState) -> MotionStatus {
+    if physical.auto_stopped_for_occupancy {
+        return MotionStatus::AutoStoppedOccupancy;
+    }
+    if physical.active_pushback.is_some() || physical.movement_mode == MovementMode::Pushback {
+        return MotionStatus::PushingBack;
+    }
+    if matches!(
+        physical.movement_mode,
+        MovementMode::Taxiing
+            | MovementMode::Airborne
+            | MovementMode::TakeoffRoll
+            | MovementMode::LandingRoll
+            | MovementMode::Vacating
+    ) || physical.ground_speed_kt > 0.0
+    {
+        return MotionStatus::Moving;
+    }
+    MotionStatus::Holding
+}
+
+const fn terminal_action_props(eligibility: GroundMovementEligibility) -> Option<TerminalActionProps> {
+    match eligibility.terminal_action {
+        Some(TerminalGroundAction::MarkDepReady) => Some(TerminalActionProps {
+            label: "Mark Dep Ready",
+            disabled_reason: if eligibility.can_finish_taxi {
+                None
+            } else {
+                Some("Stop aircraft to mark ready")
+            },
+            action: ControlPanelAction::MarkDepReady,
+            enabled: eligibility.can_finish_taxi,
+        }),
+        Some(TerminalGroundAction::Shutdown) => Some(TerminalActionProps {
+            label: "Shutdown",
+            disabled_reason: if eligibility.can_finish_taxi {
+                None
+            } else {
+                Some("Stop aircraft to shut down")
+            },
+            action: ControlPanelAction::Shutdown,
+            enabled: eligibility.can_finish_taxi,
+        }),
+        None => None,
+    }
+}
+
+fn route_slot(
+    interaction: &InstructorInteraction,
+    aircraft: &AircraftState,
+    anchors: &[Anchor],
+) -> RouteSlotProps {
+    use GroundState::{
+        Arrived, Cleared, DepReady, Flight, New, Pushback, Shutdown, Startup, TaxiIn, TaxiOut,
+    };
+    let physical = &aircraft.physical;
+    match physical.ground_state {
+        Startup | Arrived | TaxiOut | TaxiIn => {
+            RouteSlotProps::Editable(route_box_props(interaction, aircraft, anchors))
+        }
+        New | Cleared => RouteSlotProps::Disabled {
+            cue: "Right-click label for clearance/pushback",
+        },
+        Pushback => {
+            let cue = if physical.active_pushback.is_some()
+                || physical.movement_mode == MovementMode::Pushback
+            {
+                "Pushback in progress — right-click label once stopped"
+            } else {
+                "Right-click label for startup approval"
+            };
+            RouteSlotProps::Disabled { cue }
+        }
+        DepReady => RouteSlotProps::Disabled {
+            cue: "Ready for departure — taxi route locked",
+        },
+        Shutdown => RouteSlotProps::Disabled {
+            cue: "Aircraft shut down — no ground actions",
+        },
+        Flight => RouteSlotProps::Disabled {
+            cue: "Airborne — ground controls unavailable",
+        },
+    }
+}
+
+#[must_use]
+fn format_type_and_wake(aircraft: &AircraftState) -> SharedString {
+    let wake = aircraft.wake_turbulence.as_code();
+    let mut text = String::with_capacity(aircraft.aircraft_type.len() + 1 + wake.len());
+    text.push_str(&aircraft.aircraft_type);
+    text.push('/');
+    text.push_str(wake);
+    SharedString::from(text)
+}
+
+#[must_use]
+fn format_speed_heading(physical: &PhysicalAircraftState) -> SharedString {
+    let speed = if physical.ground_speed_kt.is_finite() && physical.ground_speed_kt > 0.0 {
+        physical.ground_speed_kt
+    } else {
+        0.0
+    };
+    let heading_norm = if physical.heading_deg.is_finite() {
+        physical.heading_deg.rem_euclid(360.0)
+    } else {
+        0.0
+    };
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "rem_euclid(360.0).round() is guaranteed finite in 0.0..=360.0"
+    )]
+    let heading = (heading_norm.round() as u16) % 360;
+
+    // Max typical length: "GS 999 kt · HDG 359°" (22 bytes including UTF-8 punctuation).
+    let mut text = String::with_capacity(24);
+    let _ = write!(text, "GS {speed:.0} kt · HDG {heading:03}°");
+    SharedString::from(text)
+}
+
+#[must_use]
+pub(crate) fn control_panel_props(
+    role: &ClientRole,
+    aircraft: Option<&AircraftState>,
+    anchors: &[Anchor],
+    map: Bounds<Pixels>,
+) -> Option<ControlPanelProps> {
+    let instructor = role.instructor()?;
+    let selected_id = instructor.interaction.selected_aircraft.as_ref()?;
+    let aircraft = aircraft.filter(|aircraft| &aircraft.aircraft_id == selected_id)?;
+    let physical = &aircraft.physical;
+    let eligibility = ground_movement_eligibility(physical);
+    let vertical_margin = CONTROL_PANEL_INSET * 2.0;
+    let max_height = (map.size.height > vertical_margin).then(|| map.size.height - vertical_margin);
+
+    Some(ControlPanelProps {
+        callsign: SharedString::new(aircraft.callsign.as_str()),
+        type_and_wake: format_type_and_wake(aircraft),
+        speed_heading: format_speed_heading(physical),
+        state_label: ground_state_label(physical.ground_state),
+        route_slot: route_slot(&instructor.interaction, aircraft, anchors),
+        terminal: terminal_action_props(eligibility),
+        max_height,
+        state_tone: ground_state_tone(physical.ground_state),
+        motion_status: motion_status(physical),
+        can_move: eligibility.can_move,
+        can_stop: eligibility.can_stop,
+    })
+}
+
+#[must_use]
+pub(crate) fn command_for_action(
+    aircraft: &AircraftState,
+    action: ControlPanelAction,
+) -> Option<TrainerCommand> {
+    let eligibility = ground_movement_eligibility(&aircraft.physical);
+    let aircraft_id = aircraft.aircraft_id.clone();
+    match action {
+        ControlPanelAction::Move if eligibility.can_move => {
+            Some(TrainerCommand::MoveGroundAircraft { aircraft_id })
+        }
+        ControlPanelAction::Stop if eligibility.can_stop => {
+            Some(TrainerCommand::StopGroundAircraft { aircraft_id })
+        }
+        ControlPanelAction::MarkDepReady
+            if eligibility.can_finish_taxi
+                && eligibility.terminal_action == Some(TerminalGroundAction::MarkDepReady) =>
+        {
+            Some(TrainerCommand::MarkDepReady { aircraft_id })
+        }
+        ControlPanelAction::Shutdown
+            if eligibility.can_finish_taxi
+                && eligibility.terminal_action == Some(TerminalGroundAction::Shutdown) =>
+        {
+            Some(TrainerCommand::MarkShutdown { aircraft_id })
+        }
+        ControlPanelAction::Move
+        | ControlPanelAction::Stop
+        | ControlPanelAction::MarkDepReady
+        | ControlPanelAction::Shutdown => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use atc_shared::{
+        aircraft::{
+            AircraftOrigin, AircraftState, FlightPlan, FlightRuleType, MovementMode,
+            PhysicalAircraftState, SquawkMode, StudentAircraftState, WakeTurbulenceCategory,
+        },
+        ids::{AircraftId, PositionId, SectorId, SessionId, StudentToken},
+        protocol::{CommandRejectedPayload, JoinStudentResponse, ServerEvent, TrainerCommand},
+        role::StudentPositionType,
+        GroundAnchorId, GroundState, PushbackPlan,
+    };
+    use gpui::{point, px, size, Bounds};
+
+    use super::{
+        command_for_action, control_panel_props, ground_state_tone, motion_status,
+        ControlPanelAction, GroundStateTone, MotionStatus, RouteSlotProps, TerminalActionProps,
+    };
+    use crate::{
+        core::{
+            context_menu::{context_menu_props, MenuAction},
+            role::{
+                ClientRole, InstructorInteraction, InstructorRoleState, InteractionMode,
+                StudentRoleState,
+            },
+            route::{RouteAnchorRow, RouteLegSpeed},
+            view_model::{ScreenViewModel, WorkspaceViewModel},
+            workspace::{WorkspaceConfig, WorkspaceEffect, WorkspaceIntent, WorkspaceState},
+        },
+        sector::Anchor,
+    };
+    use atc_shared::{AnchorCapability, AnchorSpeedClass};
+
+    fn sample_aircraft(ground_state: GroundState) -> AircraftState {
+        AircraftState {
+            aircraft_id: AircraftId::new("ac_101"),
+            origin: AircraftOrigin::Scenario,
+            callsign: "AUI101".into(),
+            aircraft_type: "B738".into(),
+            wake_turbulence: WakeTurbulenceCategory::Medium,
+            flight_plan: FlightPlan {
+                flight_rules: FlightRuleType::Ifr,
+                departure_airfield: "UKBB".into(),
+                destination_airfield: "EGLL".into(),
+                alternate_airfield: None,
+                cruise_altitude_ft: Some(36_000),
+                route: String::new(),
+                remarks: String::new(),
+            },
+            physical: PhysicalAircraftState {
+                lat_deg: 50.335,
+                lon_deg: 30.887,
+                heading_deg: 90.0,
+                altitude_ft: 0.0,
+                ground_speed_kt: 0.0,
+                air_speed_kt: None,
+                movement_mode: MovementMode::Holding,
+                squawk_mode: SquawkMode::Standby,
+                squawk_code: None,
+                stand_label: Some("101".into()),
+                ground_state,
+                active_ground_route: Vec::new(),
+                draft_ground_route: Vec::new(),
+                active_pushback: None,
+                active_ground_leg_speed_kt: None,
+                auto_stopped_for_occupancy: false,
+            },
+            student: StudentAircraftState::default(),
+            draft_path: None,
+            active_path: None,
+            revision: 1,
+        }
+    }
+
+    fn instructor_selecting(aircraft_id: &AircraftId, mode: InteractionMode) -> ClientRole {
+        ClientRole::Instructor(InstructorRoleState {
+            interaction: InstructorInteraction {
+                selected_aircraft: Some(aircraft_id.clone()),
+                mode,
+                menu_anchor: None,
+                ..Default::default()
+            },
+            ..InstructorRoleState::default()
+        })
+    }
+
+    fn student_role() -> ClientRole {
+        ClientRole::Student(StudentRoleState::Admitted {
+            address: "http://127.0.0.1:8080".into(),
+            admission: JoinStudentResponse {
+                student_token: StudentToken::new("stu_1"),
+                session_id: SessionId::new("sess_1"),
+                position_id: PositionId::new("pos_1"),
+                position_type: StudentPositionType::Gnd,
+                sector_id: SectorId::new("sec_1"),
+                sector_name: "UKBU".into(),
+                airport_icao: Some("UKBB".into()),
+            },
+        })
+    }
+
+    fn map_bounds() -> Bounds<gpui::Pixels> {
+        Bounds::new(point(px(140.0), px(64.0)), size(px(1000.0), px(700.0)))
+    }
+
+    fn sample_session_state(aircraft: Vec<AircraftState>) -> atc_shared::session::SessionState {
+        atc_shared::session::SessionState {
+            session_id: SessionId::new("sess_1"),
+            name: "Test".into(),
+            session_hash: atc_shared::ids::SessionHash::new("join-TEST"),
+            status: atc_shared::session::SessionStatus::Running,
+            sector_id: SectorId::new("sec_1"),
+            sector_name: "UKBU".into(),
+            airport_icao: Some("UKBB".into()),
+            student_position: None,
+            trainers: Vec::new(),
+            aircraft,
+            active_runway: "36R".into(),
+            metar: String::new(),
+            server_time: time::OffsetDateTime::UNIX_EPOCH,
+            revision: 1,
+        }
+    }
+
+    #[test]
+    fn hides_panel_when_no_aircraft_selected_or_in_student_mode() {
+        let aircraft = sample_aircraft(GroundState::TaxiOut);
+        let unselected = ClientRole::Instructor(InstructorRoleState::default());
+        assert!(control_panel_props(&unselected, Some(&aircraft), &[], map_bounds()).is_none());
+
+        let wrong_selection = instructor_selecting(&AircraftId::new("ac_other"), InteractionMode::Idle);
+        assert!(control_panel_props(&wrong_selection, Some(&aircraft), &[], map_bounds()).is_none());
+
+        let selected = instructor_selecting(&aircraft.aircraft_id, InteractionMode::Idle);
+        assert!(control_panel_props(&selected, None, &[], map_bounds()).is_none());
+        assert!(control_panel_props(&selected, Some(&aircraft), &[], map_bounds()).is_some());
+
+        assert!(control_panel_props(&student_role(), Some(&aircraft), &[], map_bounds()).is_none());
+        assert!(control_panel_props(
+            &ClientRole::Student(StudentRoleState::JoinForm),
+            Some(&aircraft),
+            &[],
+            map_bounds(),
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn classifies_pill_tone_for_all_ten_ground_states() {
+        use GroundState::{
+            Arrived, Cleared, DepReady, Flight, New, Pushback, Shutdown, Startup, TaxiIn, TaxiOut,
+        };
+        use GroundStateTone::{Amber, Cyan, Green, Muted};
+
+        let cases = [
+            (New, Muted, "NEW"),
+            (Cleared, Cyan, "CLEARED"),
+            (Pushback, Amber, "PUSHBACK"),
+            (Startup, Green, "STARTUP"),
+            (TaxiOut, Green, "TAXI OUT"),
+            (DepReady, Muted, "DEP READY"),
+            (Arrived, Cyan, "ARRIVED"),
+            (TaxiIn, Green, "TAXI IN"),
+            (Shutdown, Muted, "SHUTDOWN"),
+            (Flight, Muted, "FLIGHT"),
+        ];
+        for (state, expected_tone, expected_label) in cases {
+            assert_eq!(ground_state_tone(state), expected_tone, "{state:?}");
+            let aircraft = sample_aircraft(state);
+            let role = instructor_selecting(&aircraft.aircraft_id, InteractionMode::Idle);
+            let props = control_panel_props(&role, Some(&aircraft), &[], map_bounds())
+                .expect("selected aircraft projects control panel");
+            assert_eq!(props.state_tone, expected_tone, "{state:?}");
+            assert_eq!(props.state_label, expected_label, "{state:?}");
+            assert_eq!(props.callsign.as_ref(), "AUI101");
+            assert_eq!(props.type_and_wake.as_ref(), "B738/M");
+        }
+    }
+
+    #[test]
+    fn formats_live_telemetry_and_motion_status_including_occupancy_autostop() {
+        let mut aircraft = sample_aircraft(GroundState::TaxiOut);
+        aircraft.physical.ground_speed_kt = 14.6;
+        aircraft.physical.heading_deg = 359.7;
+        aircraft.physical.movement_mode = MovementMode::Taxiing;
+        let role = instructor_selecting(&aircraft.aircraft_id, InteractionMode::Idle);
+
+        let moving = control_panel_props(&role, Some(&aircraft), &[], map_bounds()).unwrap();
+        assert_eq!(moving.speed_heading.as_ref(), "GS 15 kt · HDG 000°");
+        assert_eq!(moving.motion_status, MotionStatus::Moving);
+        assert_eq!(moving.motion_status.label(), "Moving");
+
+        // Zero speed right after Move command while Taxiing is still Moving.
+        aircraft.physical.ground_speed_kt = 0.0;
+        aircraft.physical.heading_deg = 90.0;
+        assert_eq!(motion_status(&aircraft.physical), MotionStatus::Moving);
+
+        // Stationary holding.
+        aircraft.physical.movement_mode = MovementMode::Holding;
+        let holding = control_panel_props(&role, Some(&aircraft), &[], map_bounds()).unwrap();
+        assert_eq!(holding.speed_heading.as_ref(), "GS 0 kt · HDG 090°");
+        assert_eq!(holding.motion_status, MotionStatus::Holding);
+        assert_eq!(holding.motion_status.label(), "Holding");
+
+        // Auto-stopped for anchor occupancy takes precedence.
+        aircraft.physical.auto_stopped_for_occupancy = true;
+        let auto_stopped = control_panel_props(&role, Some(&aircraft), &[], map_bounds()).unwrap();
+        assert_eq!(
+            auto_stopped.motion_status,
+            MotionStatus::AutoStoppedOccupancy
+        );
+        assert_eq!(
+            auto_stopped.motion_status.label(),
+            "Auto-stopped: anchor occupied"
+        );
+        assert!(auto_stopped.motion_status.is_amber());
+
+        // Active pushback.
+        aircraft.physical.auto_stopped_for_occupancy = false;
+        aircraft.physical.ground_state = GroundState::Pushback;
+        aircraft.physical.movement_mode = MovementMode::Pushback;
+        aircraft.physical.ground_speed_kt = 4.0;
+        aircraft.physical.active_pushback = Some(PushbackPlan {
+            anchor_id: GroundAnchorId::new("PB-101"),
+            facing_deg: 270,
+            with_startup: false,
+        });
+        assert_eq!(motion_status(&aircraft.physical), MotionStatus::PushingBack);
+        assert_eq!(MotionStatus::PushingBack.label(), "Pushing back");
+
+        // Finished pushback awaiting startup is Holding.
+        aircraft.physical.active_pushback = None;
+        aircraft.physical.movement_mode = MovementMode::Holding;
+        aircraft.physical.ground_speed_kt = 0.0;
+        assert_eq!(motion_status(&aircraft.physical), MotionStatus::Holding);
+
+        // Non-finite and negative telemetry values clamp/wrap cleanly.
+        aircraft.physical.ground_speed_kt = f32::NAN;
+        aircraft.physical.heading_deg = -90.0;
+        let wrapped = control_panel_props(&role, Some(&aircraft), &[], map_bounds()).unwrap();
+        assert_eq!(wrapped.speed_heading.as_ref(), "GS 0 kt · HDG 270°");
+
+        aircraft.physical.ground_speed_kt = -5.0;
+        aircraft.physical.heading_deg = f32::INFINITY;
+        let sanitized = control_panel_props(&role, Some(&aircraft), &[], Bounds::default()).unwrap();
+        assert_eq!(sanitized.speed_heading.as_ref(), "GS 0 kt · HDG 000°");
+        assert!(sanitized.max_height.is_none());
+    }
+
+    #[test]
+    fn projects_route_slot_editable_or_disabled_with_cues_across_all_ten_states() {
+        use GroundState::{
+            Arrived, Cleared, DepReady, Flight, New, Pushback, Shutdown, Startup, TaxiIn, TaxiOut,
+        };
+
+        let catalog = [
+            Anchor {
+                id: "HOLD-C".into(),
+                lat_deg: 50.335,
+                lon_deg: 30.887,
+                position: [0.0, 0.0],
+                speed_class: AnchorSpeedClass::Standard,
+                capabilities: vec![AnchorCapability::Taxi],
+            },
+            Anchor {
+                id: "TWY-B1".into(),
+                lat_deg: 50.336,
+                lon_deg: 30.888,
+                position: [100.0, 100.0],
+                speed_class: AnchorSpeedClass::Main,
+                capabilities: vec![AnchorCapability::Taxi],
+            },
+            Anchor {
+                id: "TWY-B2".into(),
+                lat_deg: 50.337,
+                lon_deg: 30.888,
+                position: [100.0, 200.0],
+                speed_class: AnchorSpeedClass::Main,
+                capabilities: vec![AnchorCapability::Taxi],
+            },
+        ];
+        let a1 = GroundAnchorId::new("HOLD-C");
+        let a2 = GroundAnchorId::new("TWY-B1");
+        let a3 = GroundAnchorId::new("TWY-B2");
+
+        // Taxi-editable draft states: Startup, Arrived project shared RouteBoxProps with leg speeds.
+        for state in [Startup, Arrived] {
+            let mut aircraft = sample_aircraft(state);
+            aircraft.physical.draft_ground_route = vec![a1.clone(), a2.clone(), a3.clone()];
+            aircraft.physical.active_ground_route = vec![GroundAnchorId::new("IGNORED")];
+            let role = instructor_selecting(&aircraft.aircraft_id, InteractionMode::PickRoute);
+            let props = control_panel_props(&role, Some(&aircraft), &catalog, map_bounds()).unwrap();
+            let RouteSlotProps::Editable(route_box) = props.route_slot else {
+                panic!("expected editable route box for {state:?}");
+            };
+            assert_eq!(route_box.header.as_ref(), "TAXI ROUTE (3 ANCHORS)");
+            assert!(route_box.can_edit);
+            assert!(route_box.picking);
+            assert!(route_box.can_undo);
+            assert!(route_box.can_clear);
+            assert_eq!(
+                route_box.rows,
+                vec![
+                    RouteAnchorRow {
+                        anchor_id: "HOLD-C".into(),
+                        index: 1,
+                        leg_speed: Some(RouteLegSpeed::Standard15Kt),
+                        is_current_target: true,
+                    },
+                    RouteAnchorRow {
+                        anchor_id: "TWY-B1".into(),
+                        index: 2,
+                        leg_speed: Some(RouteLegSpeed::Standard15Kt),
+                        is_current_target: false,
+                    },
+                    RouteAnchorRow {
+                        anchor_id: "TWY-B2".into(),
+                        index: 3,
+                        leg_speed: Some(RouteLegSpeed::Main30Kt),
+                        is_current_target: false,
+                    },
+                ],
+                "{state:?}"
+            );
+        }
+
+        // Taxi-editable active states: TaxiOut, TaxiIn project active route through shared RouteBoxProps.
+        for state in [TaxiOut, TaxiIn] {
+            let mut aircraft = sample_aircraft(state);
+            aircraft.physical.active_ground_route = vec![a1.clone()];
+            aircraft.physical.draft_ground_route = vec![GroundAnchorId::new("IGNORED")];
+            let role = instructor_selecting(&aircraft.aircraft_id, InteractionMode::Idle);
+            let props = control_panel_props(&role, Some(&aircraft), &catalog, map_bounds()).unwrap();
+            let RouteSlotProps::Editable(route_box) = props.route_slot else {
+                panic!("expected editable route box for {state:?}");
+            };
+            assert_eq!(route_box.header.as_ref(), "TAXI ROUTE (1 ANCHOR)");
+            assert!(route_box.can_edit);
+            assert!(!route_box.picking);
+            assert_eq!(route_box.rows.len(), 1);
+            assert_eq!(route_box.rows[0].anchor_id.as_ref(), "HOLD-C");
+            assert!(route_box.rows[0].is_current_target);
+        }
+
+        // Pre-taxi, terminal, and airborne states disable route editing with concise cues.
+        for (state, active_pb, expected_cue) in [
+            (New, false, "Right-click label for clearance/pushback"),
+            (Cleared, false, "Right-click label for clearance/pushback"),
+            (
+                Pushback,
+                true,
+                "Pushback in progress — right-click label once stopped",
+            ),
+            (Pushback, false, "Right-click label for startup approval"),
+            (DepReady, false, "Ready for departure — taxi route locked"),
+            (Shutdown, false, "Aircraft shut down — no ground actions"),
+            (Flight, false, "Airborne — ground controls unavailable"),
+        ] {
+            let mut aircraft = sample_aircraft(state);
+            if active_pb {
+                aircraft.physical.movement_mode = MovementMode::Pushback;
+                aircraft.physical.active_pushback = Some(PushbackPlan {
+                    anchor_id: GroundAnchorId::new("PB-101"),
+                    facing_deg: 90,
+                    with_startup: false,
+                });
+            }
+            let role = instructor_selecting(&aircraft.aircraft_id, InteractionMode::Idle);
+            let props = control_panel_props(&role, Some(&aircraft), &catalog, map_bounds()).unwrap();
+            assert_eq!(
+                props.route_slot,
+                RouteSlotProps::Disabled { cue: expected_cue },
+                "{state:?} active_pb={active_pb}"
+            );
+            assert!(!props.can_move, "{state:?}");
+            assert!(!props.can_stop, "{state:?}");
+            assert!(props.terminal.is_none(), "{state:?}");
+        }
+    }
+
+    #[test]
+    fn enforces_movement_and_terminal_button_legality_and_matches_context_menu() {
+        // Startup / Arrived: Move enabled only with draft route while stationary; no Stop, no terminal.
+        for state in [GroundState::Startup, GroundState::Arrived] {
+            let mut aircraft = sample_aircraft(state);
+            let role = instructor_selecting(&aircraft.aircraft_id, InteractionMode::Idle);
+            let no_route = control_panel_props(&role, Some(&aircraft), &[], map_bounds()).unwrap();
+            assert!(!no_route.can_move);
+            assert!(!no_route.can_stop);
+            assert!(no_route.terminal.is_none());
+
+            aircraft
+                .physical
+                .draft_ground_route
+                .push(GroundAnchorId::new("HOLD-C"));
+            let ready = control_panel_props(&role, Some(&aircraft), &[], map_bounds()).unwrap();
+            assert!(ready.can_move);
+            assert!(!ready.can_stop);
+            assert!(ready.terminal.is_none());
+
+            // Verify shared eligibility produces identical Move/Stop/terminal availability in context menu.
+            let menu_interaction = InstructorInteraction {
+                selected_aircraft: Some(aircraft.aircraft_id.clone()),
+                mode: InteractionMode::Idle,
+                menu_anchor: Some(point(px(200.0), px(200.0))),
+                ..Default::default()
+            };
+            let menu = context_menu_props(&menu_interaction, &aircraft, map_bounds()).unwrap();
+            let has_enabled = |target: MenuAction| {
+                menu.rows
+                    .iter()
+                    .flatten()
+                    .any(|row| row.action == Some(target))
+            };
+            assert_eq!(has_enabled(MenuAction::Move), ready.can_move);
+            assert_eq!(has_enabled(MenuAction::Stop), ready.can_stop);
+            assert!(!has_enabled(MenuAction::MarkDepReady));
+            assert!(!has_enabled(MenuAction::Shutdown));
+        }
+
+        // TaxiOut / TaxiIn: Move/Stop and terminal button with disabled helper text while moving.
+        for (state, terminal_action, menu_terminal, label, reason) in [
+            (
+                GroundState::TaxiOut,
+                ControlPanelAction::MarkDepReady,
+                MenuAction::MarkDepReady,
+                "Mark Dep Ready",
+                "Stop aircraft to mark ready",
+            ),
+            (
+                GroundState::TaxiIn,
+                ControlPanelAction::Shutdown,
+                MenuAction::Shutdown,
+                "Shutdown",
+                "Stop aircraft to shut down",
+            ),
+        ] {
+            let mut aircraft = sample_aircraft(state);
+            aircraft
+                .physical
+                .active_ground_route
+                .push(GroundAnchorId::new("HOLD-C"));
+            let role = instructor_selecting(&aircraft.aircraft_id, InteractionMode::Idle);
+            let menu_interaction = InstructorInteraction {
+                selected_aircraft: Some(aircraft.aircraft_id.clone()),
+                mode: InteractionMode::Idle,
+                menu_anchor: Some(point(px(200.0), px(200.0))),
+                ..Default::default()
+            };
+
+            // Stationary with route: Move enabled, Stop disabled, terminal enabled without helper text.
+            let stopped = control_panel_props(&role, Some(&aircraft), &[], map_bounds()).unwrap();
+            assert!(stopped.can_move);
+            assert!(!stopped.can_stop);
+            assert_eq!(
+                stopped.terminal,
+                Some(TerminalActionProps {
+                    label,
+                    disabled_reason: None,
+                    action: terminal_action,
+                    enabled: true,
+                })
+            );
+            let stopped_menu = context_menu_props(&menu_interaction, &aircraft, map_bounds()).unwrap();
+            assert!(stopped_menu.rows.iter().flatten().any(|r| r.action == Some(MenuAction::Move)));
+            assert!(!stopped_menu.rows.iter().flatten().any(|r| r.action == Some(MenuAction::Stop)));
+            assert!(stopped_menu.rows.iter().flatten().any(|r| r.action == Some(menu_terminal)));
+
+            // Auto-stopped for occupancy: still stationary, so Move and terminal are enabled.
+            aircraft.physical.auto_stopped_for_occupancy = true;
+            let auto_stopped =
+                control_panel_props(&role, Some(&aircraft), &[], map_bounds()).unwrap();
+            assert!(auto_stopped.can_move);
+            assert!(!auto_stopped.can_stop);
+            assert!(auto_stopped.terminal.unwrap().enabled);
+
+            // Moving (taxiing) even at 0 kt before the first tick: Move disabled, Stop enabled, terminal disabled.
+            aircraft.physical.auto_stopped_for_occupancy = false;
+            aircraft.physical.movement_mode = MovementMode::Taxiing;
+            aircraft.physical.ground_speed_kt = 0.0;
+            let launching = control_panel_props(&role, Some(&aircraft), &[], map_bounds()).unwrap();
+            assert!(!launching.can_move);
+            assert!(launching.can_stop);
+            assert_eq!(
+                launching.terminal,
+                Some(TerminalActionProps {
+                    label,
+                    disabled_reason: Some(reason),
+                    action: terminal_action,
+                    enabled: false,
+                })
+            );
+
+            // Moving (taxiing) at cruise taxi speed: Move disabled, Stop enabled, terminal disabled with helper text.
+            aircraft.physical.ground_speed_kt = 15.0;
+            let moving = control_panel_props(&role, Some(&aircraft), &[], map_bounds()).unwrap();
+            assert!(!moving.can_move);
+            assert!(moving.can_stop);
+            assert_eq!(
+                moving.terminal,
+                Some(TerminalActionProps {
+                    label,
+                    disabled_reason: Some(reason),
+                    action: terminal_action,
+                    enabled: false,
+                })
+            );
+            let moving_menu = context_menu_props(&menu_interaction, &aircraft, map_bounds()).unwrap();
+            assert!(!moving_menu.rows.iter().flatten().any(|r| r.action == Some(MenuAction::Move)));
+            assert!(moving_menu.rows.iter().flatten().any(|r| r.action == Some(MenuAction::Stop)));
+            assert!(!moving_menu.rows.iter().flatten().any(|r| r.action == Some(menu_terminal)));
+
+            // Stationary with empty remaining route: Move disabled, Stop disabled, terminal enabled.
+            aircraft.physical.movement_mode = MovementMode::Holding;
+            aircraft.physical.ground_speed_kt = 0.0;
+            aircraft.physical.active_ground_route.clear();
+            let arrived_end =
+                control_panel_props(&role, Some(&aircraft), &[], map_bounds()).unwrap();
+            assert!(!arrived_end.can_move);
+            assert!(!arrived_end.can_stop);
+            assert!(arrived_end.terminal.unwrap().enabled);
+        }
+    }
+
+    #[test]
+    fn illegal_control_panel_actions_never_emit_trainer_commands() {
+        use ControlPanelAction::{MarkDepReady, Move, Shutdown, Stop};
+        use GroundState::{
+            Arrived, Cleared, DepReady, Flight, New, Pushback, Shutdown as ShutdownState, Startup,
+            TaxiIn, TaxiOut,
+        };
+
+        let all_actions = [Move, Stop, MarkDepReady, Shutdown];
+
+        // Non-taxi states never emit any command.
+        for state in [New, Cleared, Pushback, DepReady, ShutdownState, Flight] {
+            let mut aircraft = sample_aircraft(state);
+            aircraft
+                .physical
+                .draft_ground_route
+                .push(GroundAnchorId::new("A1"));
+            aircraft
+                .physical
+                .active_ground_route
+                .push(GroundAnchorId::new("A1"));
+            for action in all_actions {
+                assert!(
+                    command_for_action(&aircraft, action).is_none(),
+                    "{state:?} must reject {action:?}"
+                );
+            }
+        }
+
+        // Startup without draft route rejects everything; with draft route accepts only Move.
+        let mut startup = sample_aircraft(Startup);
+        for action in all_actions {
+            assert!(command_for_action(&startup, action).is_none());
+        }
+        startup
+            .physical
+            .draft_ground_route
+            .push(GroundAnchorId::new("A1"));
+        assert!(matches!(
+            command_for_action(&startup, Move),
+            Some(TrainerCommand::MoveGroundAircraft { .. })
+        ));
+        for illegal in [Stop, MarkDepReady, Shutdown] {
+            assert!(command_for_action(&startup, illegal).is_none());
+        }
+
+        // Arrived with draft route accepts only Move.
+        let mut arrived = sample_aircraft(Arrived);
+        arrived
+            .physical
+            .draft_ground_route
+            .push(GroundAnchorId::new("A1"));
+        assert!(matches!(
+            command_for_action(&arrived, Move),
+            Some(TrainerCommand::MoveGroundAircraft { .. })
+        ));
+        for illegal in [Stop, MarkDepReady, Shutdown] {
+            assert!(command_for_action(&arrived, illegal).is_none());
+        }
+
+        // TaxiOut moving accepts only Stop.
+        let mut taxi_out = sample_aircraft(TaxiOut);
+        taxi_out
+            .physical
+            .active_ground_route
+            .push(GroundAnchorId::new("A1"));
+        taxi_out.physical.movement_mode = MovementMode::Taxiing;
+        taxi_out.physical.ground_speed_kt = 12.0;
+        assert!(matches!(
+            command_for_action(&taxi_out, Stop),
+            Some(TrainerCommand::StopGroundAircraft { .. })
+        ));
+        for illegal in [Move, MarkDepReady, Shutdown] {
+            assert!(command_for_action(&taxi_out, illegal).is_none());
+        }
+
+        // TaxiOut stationary accepts Move and MarkDepReady, never Stop or Shutdown.
+        taxi_out.physical.movement_mode = MovementMode::Holding;
+        taxi_out.physical.ground_speed_kt = 0.0;
+        assert!(matches!(
+            command_for_action(&taxi_out, Move),
+            Some(TrainerCommand::MoveGroundAircraft { .. })
+        ));
+        assert!(matches!(
+            command_for_action(&taxi_out, MarkDepReady),
+            Some(TrainerCommand::MarkDepReady { .. })
+        ));
+        for illegal in [Stop, Shutdown] {
+            assert!(command_for_action(&taxi_out, illegal).is_none());
+        }
+
+        // TaxiIn stationary accepts Move and Shutdown, never Stop or MarkDepReady.
+        let mut taxi_in = sample_aircraft(TaxiIn);
+        taxi_in
+            .physical
+            .active_ground_route
+            .push(GroundAnchorId::new("S1"));
+        assert!(matches!(
+            command_for_action(&taxi_in, Move),
+            Some(TrainerCommand::MoveGroundAircraft { .. })
+        ));
+        assert!(matches!(
+            command_for_action(&taxi_in, Shutdown),
+            Some(TrainerCommand::MarkShutdown { .. })
+        ));
+        for illegal in [Stop, MarkDepReady] {
+            assert!(command_for_action(&taxi_in, illegal).is_none());
+        }
+    }
+
+    #[test]
+    fn workspace_dispatches_legal_control_panel_actions_and_surfaces_command_rejected_banner() {
+        use crate::core::workspace::KeyCommand;
+
+        let mut aircraft = sample_aircraft(GroundState::TaxiOut);
+        aircraft
+            .physical
+            .active_ground_route
+            .push(GroundAnchorId::new("HOLD-C"));
+        aircraft.physical.movement_mode = MovementMode::Taxiing;
+        aircraft.physical.ground_speed_kt = 15.0;
+        let id = aircraft.aircraft_id.clone();
+
+        let mut workspace = WorkspaceState::new(WorkspaceConfig::default());
+        workspace.apply(WorkspaceIntent::ServerEventReceived(Box::new(
+            ServerEvent::SessionState(Box::new(sample_session_state(vec![aircraft]))),
+        )));
+
+        // Unselected: no panel projected, action emits nothing.
+        let view = WorkspaceViewModel::project(&workspace, map_bounds());
+        let ScreenViewModel::Workspace(props) = view.screen else {
+            panic!("expected workspace screen");
+        };
+        assert!(props.control_panel.is_none());
+        assert!(workspace
+            .apply(WorkspaceIntent::ControlPanelAction(
+                ControlPanelAction::Stop
+            ))
+            .effects
+            .is_empty());
+
+        // Select aircraft: panel projects, Stop emits StopGroundAircraft, MarkDepReady emits nothing.
+        workspace.apply(WorkspaceIntent::SelectAircraft(Some(id.clone())));
+        let view = WorkspaceViewModel::project(&workspace, map_bounds());
+        let ScreenViewModel::Workspace(props) = view.screen else {
+            panic!("expected workspace screen");
+        };
+        assert!(props.control_panel.is_some());
+
+        assert!(workspace
+            .apply(WorkspaceIntent::ControlPanelAction(
+                ControlPanelAction::MarkDepReady
+            ))
+            .effects
+            .is_empty());
+
+        let stop_transition = workspace.apply(WorkspaceIntent::ControlPanelAction(
+            ControlPanelAction::Stop,
+        ));
+        assert!(stop_transition.effects.iter().any(|effect| matches!(
+            effect,
+            WorkspaceEffect::SendTrainerCommand(cmd)
+                if matches!(**cmd, TrainerCommand::StopGroundAircraft { ref aircraft_id } if *aircraft_id == id)
+        )));
+
+        // Server CommandRejected surfaces a non-blocking error banner while keeping selection active.
+        workspace.apply(WorkspaceIntent::ServerEventReceived(Box::new(
+            ServerEvent::CommandRejected(CommandRejectedPayload {
+                correlation_id: "cli_1".into(),
+                code: "bad_request".into(),
+                message: "Occupied anchor within 35 m on the ground route".into(),
+            }),
+        )));
+        let view = WorkspaceViewModel::project(&workspace, map_bounds());
+        assert_eq!(
+            view.error.as_ref().map(AsRef::as_ref),
+            Some("Command rejected: Occupied anchor within 35 m on the ground route")
+        );
+        let ScreenViewModel::Workspace(props) = view.screen else {
+            panic!("expected workspace screen");
+        };
+        assert!(props.control_panel.is_some());
+
+        // Esc dismisses selection and hides the panel.
+        workspace.apply(WorkspaceIntent::Key(KeyCommand::Escape, map_bounds()));
+        let view = WorkspaceViewModel::project(&workspace, map_bounds());
+        let ScreenViewModel::Workspace(props) = view.screen else {
+            panic!("expected workspace screen");
+        };
+        assert!(props.control_panel.is_none());
+
+        // Re-select then close via SelectAircraft(None) (close button path).
+        workspace.apply(WorkspaceIntent::SelectAircraft(Some(id)));
+        workspace.apply(WorkspaceIntent::SelectAircraft(None));
+        let view = WorkspaceViewModel::project(&workspace, map_bounds());
+        let ScreenViewModel::Workspace(props) = view.screen else {
+            panic!("expected workspace screen");
+        };
+        assert!(props.control_panel.is_none());
+    }
+
+    #[test]
+    fn student_workspace_ignores_selection_and_control_panel_actions() {
+        let mut aircraft = sample_aircraft(GroundState::TaxiOut);
+        aircraft
+            .physical
+            .active_ground_route
+            .push(GroundAnchorId::new("HOLD-C"));
+        let id = aircraft.aircraft_id.clone();
+
+        let mut workspace = WorkspaceState::new(WorkspaceConfig::default());
+        workspace.apply(WorkspaceIntent::ShowJoinForm);
+        workspace.apply(WorkspaceIntent::SubmitJoin {
+            address_result: Ok("http://127.0.0.1:8080".into()),
+            raw_invitation: "join-123".into(),
+        });
+        workspace.apply(WorkspaceIntent::JoinCompleted {
+            address: "http://127.0.0.1:8080".into(),
+            result: Ok(Box::new(JoinStudentResponse {
+                student_token: StudentToken::new("stu_1"),
+                session_id: SessionId::new("sess_1"),
+                position_id: PositionId::new("pos_1"),
+                position_type: StudentPositionType::Gnd,
+                sector_id: SectorId::new("sec_1"),
+                sector_name: "UKBU".into(),
+                airport_icao: Some("UKBB".into()),
+            })),
+        });
+        workspace.apply(WorkspaceIntent::ServerEventReceived(Box::new(
+            ServerEvent::SessionState(Box::new(sample_session_state(vec![aircraft]))),
+        )));
+
+        assert!(!workspace.apply(WorkspaceIntent::SelectAircraft(Some(id))).changed);
+        for action in [
+            ControlPanelAction::Move,
+            ControlPanelAction::Stop,
+            ControlPanelAction::MarkDepReady,
+            ControlPanelAction::Shutdown,
+        ] {
+            let transition = workspace.apply(WorkspaceIntent::ControlPanelAction(action));
+            assert!(transition.effects.is_empty(), "student must never emit {action:?}");
+        }
+    }
+}
