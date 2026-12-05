@@ -1,5 +1,5 @@
 use super::{
-    control_panel::{ground_movement_eligibility, TerminalGroundAction},
+    control_panel::{ground_movement_eligibility, is_pushback_in_progress, TerminalGroundAction},
     role::{InstructorInteraction, InteractionMode},
 };
 use atc_shared::{
@@ -75,7 +75,7 @@ fn menu_rows(physical: &PhysicalAircraftState) -> [Option<MenuRow>; 4] {
             approve_startup(),
             None,
         ],
-        Pushback if physical.active_pushback.is_none() && physical.ground_speed_kt == 0.0 => {
+        Pushback if !is_pushback_in_progress(physical) => {
             [approve_startup(), None, None, None]
         }
         Pushback => [

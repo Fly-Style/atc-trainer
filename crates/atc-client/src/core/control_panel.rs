@@ -42,6 +42,11 @@ pub(crate) struct GroundMovementEligibility {
 }
 
 #[must_use]
+pub(crate) fn is_pushback_in_progress(physical: &PhysicalAircraftState) -> bool {
+    physical.active_pushback.is_some() || physical.ground_speed_kt != 0.0
+}
+
+#[must_use]
 pub(crate) fn ground_movement_eligibility(
     physical: &PhysicalAircraftState,
 ) -> GroundMovementEligibility {
@@ -222,9 +227,7 @@ fn route_slot(
             cue: "Right-click label for clearance/pushback",
         },
         Pushback => {
-            let cue = if physical.active_pushback.is_some()
-                || physical.movement_mode == MovementMode::Pushback
-            {
+            let cue = if is_pushback_in_progress(physical) {
                 "Pushback in progress — right-click label once stopped"
             } else {
                 "Right-click label for startup approval"
@@ -719,6 +722,31 @@ mod tests {
             assert!(!props.can_stop, "{state:?}");
             assert!(props.terminal.is_none(), "{state:?}");
         }
+
+        // Pushback cue parity with context menu: non-zero speed without active_pushback still counts as in progress.
+        let mut coasting_pushback = sample_aircraft(Pushback);
+        coasting_pushback.physical.ground_speed_kt = 3.0;
+        let role = instructor_selecting(&coasting_pushback.aircraft_id, InteractionMode::Idle);
+        let props =
+            control_panel_props(&role, Some(&coasting_pushback), &catalog, map_bounds()).unwrap();
+        assert_eq!(
+            props.route_slot,
+            RouteSlotProps::Disabled {
+                cue: "Pushback in progress — right-click label once stopped",
+            }
+        );
+        let menu_interaction = InstructorInteraction {
+            selected_aircraft: Some(coasting_pushback.aircraft_id.clone()),
+            mode: InteractionMode::Idle,
+            menu_anchor: Some(point(px(200.0), px(200.0))),
+            ..Default::default()
+        };
+        let menu = context_menu_props(&menu_interaction, &coasting_pushback, map_bounds()).unwrap();
+        assert!(!menu
+            .rows
+            .iter()
+            .flatten()
+            .any(|row| row.action == Some(MenuAction::ApproveStartup)));
     }
 
     #[test]

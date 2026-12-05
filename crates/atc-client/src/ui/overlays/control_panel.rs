@@ -7,7 +7,8 @@ use crate::{
     },
     ui::{
         theme::{
-            AIRCRAFT_SELECTED, ANCHOR_HOVERED, ANCHOR_MAIN, BORDER, MUTED, PANEL, SELECTED, TEXT,
+            AIRCRAFT_SELECTED, ANCHOR_HOVERED, ANCHOR_MAIN, BORDER, BUTTON_BG, BUTTON_DISABLED,
+            BUTTON_HOVER, MUTED, PANEL, SELECTED, TEXT,
         },
         UiDispatcher, UiEvent,
     },
@@ -15,8 +16,6 @@ use crate::{
 
 use super::route_box::render_route_box;
 
-const BUTTON_BG: u32 = 0x25_2a_2b;
-const BUTTON_HOVER_BG: u32 = 0x34_3b_3b;
 const BUTTON_DISABLED_BG: u32 = 0x1c_20_21;
 const BUTTON_DISABLED_BORDER: u32 = 0x2a_2e_2f;
 const BUTTON_DISABLED_TEXT: u32 = 0x6c_75_73;
@@ -24,7 +23,6 @@ const STOP_ACTIVE_BG: u32 = 0x3a_2e_19;
 const STOP_ACTIVE_HOVER_BG: u32 = 0x4a_3a_20;
 const PILL_CYAN_BG: u32 = 0x1b_33_3c;
 const PILL_MUTED_BG: u32 = 0x22_26_27;
-const ROUTE_CUE_BG: u32 = 0x1d_21_22;
 
 const fn pill_colors(tone: GroundStateTone) -> (u32, u32, u32) {
     match tone {
@@ -60,6 +58,7 @@ pub(crate) fn render_control_panel(
         .p_3()
         .occlude()
         .overflow_hidden()
+        .overflow_y_scroll()
         .rounded_sm()
         .border_1()
         .border_color(rgb(BORDER))
@@ -177,7 +176,7 @@ fn render_route_slot(slot: &RouteSlotProps, dispatch: &UiDispatcher) -> impl Int
                     .rounded_sm()
                     .border_1()
                     .border_color(rgb(BORDER))
-                    .bg(rgb(ROUTE_CUE_BG))
+                    .bg(rgb(BUTTON_DISABLED))
                     .text_xs()
                     .text_color(rgb(MUTED))
                     .child(*cue),
@@ -245,7 +244,7 @@ fn action_button(
         let (bg, border, hover_bg) = if amber_when_enabled {
             (STOP_ACTIVE_BG, ANCHOR_HOVERED, STOP_ACTIVE_HOVER_BG)
         } else {
-            (BUTTON_BG, BORDER, BUTTON_HOVER_BG)
+            (BUTTON_BG, BORDER, BUTTON_HOVER)
         };
         base.bg(rgb(bg))
             .border_color(rgb(border))
@@ -283,7 +282,7 @@ fn render_terminal_action(
             .border_color(rgb(BORDER))
             .text_color(rgb(TEXT))
             .cursor_pointer()
-            .hover(|button| button.bg(rgb(BUTTON_HOVER_BG)))
+            .hover(|button| button.bg(rgb(BUTTON_HOVER)))
             .on_click(dispatch.callback(UiEvent::ControlPanelAction(terminal.action)))
     } else {
         button
