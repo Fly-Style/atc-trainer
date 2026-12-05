@@ -246,7 +246,7 @@ For aircraft visible to the viewer:
 
 ### 5.3 Departure & Arrival List Layout, Columns & Interactions
 
-Both lists are compact, toggleable, collapsible corner overlays (top-left `DEPARTURES`, bottom-left `ARRIVALS`, toggled via `[DEP (N)]` / `[ARR (N)]` top-bar buttons; keeping the map unobstructed). Typography uses crisp condensed-bold tabular styling (larger legible proportions at 2K matching the approved mockup).
+Both lists are compact, toggleable, collapsible corner overlays (top-left `DEPARTURES`, bottom-left `ARRIVALS`, toggled via `[DEP (N)]` / `[ARR (N)]` top-bar buttons; keeping the map unobstructed). **Preserve the existing GPUI application fonts during implementation**—do not bundle or switch font families (the condensed-bold typeface in the mockups is for mockup readability only).
 
 - **Departures Columns (11 columns — no `STAND`, no `T`):**
   `CALLSIGN | ATYP | W | FR | ADES | RWY | SID | CLMB | aSSR | STS | RMK`
@@ -288,15 +288,16 @@ Both lists are compact, toggleable, collapsible corner overlays (top-left `DEPAR
 
 ### 6.2 Instructor Multi-Active Emulated Neighbors & Hybrid Transfer UX
 
-- **`ATC · EMULATED NEIGHBORS` panel (instructor toolbar toggle `[ATC (N)]`):**
-  - Lists the sector's `[ATC]` positions grouped as **Airport (`<ICAO>_*`) → FIR (`*_CTR`) → Search/Filter all sector `[ATC]`**.
-  - Shows the student's logged-in position locked with a `STUDENT` badge.
-  - Instructor toggles **one or more** neighbor positions online (dispatches `TrainerCommand::SetEmulatedNeighbors`).
-  - Only online emulated neighbors appear in the student's `Transfer to ▸` menu and the instructor's `Transfer to Student as ▸` submenu.
+All instructor additions MUST stay minimalistic and preserve the slim Phase 3 overlay footprint (`~280 px` panel width, existing GPUI fonts):
+
+- **`EMULATED [ATC]` popover (top-bar toggle `[ATC: … ▾]`):**
+  - Compact `~260 px` popover (zero footprint when closed) listing the sector's `[ATC]` positions grouped as **Airport (`<ICAO>_*`) → FIR (`*_CTR`) → inline filter for all sector `[ATC]`**.
+  - Shows the student's logged-in position locked with a `STU` tag; single-line rows (`callsign · freq · ✓`) toggle one or more neighbor positions online (`TrainerCommand::SetEmulatedNeighbors`).
+  - Only online emulated neighbors appear in the student's `Transfer to ▸` menu and the instructor's `Transfer as ▸` submenu.
 - **Hybrid Transfer Controls (instructor):**
-  1. **Right-click aircraft menu:** Appends transfer actions below existing Phase 3 ground actions (`Transfer to Student as ▸` listing active emulated neighbors—1-click if only 1 neighbor is online; or `Accept Transfer (→ POS)` / `Reject Transfer` when outbound pending; or `Cancel Inbound Transfer` when inbound pending).
-  2. **`AIRCRAFT CONTROL` overlay:** Adds a bordered read-only **`STUDENT MARKS`** block (`Control`, `Status`, `RWY`, `SID`, `CLMB`, `aSSR`, `RMK`, `Flight Plan` summary) plus contextual **`NEIGHBOR TRANSFER`** action buttons (`Accept as <POS>` / `Reject` / `Cancel`).
-  3. **Compact `TRANSFERS` queue HUD:** Floating toggleable/auto-badged card listing all active `FROM STUDENT` outbound handoffs (1-click `[Accept]` / `[Reject]`) and `TO STUDENT` pending inbound offers (`[Cancel]`).
+  1. **Right-click aircraft menu:** Appends transfer actions below existing Phase 3 ground actions (`Transfer as ▸` listing active emulated neighbors—1-click if only 1 neighbor is online; or `Accept Transfer (→ POS)` / `Reject Transfer` when outbound pending; or `Cancel Inbound Transfer` when inbound pending).
+  2. **`AIRCRAFT CONTROL` overlay (slim Phase 3 width):** Adds a compact 3-line read-only **`STUDENT MARKS`** strip (`STS · RWY · SID · CLMB`, `aSSR · RMK · FPL summary`, `label_control / transfer`), a single-row contextual **`TRANSFER`** action bar (`Accept as <POS>` / `Reject` / `Cancel`), and a compact `Flight Plan` button.
+  3. **Compact `TRANSFERS` strip (`[TRF (N)]` toggle):** Slim corner strip (`~280–310 px` wide) with single-line rows for `FROM STUDENT` outbound handoffs (`[✓]` / `[×]`) and `TO STUDENT` pending inbound offers (`[Cancel]`).
 
 ---
 

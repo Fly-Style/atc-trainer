@@ -110,7 +110,7 @@
 
 **Steps:**
 - [ ] **Step 1 (Red):** Add unit tests in `core/control_panel.rs` verifying `ControlPanelProps` includes `student_marks: StudentMarksReadOnlyProps` (`control_summary`, `status_code`, `assigned_runway`, `assigned_sid`, `climb_label`, `assigned_squawk`, `scratchpad`, `flight_plan_summary`) formatted accurately for populated, VFR, and unset fields, and hidden in student mode.
-- [ ] **Step 2 (Green):** Add `StudentMarksReadOnlyProps` projection to `core/control_panel.rs` and render the bordered `STUDENT MARKS` + `READ-ONLY` badge block in `ui/overlays/control_panel.rs` matching [phase-4-instructor-transfers-ui-mockup.png](../specs/phase-4-instructor-transfers-ui-mockup.png).
+- [ ] **Step 2 (Green):** Add `StudentMarksReadOnlyProps` projection to `core/control_panel.rs` and render the compact 3-line read-only `STUDENT MARKS` strip (keeping `CONTROL_PANEL_WIDTH` slim at Phase 3 proportions and preserving existing GPUI fonts) in `ui/overlays/control_panel.rs` matching [phase-4-instructor-transfers-ui-mockup.png](../specs/phase-4-instructor-transfers-ui-mockup.png).
 - [ ] **Step 3 (Verify):** Run `cargo test --locked -p atc-client --lib control_panel::`.
 
 **Acceptance Criteria:**
@@ -215,7 +215,7 @@
   - Clicking an editable cell (`RWY`, `SID`, `CLMB`, `aSSR`, `STS`, `RMK`) in Student mode opens the inline cell editor ONLY when `label_control == Assumed`; clicking an unassumed row sets a non-blocking hint (`"Assume aircraft to edit"`) and emits zero commands.
   - Clicking cells in Instructor mode emits zero commands and opens zero editors (`read_only = true`).
   - Submitting inline cell edits emits `WorkspaceEffect::SendStudentCommand(StudentCommand::UpdateAircraft { .. })` with normalized values (`A50` → `5000`, `FL100` → `10000`, `RMK` capped at 8 chars, octal squawk validation).
-- [ ] **Step 2 (Green):** Implement dumb `ui/overlays/traffic_lists.rs` matching [phase-4-student-ground-ui-mockup.png](../specs/phase-4-student-ground-ui-mockup.png) exact columns and compact 2K-legible condensed-bold styling:
+- [ ] **Step 2 (Green):** Implement dumb `ui/overlays/traffic_lists.rs` matching [phase-4-student-ground-ui-mockup.png](../specs/phase-4-student-ground-ui-mockup.png) exact columns and compact proportions while **preserving the existing GPUI application fonts** (no custom font-family swap):
   - **Departures:** `CALLSIGN | ATYP | W | FR | ADES | RWY | SID | CLMB | aSSR | STS | RMK`
   - **Arrivals:** `CALLSIGN | ATYP | W | FR | RWY | aSSR | STS | RMK`
 - [ ] **Step 3 (Wire):** Connect row left-click, row right-click (opening role context menu), header `ALL`/`MINE` pills, collapse/close buttons, and inline cell pickers/inputs in `shell/controller.rs`.
@@ -306,10 +306,10 @@
 
 **Steps:**
 - [ ] **Step 1 (Red):** Add unit tests in `core/transfers.rs`, `core/context_menu.rs`, and `core/control_panel.rs` verifying:
-  - `atc_neighbors_props` groups `[ATC]` stations into Airport (`<ICAO>_*`) → FIR (`*_CTR`) → filterable other stations, locks the student's logged-in callsign with a `STUDENT` badge, and toggles positions via `TrainerCommand::SetEmulatedNeighbors`.
-  - Instructor right-click menu appends transfer actions cleanly below Phase 3 ground actions (`Transfer to Student as <POS>` directly if 1 neighbor online, or submenu if >= 2 online; `Accept Transfer (→ POS)` / `Reject Transfer` on `PendingOutbound`; `Cancel Inbound Transfer` on `PendingInbound`).
-  - `ControlPanelProps` includes contextual `NEIGHBOR TRANSFER` actions (`Accept as <POS>` / `Reject` / `Cancel`).
-  - `TransfersHudProps` lists all `FROM STUDENT` outbound handoffs first with 1-click `Accept` / `Reject`, followed by `TO STUDENT` pending inbound offers with `Cancel`, and badge counts for the top toolbar.
+  - `atc_neighbors_props` projects a compact top-bar popover (`EMULATED [ATC]`, zero footprint when closed) grouping `[ATC]` stations into Airport (`<ICAO>_*`) → FIR (`*_CTR`) → inline filter for all sector stations, locks the student's logged-in callsign with a `STU` tag, and toggles positions via `TrainerCommand::SetEmulatedNeighbors`.
+  - Instructor right-click menu appends transfer actions cleanly below Phase 3 ground actions (`Transfer as <POS>` directly if 1 neighbor online, or compact submenu if >= 2 online; `Accept Transfer (→ POS)` / `Reject Transfer` on `PendingOutbound`; `Cancel Inbound Transfer` on `PendingInbound`).
+  - `ControlPanelProps` includes a single-row contextual `TRANSFER` action bar (`Accept as <POS>` / `Reject` / `Cancel`) keeping the slim Phase 3 panel footprint and existing GPUI fonts.
+  - `TransfersHudProps` renders a slim single-line-row `TRANSFERS` strip (`[TRF (N)]` toggle) listing `FROM STUDENT` outbound handoffs (`[✓]` / `[×]`) and `TO STUDENT` pending inbound offers (`[Cancel]`).
 - [ ] **Step 2 (Green):** Implement `atc_neighbors.rs`, `transfers_hud.rs`, and update `context_menu.rs` and `control_panel.rs` matching [phase-4-instructor-transfers-ui-mockup.png](../specs/phase-4-instructor-transfers-ui-mockup.png).
 - [ ] **Step 3 (Verify):** Run `cargo test --locked -p atc-client` and all four `client-architecture.md` `rg` checks.
 
