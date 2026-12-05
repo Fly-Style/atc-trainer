@@ -7,6 +7,7 @@ pub use session::{ws_base_from_http, CachedSession};
 pub mod context_menu;
 pub mod pushback;
 pub mod role;
+pub mod route;
 pub mod workspace;
 
 pub(crate) mod view_model;

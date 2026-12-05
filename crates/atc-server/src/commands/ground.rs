@@ -202,6 +202,7 @@ pub(super) fn apply(
             rec.motions.remove(id);
             p.active_ground_route.clear();
             p.draft_ground_route.clear();
+            p.active_ground_leg_speed_kt = None;
             p.auto_stopped_for_occupancy = false;
             p.ground_state = target_state;
             p.movement_mode = target_mode;

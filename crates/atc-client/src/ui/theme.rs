@@ -11,6 +11,10 @@ pub(crate) const ANCHOR_MAIN: u32 = 0x5e_c6_e8;
 pub(crate) const ANCHOR_HOVERED: u32 = 0xff_c1_5c;
 pub(crate) const ANCHOR_DIMMED: u32 = 0x42_50_50;
 pub(crate) const AIRCRAFT_SELECTED: u32 = 0x71_da_a1;
+pub(crate) const ROUTE_AMBER: u32 = 0xff_c1_5c;
+pub(crate) const BUTTON_BG: u32 = 0x25_2a_2b;
+pub(crate) const BUTTON_HOVER: u32 = 0x34_3b_3b;
+pub(crate) const BUTTON_DISABLED: u32 = 0x1d_21_22;
 pub(crate) fn error_banner(error: SharedString) -> impl IntoElement {
     div()
         .flex_shrink_0()

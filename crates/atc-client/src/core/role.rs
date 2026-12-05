@@ -8,7 +8,7 @@ use atc_shared::{
 };
 use gpui::{Pixels, Point, SharedString};
 
-use super::pushback::PushbackTarget;
+use super::{pushback::PushbackTarget, route::PendingRouteEdit};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PendingOp {
@@ -98,6 +98,7 @@ pub struct InstructorInteraction {
     pub selected_aircraft: Option<AircraftId>,
     pub mode: InteractionMode,
     pub menu_anchor: Option<Point<Pixels>>,
+    pub(crate) pending_route: Option<PendingRouteEdit>,
 }
 
 impl InstructorInteraction {
@@ -107,7 +108,8 @@ impl InstructorInteraction {
         }
         let changed = self.selected_aircraft != aircraft
             || self.mode != InteractionMode::Idle
-            || self.menu_anchor.is_some();
+            || self.menu_anchor.is_some()
+            || self.pending_route.is_some();
         *self = Self {
             selected_aircraft: aircraft,
             ..Self::default()
@@ -116,12 +118,19 @@ impl InstructorInteraction {
     }
 
     pub(crate) fn retain_selection(&mut self, aircraft: &[AircraftState]) {
-        if self
-            .selected_aircraft
-            .as_ref()
-            .is_some_and(|selected| !aircraft.iter().any(|entry| &entry.aircraft_id == selected))
-        {
+        let Some(selected_id) = self.selected_aircraft.as_ref() else {
+            self.pending_route = None;
+            return;
+        };
+        let Some(selected) = aircraft.iter().find(|entry| &entry.aircraft_id == selected_id) else {
             *self = Self::default();
+            return;
+        };
+        if !super::route::can_edit_ground_route(selected.physical.ground_state) {
+            self.pending_route = None;
+            if matches!(self.mode, InteractionMode::PickRoute) {
+                self.mode = InteractionMode::Idle;
+            }
         }
     }
 }

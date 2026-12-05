@@ -1,6 +1,7 @@
 mod aircraft;
 mod airport;
 mod anchors;
+mod route;
 
 use std::sync::Arc;
 
@@ -14,7 +15,10 @@ use crate::core::{
 };
 
 use super::{
-    overlays::{context_menu::render_context_menu, pushback_picker::render_pushback_picker},
+    overlays::{
+        context_menu::render_context_menu, pushback_picker::render_pushback_picker,
+        route_box::render_route_panel,
+    },
     theme::MUTED,
     UiDispatcher, UiEvent, WorkspaceWidgets,
 };
@@ -113,12 +117,17 @@ pub(super) fn render_map_area(
         })
         .child(canvas)
         .when_some(props.chrome.airport, |map, airport| {
+            let north_right = if props.route_panel.is_some() {
+                px(304.0)
+            } else {
+                px(16.0)
+            };
             map.child(div().absolute().top_3().left_4().child(airport.id.clone()))
                 .child(
                     div()
                         .absolute()
                         .top_3()
-                        .right_4()
+                        .right(north_right)
                         .text_color(rgb(MUTED))
                         .child("↑ N"),
                 )
@@ -135,6 +144,12 @@ pub(super) fn render_map_area(
                     .child("Choose a local sector .isc file to view its airport layout."),
             )
         })
+        .children(
+            props
+                .route_panel
+                .as_ref()
+                .map(|panel| render_route_panel(panel, dispatch)),
+        )
         .children(
             props
                 .menu
@@ -159,6 +174,7 @@ fn map_canvas(
     let map_bounds = props.airport_bounds;
     let anchor_paint = props.anchor_paint;
     let selected_aircraft = props.selected_aircraft.cloned();
+    let selected_route = props.selected_route.take();
     let traffic_source = props.traffic.take();
     let has_overlay = props.has_overlay;
     canvas(
@@ -189,6 +205,9 @@ fn map_canvas(
                 window,
                 cx,
             );
+            if let Some(route) = &selected_route {
+                route::paint_route(route, project, bounds, window, cx);
+            }
             if let Some(source) = &traffic_source {
                 let (required_airport, aircraft) = match source {
                     TrafficSource::Session(session) => (

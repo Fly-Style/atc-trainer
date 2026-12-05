@@ -54,6 +54,10 @@ pub(crate) enum UiEvent {
     },
     MapHoverChanged,
     CancelPushback,
+    ToggleRoutePicking,
+    UndoRouteAnchor,
+    ClearRoute,
+    DeselectAircraft,
     DismissAircraftMenu,
     ChooseAircraftMenuAction(MenuAction),
     ChoosePushbackHeading {

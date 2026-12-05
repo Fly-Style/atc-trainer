@@ -146,6 +146,13 @@ pub enum WorkspaceIntent {
         hit_pushback_anchor: Option<usize>,
     },
     CancelPushback,
+    ToggleRoutePicking,
+    UndoRouteAnchor,
+    ClearRoute,
+    ClickRouteMap {
+        hit_taxi_anchor: Option<usize>,
+        hit_aircraft: Option<AircraftId>,
+    },
     OpenAircraftMenu {
         aircraft_id: Option<AircraftId>,
         anchor: Point<Pixels>,
@@ -297,6 +304,25 @@ impl WorkspaceState {
         )
     }
 
+    pub(crate) fn route_anchor_at(
+        &self,
+        cursor: Point<Pixels>,
+        map: Bounds<Pixels>,
+        filter: AnchorFilter,
+    ) -> Option<usize> {
+        if !self.role.instructor()?.interaction.picking_route() {
+            return None;
+        }
+        let transform = self.camera.layout(self.airport_bounds?, viewport(map));
+        map_anchor_at(
+            airport_anchors(self.airport()),
+            |position| project_map_point(transform, map.origin, position),
+            cursor,
+            map,
+            filter,
+        )
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "Keep the full intent dispatch visible in one match."
@@ -400,6 +426,9 @@ impl WorkspaceState {
             Intent::ServerEventReceived(event) => self.server_event(*event, &mut transition),
             Intent::WebSocketDisconnected { error } => {
                 self.set_stream(StreamState::Disconnected);
+                if let Some(instructor) = self.role.instructor_mut() {
+                    instructor.interaction.clear_pending_route();
+                }
                 self.error = Some(
                     error
                         .unwrap_or_else(|| "Disconnected from the session stream.".into())
@@ -408,6 +437,9 @@ impl WorkspaceState {
                 transition.changed = true;
             }
             Intent::CommandSendFailed(error) => {
+                if let Some(instructor) = self.role.instructor_mut() {
+                    instructor.interaction.clear_pending_route();
+                }
                 self.error = Some(error.into());
                 transition.changed = true;
             }
@@ -772,6 +804,7 @@ impl WorkspaceState {
             ServerEvent::SessionState(snapshot) => {
                 let airport = snapshot.airport_icao.clone();
                 if let Some(instructor) = self.role.instructor_mut() {
+                    instructor.interaction.clear_pending_route();
                     instructor.interaction.retain_selection(&snapshot.aircraft);
                 }
                 self.session = Some(Arc::new(CachedSession::from_snapshot(*snapshot)));
@@ -796,6 +829,9 @@ impl WorkspaceState {
                 transition.changed = true;
             }
             ServerEvent::CommandRejected(rejected) => {
+                if let Some(instructor) = self.role.instructor_mut() {
+                    instructor.interaction.clear_pending_route();
+                }
                 self.error = Some(format!("Command rejected: {}", rejected.message).into());
                 transition.changed = true;
             }
@@ -807,11 +843,24 @@ impl WorkspaceState {
                 let session = Arc::make_mut(session);
                 let count = session.state.aircraft.len();
                 transition.changed = session.apply_event(&other);
-                if transition.changed && matches!(other, ServerEvent::AircraftRemoved(_)) {
-                    if let Some(instructor) = self.role.instructor_mut() {
-                        instructor
-                            .interaction
-                            .retain_selection(&session.state.aircraft);
+                if transition.changed {
+                    match &other {
+                        ServerEvent::AircraftUpdated(payload) => {
+                            if let Some(instructor) = self.role.instructor_mut() {
+                                instructor.interaction.reconcile_pending_route(&payload.aircraft);
+                                instructor
+                                    .interaction
+                                    .retain_selection(&session.state.aircraft);
+                            }
+                        }
+                        ServerEvent::AircraftRemoved(_) => {
+                            if let Some(instructor) = self.role.instructor_mut() {
+                                instructor
+                                    .interaction
+                                    .retain_selection(&session.state.aircraft);
+                            }
+                        }
+                        _ => {}
                     }
                 }
                 if count != session.state.aircraft.len() {
@@ -926,6 +975,35 @@ impl WorkspaceState {
                 transition.stop_propagation = outcome.stop_propagation;
             }
             Intent::CancelPushback => transition.changed = interaction.cancel_pushback(),
+            Intent::ToggleRoutePicking => {
+                transition.changed = interaction.toggle_route_picking(selected);
+            }
+            Intent::UndoRouteAnchor => {
+                if let Some(command) = interaction.undo_route_anchor(selected) {
+                    transition.push(WorkspaceEffect::SendTrainerCommand(Box::new(command)));
+                }
+            }
+            Intent::ClearRoute => {
+                if let Some(command) = interaction.clear_route(selected) {
+                    transition.push(WorkspaceEffect::SendTrainerCommand(Box::new(command)));
+                }
+            }
+            Intent::ClickRouteMap {
+                hit_taxi_anchor,
+                hit_aircraft,
+            } if interaction.picking_route() => {
+                if let Some(anchor) =
+                    hit_taxi_anchor.and_then(|index| airport_anchors(airport).get(index))
+                {
+                    if let Some(command) = interaction.append_route_anchor(selected, anchor) {
+                        transition.push(WorkspaceEffect::SendTrainerCommand(Box::new(command)));
+                    }
+                } else if let Some(id) = hit_aircraft.filter(|id| {
+                    find(id).is_some() && interaction.selected_aircraft.as_ref() != Some(id)
+                }) {
+                    transition.changed = interaction.select(Some(id));
+                }
+            }
             _ => {}
         }
     }
@@ -946,6 +1024,7 @@ impl WorkspaceState {
                 let interaction = &mut instructor.interaction;
                 transition.changed = interaction.dismiss_pushback_target()
                     || interaction.cancel_pushback()
+                    || interaction.cancel_route_picking()
                     || interaction.menu_anchor.take().is_some()
                     || interaction.select(None);
             } else {

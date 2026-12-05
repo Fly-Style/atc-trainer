@@ -260,6 +260,9 @@ pub struct PhysicalAircraftState {
     pub draft_ground_route: Vec<GroundAnchorId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_pushback: Option<PushbackPlan>,
+    /// Authoritative target speed (kt) of the current active ground-route leg.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_ground_leg_speed_kt: Option<u8>,
     #[serde(default, skip_serializing_if = "is_default")]
     pub auto_stopped_for_occupancy: bool,
 }

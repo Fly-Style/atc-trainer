@@ -7,6 +7,7 @@ use std::fmt::Write as _;
 pub(crate) enum AnchorFilter {
     All,
     PushbackOnly,
+    TaxiOnly,
 }
 
 pub(crate) fn pushback_headings(anchor: &Anchor) -> impl Iterator<Item = u16> + '_ {
@@ -25,6 +26,11 @@ pub(crate) fn supports_pushback(anchor: &Anchor) -> bool {
 }
 
 #[must_use]
+pub(crate) fn supports_taxi(anchor: &Anchor) -> bool {
+    anchor.capabilities.contains(&AnchorCapability::Taxi)
+}
+
+#[must_use]
 pub(crate) fn map_anchor_at(
     anchors: &[Anchor],
     project: impl Fn([f64; 2]) -> Point<Pixels>,
@@ -39,6 +45,7 @@ pub(crate) fn map_anchor_at(
             .filter(|(_, anchor)| match filter {
                 AnchorFilter::All => true,
                 AnchorFilter::PushbackOnly => supports_pushback(anchor),
+                AnchorFilter::TaxiOnly => supports_taxi(anchor),
             })
             .map(|(index, anchor)| (index, project(anchor.position))),
         cursor,
@@ -50,6 +57,7 @@ pub(crate) fn map_anchor_at(
 pub(crate) enum AnchorPaintMode {
     Normal,
     PickingPushback { selected_target: Option<usize> },
+    PickingRoute,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,6 +115,17 @@ pub(crate) fn anchor_marker_style(
                     (AnchorTone::Hovered, AnchorStroke::Highlight, true)
                 } else {
                     (AnchorTone::Hovered, AnchorStroke::Map, false)
+                }
+            } else {
+                (AnchorTone::Dimmed, AnchorStroke::Map, false)
+            }
+        }
+        AnchorPaintMode::PickingRoute => {
+            if supports_taxi(anchor) {
+                if emphasized {
+                    (AnchorTone::Hovered, AnchorStroke::Highlight, true)
+                } else {
+                    (visual.tone, AnchorStroke::Highlight, false)
                 }
             } else {
                 (AnchorTone::Dimmed, AnchorStroke::Map, false)
@@ -436,7 +455,11 @@ mod tests {
         };
         assert!(view.error.is_none());
         assert!(!props.chrome.anchors_visible && !props.chrome.allow_aircraft_menu);
-        assert!(props.anchor_paint.is_none() && props.menu.is_none() && props.pushback.is_none());
+        assert!(props.anchor_paint.is_none()
+            && props.menu.is_none()
+            && props.pushback.is_none()
+            && props.selected_route.is_none()
+            && props.route_panel.is_none());
         assert!(props.toolbar.host.is_none() && props.scenario.is_none());
         assert!(props.student.is_some());
         assert!(props.status.unwrap().prompt.is_none());
@@ -483,5 +506,52 @@ mod tests {
         let normal = anchor_marker_style(&pushback, AnchorPaintMode::Normal, false);
         assert_eq!(normal.tone, AnchorTone::Standard);
         assert!(!normal.enlarged);
+    }
+
+    #[test]
+    fn route_picking_dims_non_taxi_anchors_and_highlights_taxi_anchors() {
+        let taxi_main = Anchor {
+            id: "TWY-B1".into(),
+            lat_deg: 0.0,
+            lon_deg: 0.0,
+            position: [26.0, 20.0],
+            speed_class: AnchorSpeedClass::Main,
+            capabilities: vec![AnchorCapability::Taxi],
+        };
+        let pushback_only = Anchor {
+            id: "PB-ONLY".into(),
+            lat_deg: 0.0,
+            lon_deg: 0.0,
+            position: [20.0, 20.0],
+            speed_class: AnchorSpeedClass::Standard,
+            capabilities: vec![AnchorCapability::PushbackFacing(90)],
+        };
+
+        let dimmed = anchor_marker_style(&pushback_only, AnchorPaintMode::PickingRoute, false);
+        assert_eq!(dimmed.tone, AnchorTone::Dimmed);
+        assert!(!dimmed.enlarged);
+
+        let taxi_idle = anchor_marker_style(&taxi_main, AnchorPaintMode::PickingRoute, false);
+        assert_eq!(taxi_idle.tone, AnchorTone::Main);
+        assert_eq!(taxi_idle.stroke, AnchorStroke::Highlight);
+        assert!(!taxi_idle.enlarged);
+
+        let taxi_hovered = anchor_marker_style(&taxi_main, AnchorPaintMode::PickingRoute, true);
+        assert_eq!(taxi_hovered.tone, AnchorTone::Hovered);
+        assert_eq!(taxi_hovered.stroke, AnchorStroke::Highlight);
+        assert!(taxi_hovered.enlarged);
+
+        let map = Bounds::new(point(px(0.0), px(0.0)), size(px(100.0), px(100.0)));
+        let anchors = [pushback_only, taxi_main];
+        let project = |pos| crate::core::camera::pixel_point(gpui::Point::default(), pos);
+        let cursor = point(px(20.0), px(20.0));
+        assert_eq!(
+            map_anchor_at(&anchors, project, cursor, map, AnchorFilter::All),
+            Some(0)
+        );
+        assert_eq!(
+            map_anchor_at(&anchors, project, cursor, map, AnchorFilter::TaxiOnly),
+            Some(1)
+        );
     }
 }
