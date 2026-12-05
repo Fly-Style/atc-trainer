@@ -2,7 +2,7 @@
 
 Date: 2026-11-30
 
-Status: Agreed baseline specification for Phase 3 (**Ground anchors & instructor ground movement**), expanding [design-doc.md](./design-doc.md) Sections 4, 6, 8, 9, 10, and 11.
+Status: Completed. This specification expands [design-doc.md](./design-doc.md) Sections 4, 6, 8, 9, 10, and 11.
 
 **GitHub Tracking:** Epic [#35](https://github.com/Fly-Style/atc-trainer/issues/35) → Stories [#36](https://github.com/Fly-Style/atc-trainer/issues/36) ([#40](https://github.com/Fly-Style/atc-trainer/issues/40), [#41](https://github.com/Fly-Style/atc-trainer/issues/41)), [#37](https://github.com/Fly-Style/atc-trainer/issues/37) ([#42](https://github.com/Fly-Style/atc-trainer/issues/42), [#43](https://github.com/Fly-Style/atc-trainer/issues/43), [#44](https://github.com/Fly-Style/atc-trainer/issues/44)), [#38](https://github.com/Fly-Style/atc-trainer/issues/38) ([#45](https://github.com/Fly-Style/atc-trainer/issues/45), [#46](https://github.com/Fly-Style/atc-trainer/issues/46), [#47](https://github.com/Fly-Style/atc-trainer/issues/47), [#48](https://github.com/Fly-Style/atc-trainer/issues/48)), [#39](https://github.com/Fly-Style/atc-trainer/issues/39) ([#49](https://github.com/Fly-Style/atc-trainer/issues/49)).
 
