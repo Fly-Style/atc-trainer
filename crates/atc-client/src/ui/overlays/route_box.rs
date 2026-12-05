@@ -174,11 +174,11 @@ fn render_route_list(props: &RouteBoxProps) -> impl IntoElement {
 }
 
 fn render_route_row(row: &RouteAnchorRow) -> gpui::Div {
-    let speed_color = match row.leg_speed {
+    let speed_color = row.leg_speed.map(|speed| match speed {
         RouteLegSpeed::Main30Kt => ANCHOR_MAIN,
         RouteLegSpeed::Standard15Kt if row.is_current_target => TEXT,
         RouteLegSpeed::Standard15Kt => MUTED,
-    };
+    });
     let index_label = waypoint_number_label(row.index);
     div()
         .flex()
@@ -220,11 +220,9 @@ fn render_route_row(row: &RouteAnchorRow) -> gpui::Div {
                 .items_center()
                 .gap_1()
                 .flex_shrink_0()
-                .child(
-                    div()
-                        .text_color(rgb(speed_color))
-                        .child(row.leg_speed.label()),
-                )
+                .when_some(row.leg_speed.zip(speed_color), |el, (speed, color)| {
+                    el.child(div().text_color(rgb(color)).child(speed.label()))
+                })
                 .when(row.is_current_target, |el| {
                     el.child(
                         div()

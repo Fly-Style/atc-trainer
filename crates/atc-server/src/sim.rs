@@ -94,6 +94,7 @@ impl AircraftMotion {
         aircraft
             .active_ground_route
             .extend(route.iter().map(|anchor| anchor.id.clone()));
+        aircraft.active_ground_leg_speed_kt = taxi.current_leg_speed_kt();
         aircraft.auto_stopped_for_occupancy = false;
         aircraft.movement_mode = MovementMode::Taxiing;
         Some(Self {
@@ -115,6 +116,7 @@ impl AircraftMotion {
             .extend(route.iter().map(|anchor| anchor.id.clone()));
         aircraft.auto_stopped_for_occupancy = false;
         if route.is_empty() {
+            aircraft.active_ground_leg_speed_kt = None;
             if aircraft.movement_mode == MovementMode::Taxiing {
                 if let ActiveMotion::Taxi(active_route) = &mut self.active {
                     active_route.stop_requested = true;
@@ -125,7 +127,9 @@ impl AircraftMotion {
             return;
         }
 
-        self.active = ActiveMotion::Taxi(Box::new(TaxiRoute::new(aircraft, route, catalog)));
+        let taxi = TaxiRoute::new(aircraft, route, catalog);
+        aircraft.active_ground_leg_speed_kt = taxi.current_leg_speed_kt();
+        self.active = ActiveMotion::Taxi(Box::new(taxi));
     }
 
     /// Start an atomic pushback to an already validated anchor and facing heading.
@@ -670,6 +674,7 @@ fn apply_leg_kinematics(aircraft: &mut PhysicalAircraftState, leg: &FlightLeg, f
 struct RouteAnchor {
     point: [f64; 2],
     distance_m: f64,
+    leg_speed_kt: u8,
 }
 
 #[derive(Debug)]
@@ -740,11 +745,18 @@ impl TaxiRoute {
             result.anchors.push(RouteAnchor {
                 point,
                 distance_m: anchor_distance,
+                leg_speed_kt: leg_speed_kt_u8(previous_class, anchor.speed_class),
             });
             from = point;
             previous_class = anchor.speed_class;
         }
         result
+    }
+
+    fn current_leg_speed_kt(&self) -> Option<u8> {
+        self.anchors
+            .get(self.next_anchor)
+            .map(|anchor| anchor.leg_speed_kt)
     }
 
     fn first_occupied(
@@ -850,6 +862,11 @@ impl TaxiRoute {
             aircraft.active_ground_route.drain(..drained);
             self.next_anchor += advances;
         }
+        aircraft.active_ground_leg_speed_kt = if aircraft.active_ground_route.is_empty() {
+            None
+        } else {
+            self.current_leg_speed_kt()
+        };
         if next_speed == 0.0 && (stop_requested || stopped_at_limit) {
             aircraft.movement_mode = MovementMode::Holding;
             aircraft.auto_stopped_for_occupancy = stopped_for_blocker;
@@ -861,12 +878,16 @@ impl TaxiRoute {
     }
 }
 
-fn leg_speed(from: AnchorSpeedClass, to: AnchorSpeedClass) -> f64 {
-    if from == AnchorSpeedClass::Main && to == AnchorSpeedClass::Main {
-        f64::from(AnchorSpeedClass::Main.speed_kt())
+const fn leg_speed_kt_u8(from: AnchorSpeedClass, to: AnchorSpeedClass) -> u8 {
+    if matches!((from, to), (AnchorSpeedClass::Main, AnchorSpeedClass::Main)) {
+        30
     } else {
-        f64::from(AnchorSpeedClass::Standard.speed_kt())
+        15
     }
+}
+
+fn leg_speed(from: AnchorSpeedClass, to: AnchorSpeedClass) -> f64 {
+    f64::from(leg_speed_kt_u8(from, to))
 }
 
 fn occupied(

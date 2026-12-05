@@ -345,6 +345,7 @@ impl ScenarioAircraft {
                 active_ground_route: Vec::new(),
                 draft_ground_route: Vec::new(),
                 active_pushback: None,
+                active_ground_leg_speed_kt: None,
                 auto_stopped_for_occupancy: false,
             },
             student: self.student.clone(),

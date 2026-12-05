@@ -77,6 +77,7 @@ fn sample_aircraft(id: &str, lon: f64, lat: f64) -> AircraftState {
             active_ground_route: Vec::new(),
             draft_ground_route: Vec::new(),
             active_pushback: None,
+            active_ground_leg_speed_kt: None,
             auto_stopped_for_occupancy: false,
             ground_speed_kt: 0.0,
             air_speed_kt: None,
@@ -593,10 +594,12 @@ fn route_picking_workflow_handles_live_edits_escape_and_state_transitions() {
     assert!(!miss.changed && miss.effects.is_empty());
     assert_eq!(interaction(&workspace).0, InteractionMode::PickRoute);
 
-    // Server updates ac1 into TaxiOut with active route; Undo and Clear emit SetGroundRoute.
+    // Server updates ac1 into TaxiOut with a 2-anchor active route; Undo drops the second anchor
+    // and immediate Clear (before server echo) empties the remaining pending route.
     ac1.physical.ground_state = GroundState::TaxiOut;
     ac1.physical.movement_mode = MovementMode::Taxiing;
     ac1.physical.active_ground_route.push("PB-B".into());
+    ac1.physical.active_ground_route.push("HOLD-A".into());
     workspace.apply(WorkspaceIntent::ServerEventReceived(Box::new(
         ServerEvent::AircraftUpdated(Box::new(AircraftEventPayload {
             aircraft: ac1.clone(),
@@ -606,7 +609,11 @@ fn route_picking_workflow_handles_live_edits_escape_and_state_transitions() {
     assert!(matches!(
         workspace.apply(WorkspaceIntent::UndoRouteAnchor).effects.as_slice(),
         [WorkspaceEffect::SendTrainerCommand(command)]
-            if matches!(command.as_ref(), TrainerCommand::SetGroundRoute { anchor_ids, .. } if anchor_ids.is_empty())
+            if matches!(
+                command.as_ref(),
+                TrainerCommand::SetGroundRoute { anchor_ids, .. }
+                    if anchor_ids.len() == 1 && anchor_ids[0].as_str() == "PB-B"
+            )
     ));
     assert!(matches!(
         workspace.apply(WorkspaceIntent::ClearRoute).effects.as_slice(),

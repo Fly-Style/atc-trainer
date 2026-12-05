@@ -426,6 +426,9 @@ impl WorkspaceState {
             Intent::ServerEventReceived(event) => self.server_event(*event, &mut transition),
             Intent::WebSocketDisconnected { error } => {
                 self.set_stream(StreamState::Disconnected);
+                if let Some(instructor) = self.role.instructor_mut() {
+                    instructor.interaction.clear_pending_route();
+                }
                 self.error = Some(
                     error
                         .unwrap_or_else(|| "Disconnected from the session stream.".into())
@@ -434,6 +437,9 @@ impl WorkspaceState {
                 transition.changed = true;
             }
             Intent::CommandSendFailed(error) => {
+                if let Some(instructor) = self.role.instructor_mut() {
+                    instructor.interaction.clear_pending_route();
+                }
                 self.error = Some(error.into());
                 transition.changed = true;
             }
@@ -798,6 +804,7 @@ impl WorkspaceState {
             ServerEvent::SessionState(snapshot) => {
                 let airport = snapshot.airport_icao.clone();
                 if let Some(instructor) = self.role.instructor_mut() {
+                    instructor.interaction.clear_pending_route();
                     instructor.interaction.retain_selection(&snapshot.aircraft);
                 }
                 self.session = Some(Arc::new(CachedSession::from_snapshot(*snapshot)));
@@ -822,6 +829,9 @@ impl WorkspaceState {
                 transition.changed = true;
             }
             ServerEvent::CommandRejected(rejected) => {
+                if let Some(instructor) = self.role.instructor_mut() {
+                    instructor.interaction.clear_pending_route();
+                }
                 self.error = Some(format!("Command rejected: {}", rejected.message).into());
                 transition.changed = true;
             }
@@ -833,16 +843,24 @@ impl WorkspaceState {
                 let session = Arc::make_mut(session);
                 let count = session.state.aircraft.len();
                 transition.changed = session.apply_event(&other);
-                if transition.changed
-                    && matches!(
-                        other,
-                        ServerEvent::AircraftRemoved(_) | ServerEvent::AircraftUpdated(_)
-                    )
-                {
-                    if let Some(instructor) = self.role.instructor_mut() {
-                        instructor
-                            .interaction
-                            .retain_selection(&session.state.aircraft);
+                if transition.changed {
+                    match &other {
+                        ServerEvent::AircraftUpdated(payload) => {
+                            if let Some(instructor) = self.role.instructor_mut() {
+                                instructor.interaction.reconcile_pending_route(&payload.aircraft);
+                                instructor
+                                    .interaction
+                                    .retain_selection(&session.state.aircraft);
+                            }
+                        }
+                        ServerEvent::AircraftRemoved(_) => {
+                            if let Some(instructor) = self.role.instructor_mut() {
+                                instructor
+                                    .interaction
+                                    .retain_selection(&session.state.aircraft);
+                            }
+                        }
+                        _ => {}
                     }
                 }
                 if count != session.state.aircraft.len() {

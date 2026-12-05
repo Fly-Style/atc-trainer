@@ -35,6 +35,7 @@ fn aircraft_at(anchor: &GroundAnchor) -> PhysicalAircraftState {
         active_ground_route: Vec::new(),
         draft_ground_route: Vec::new(),
         active_pushback: None,
+        active_ground_leg_speed_kt: None,
         auto_stopped_for_occupancy: false,
     }
 }
@@ -107,6 +108,45 @@ fn taxi_from_a_non_anchor_position_caps_the_first_leg_at_standard_speed() {
         tick(&mut motion, &mut aircraft, &catalog, &[]);
     }
     assert_eq!(aircraft.ground_speed_kt, 15.0);
+    assert_eq!(aircraft.active_ground_leg_speed_kt, Some(15));
+}
+
+#[test]
+fn taxi_preserves_authoritative_active_leg_speed_after_leaving_origin_anchor() {
+    let catalog = [
+        anchor("A", 0.0, 0.0, AnchorSpeedClass::Main),
+        anchor("B", 200.0, 0.0, AnchorSpeedClass::Main),
+        anchor("C", 350.0, 0.0, AnchorSpeedClass::Standard),
+    ];
+    let mut aircraft = aircraft_at(&catalog[0]);
+    let mut motion = taxi(&mut aircraft, &catalog);
+    assert_eq!(aircraft.active_ground_leg_speed_kt, Some(30));
+
+    // After stepping off origin anchor A, active leg A -> B keeps authoritative 30 kt.
+    tick(&mut motion, &mut aircraft, &catalog, &[]);
+    assert!(aircraft.lon_deg > catalog[0].lon_deg);
+    assert_eq!(aircraft.active_ground_route.len(), 2);
+    assert_eq!(aircraft.active_ground_leg_speed_kt, Some(30));
+
+    // Advance until B is reached and drained; next leg B (Main) -> C (Standard) switches to 15 kt.
+    for _ in 0..40 {
+        tick(&mut motion, &mut aircraft, &catalog, &[]);
+        if aircraft.active_ground_route.len() == 1 {
+            break;
+        }
+    }
+    assert_eq!(aircraft.active_ground_route.len(), 1);
+    assert_eq!(aircraft.active_ground_leg_speed_kt, Some(15));
+
+    // Advance to final anchor C; authoritative leg speed clears when route finishes.
+    for _ in 0..40 {
+        tick(&mut motion, &mut aircraft, &catalog, &[]);
+        if aircraft.active_ground_route.is_empty() {
+            break;
+        }
+    }
+    assert!(aircraft.active_ground_route.is_empty());
+    assert_eq!(aircraft.active_ground_leg_speed_kt, None);
 }
 
 #[test]

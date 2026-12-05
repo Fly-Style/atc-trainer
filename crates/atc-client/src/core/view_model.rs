@@ -138,8 +138,13 @@ impl<'a> WorkspaceViewModel<'a> {
         });
         let traffic = state.traffic();
         let required_airport = traffic.as_ref().and_then(TrafficSource::required_airport);
-        let selected_route = instructor.and_then(|_| {
-            build_route_overlay(selected_aircraft_state?, airport?, required_airport)
+        let selected_route = interaction.and_then(|interaction| {
+            build_route_overlay(
+                interaction,
+                selected_aircraft_state?,
+                airport?,
+                required_airport,
+            )
         });
         let route_panel = interaction.and_then(|interaction| {
             Some(route_panel_props(
@@ -367,6 +372,7 @@ mod tests {
             selected_aircraft: Some(AircraftId::new("ac_1")),
             mode: InteractionMode::pick_pushback(false),
             menu_anchor: None,
+            ..Default::default()
         };
         let multi = Anchor {
             id: "PB-100".into(),
