@@ -1,6 +1,9 @@
 # UKBB ground anchors from the UKBU sector (AIRAC 2609).
-# Stands use the positions in ukbb.gts. Holding anchors use the midpoints
-# of STOPBAR segments in ukbb.geo. Repeated labels are numbered south to north.
+# Stand positions use ukbb.gts; behind-stand pushback anchors, taxiway
+# turn/junction points, and STOPBAR holding positions come from ukbb.geo.
+# Repeated stand labels are numbered south to north (-01 = Apron M, -02 = Apron D).
+# Non-terminal stands (including D12-D20 and remote aprons) also allow single-heading
+# pushback opposite to stand direction. Main TWY 2 and TWY B use 30 kt (main) speed.
 
 # Stands
 
@@ -8,6 +11,7 @@
 id = "STAND-1-01"
 lat = 50.3398888889
 lon = 30.8933933333
+capabilities = ["TAXI", "PUSHBACK_FACING_093"]
 
 [[anchors]]
 id = "STAND-1-02"
@@ -18,6 +22,7 @@ lon = 30.8987475000
 id = "STAND-1A"
 lat = 50.3396275000
 lon = 30.8933622222
+capabilities = ["TAXI", "PUSHBACK_FACING_093"]
 
 [[anchors]]
 id = "STAND-1R"
@@ -28,6 +33,7 @@ lon = 30.8990516667
 id = "STAND-2-01"
 lat = 50.3400772222
 lon = 30.8956997222
+capabilities = ["TAXI", "PUSHBACK_FACING_183"]
 
 [[anchors]]
 id = "STAND-2-02"
@@ -38,6 +44,7 @@ lon = 30.8986311111
 id = "STAND-2A"
 lat = 50.3400833333
 lon = 30.8949963889
+capabilities = ["TAXI", "PUSHBACK_FACING_183"]
 
 [[anchors]]
 id = "STAND-2L"
@@ -53,6 +60,7 @@ lon = 30.8989113889
 id = "STAND-3-01"
 lat = 50.3393541667
 lon = 30.8933550000
+capabilities = ["TAXI", "PUSHBACK_FACING_093"]
 
 [[anchors]]
 id = "STAND-3-02"
@@ -73,6 +81,7 @@ lon = 30.8985594444
 id = "STAND-4-01"
 lat = 50.3393350000
 lon = 30.8958502778
+capabilities = ["TAXI", "PUSHBACK_FACING_272"]
 
 [[anchors]]
 id = "STAND-4-02"
@@ -83,6 +92,7 @@ lon = 30.8987708333
 id = "STAND-5-01"
 lat = 50.3388727778
 lon = 30.8934516667
+capabilities = ["TAXI", "PUSHBACK_FACING_093"]
 
 [[anchors]]
 id = "STAND-5-02"
@@ -93,6 +103,7 @@ lon = 30.8986544444
 id = "STAND-6-01"
 lat = 50.3390188889
 lon = 30.8958552778
+capabilities = ["TAXI", "PUSHBACK_FACING_272"]
 
 [[anchors]]
 id = "STAND-6-02"
@@ -103,6 +114,7 @@ lon = 30.8990083333
 id = "STAND-7-01"
 lat = 50.3383452778
 lon = 30.8933708333
+capabilities = ["TAXI", "PUSHBACK_FACING_093"]
 
 [[anchors]]
 id = "STAND-7-02"
@@ -113,6 +125,7 @@ lon = 30.8986438889
 id = "STAND-8-01"
 lat = 50.3387177778
 lon = 30.8958280556
+capabilities = ["TAXI", "PUSHBACK_FACING_272"]
 
 [[anchors]]
 id = "STAND-8-02"
@@ -123,6 +136,7 @@ lon = 30.8985922222
 id = "STAND-9-01"
 lat = 50.3378497222
 lon = 30.8933591667
+capabilities = ["TAXI", "PUSHBACK_FACING_093"]
 
 [[anchors]]
 id = "STAND-9-02"
@@ -143,6 +157,7 @@ lon = 30.8984058333
 id = "STAND-10-01"
 lat = 50.3383250000
 lon = 30.8958138889
+capabilities = ["TAXI", "PUSHBACK_FACING_272"]
 
 [[anchors]]
 id = "STAND-10-02"
@@ -163,6 +178,7 @@ lon = 30.8983269444
 id = "STAND-11-01"
 lat = 50.3373394444
 lon = 30.8932938889
+capabilities = ["TAXI", "PUSHBACK_FACING_093"]
 
 [[anchors]]
 id = "STAND-11-02"
@@ -183,457 +199,1318 @@ lon = 30.8982627778
 id = "STAND-12-01"
 lat = 50.3380166667
 lon = 30.8957636111
+capabilities = ["TAXI", "PUSHBACK_FACING_272"]
 
 [[anchors]]
 id = "STAND-12-02"
 lat = 50.3537486111
 lon = 30.9017911111
+capabilities = ["TAXI", "PUSHBACK_FACING_272"]
 
 [[anchors]]
 id = "STAND-13-01"
 lat = 50.3368338889
 lon = 30.8932869444
+capabilities = ["TAXI", "PUSHBACK_FACING_093"]
 
 [[anchors]]
 id = "STAND-13-02"
 lat = 50.3533841667
 lon = 30.9017988889
+capabilities = ["TAXI", "PUSHBACK_FACING_272"]
 
 [[anchors]]
 id = "STAND-14-01"
 lat = 50.3376922222
 lon = 30.8957358333
+capabilities = ["TAXI", "PUSHBACK_FACING_272"]
 
 [[anchors]]
 id = "STAND-14-02"
 lat = 50.3530052778
 lon = 30.9017397222
+capabilities = ["TAXI", "PUSHBACK_FACING_272"]
 
 [[anchors]]
 id = "STAND-15-01"
 lat = 50.3364630556
 lon = 30.8933091667
+capabilities = ["TAXI", "PUSHBACK_FACING_093"]
 
 [[anchors]]
 id = "STAND-15-02"
 lat = 50.3526550000
 lon = 30.9017133333
+capabilities = ["TAXI", "PUSHBACK_FACING_272"]
 
 [[anchors]]
 id = "STAND-16-01"
 lat = 50.3373658333
 lon = 30.8957408333
+capabilities = ["TAXI", "PUSHBACK_FACING_272"]
 
 [[anchors]]
 id = "STAND-16-02"
 lat = 50.3511466667
 lon = 30.9016058333
+capabilities = ["TAXI", "PUSHBACK_FACING_272"]
 
 [[anchors]]
 id = "STAND-17-01"
 lat = 50.3370377778
 lon = 30.8957188889
+capabilities = ["TAXI", "PUSHBACK_FACING_272"]
 
 [[anchors]]
 id = "STAND-17-02"
 lat = 50.3507816667
 lon = 30.9015502778
+capabilities = ["TAXI", "PUSHBACK_FACING_272"]
 
 [[anchors]]
 id = "STAND-18-01"
 lat = 50.3367094444
 lon = 30.8957002778
+capabilities = ["TAXI", "PUSHBACK_FACING_272"]
 
 [[anchors]]
 id = "STAND-18-02"
 lat = 50.3504136111
 lon = 30.9015525000
+capabilities = ["TAXI", "PUSHBACK_FACING_272"]
 
 [[anchors]]
 id = "STAND-19-01"
 lat = 50.3364275000
 lon = 30.8956847222
+capabilities = ["TAXI", "PUSHBACK_FACING_272"]
 
 [[anchors]]
 id = "STAND-19-02"
 lat = 50.3500566667
 lon = 30.9015008333
+capabilities = ["TAXI", "PUSHBACK_FACING_272"]
 
 [[anchors]]
 id = "STAND-20-01"
 lat = 50.3372569444
 lon = 30.8970769444
+capabilities = ["TAXI", "PUSHBACK_FACING_273"]
 
 [[anchors]]
 id = "STAND-20-02"
 lat = 50.3496719444
 lon = 30.9014808333
+capabilities = ["TAXI", "PUSHBACK_FACING_272"]
 
 [[anchors]]
 id = "STAND-21"
 lat = 50.3368636111
 lon = 30.8970738889
+capabilities = ["TAXI", "PUSHBACK_FACING_273"]
 
 [[anchors]]
 id = "STAND-22"
 lat = 50.3356013889
 lon = 30.8966133333
+capabilities = ["TAXI", "PUSHBACK_FACING_183"]
 
 [[anchors]]
 id = "STAND-23"
 lat = 50.3355908333
 lon = 30.8973394444
+capabilities = ["TAXI", "PUSHBACK_FACING_183"]
 
 [[anchors]]
 id = "STAND-24"
 lat = 50.3355783333
 lon = 30.8979569444
+capabilities = ["TAXI", "PUSHBACK_FACING_183"]
 
 [[anchors]]
 id = "STAND-25"
 lat = 50.3355711111
 lon = 30.8986983333
+capabilities = ["TAXI", "PUSHBACK_FACING_183"]
 
 [[anchors]]
 id = "STAND-26"
 lat = 50.3355605556
 lon = 30.8992794444
+capabilities = ["TAXI", "PUSHBACK_FACING_183"]
 
 [[anchors]]
 id = "STAND-27"
 lat = 50.3355819444
 lon = 30.9000163889
+capabilities = ["TAXI", "PUSHBACK_FACING_183"]
 
 [[anchors]]
 id = "STAND-28"
 lat = 50.3341630556
 lon = 30.8959508333
+capabilities = ["TAXI", "PUSHBACK_FACING_003"]
 
 [[anchors]]
 id = "STAND-29"
 lat = 50.3341825000
 lon = 30.8967819444
+capabilities = ["TAXI", "PUSHBACK_FACING_003"]
 
 [[anchors]]
 id = "STAND-30"
 lat = 50.3342052778
 lon = 30.8975841667
+capabilities = ["TAXI", "PUSHBACK_FACING_003"]
 
 [[anchors]]
 id = "STAND-31"
 lat = 50.3342019444
 lon = 30.8984275000
+capabilities = ["TAXI", "PUSHBACK_FACING_003"]
 
 [[anchors]]
 id = "STAND-47"
 lat = 50.3430694444
 lon = 30.8862527778
+capabilities = ["TAXI", "PUSHBACK_FACING_273"]
 
 [[anchors]]
 id = "STAND-48"
 lat = 50.3433944444
 lon = 30.8862750000
+capabilities = ["TAXI", "PUSHBACK_FACING_273"]
 
 [[anchors]]
 id = "STAND-49"
 lat = 50.3437122222
 lon = 30.8862933333
+capabilities = ["TAXI", "PUSHBACK_FACING_273"]
 
 [[anchors]]
 id = "STAND-50"
 lat = 50.3440416667
 lon = 30.8863277778
+capabilities = ["TAXI", "PUSHBACK_FACING_273"]
 
 [[anchors]]
 id = "STAND-51"
 lat = 50.3430527778
 lon = 30.8868250000
+capabilities = ["TAXI", "PUSHBACK_FACING_093"]
 
 [[anchors]]
 id = "STAND-52"
 lat = 50.3433750000
 lon = 30.8868500000
+capabilities = ["TAXI", "PUSHBACK_FACING_093"]
 
 [[anchors]]
 id = "STAND-53"
 lat = 50.3436947222
 lon = 30.8869125000
+capabilities = ["TAXI", "PUSHBACK_FACING_093"]
 
 [[anchors]]
 id = "STAND-54"
 lat = 50.3440250000
 lon = 30.8868972222
+capabilities = ["TAXI", "PUSHBACK_FACING_093"]
 
 [[anchors]]
 id = "STAND-55"
 lat = 50.3432597222
 lon = 30.8863558333
+capabilities = ["TAXI", "PUSHBACK_FACING_093"]
 
 [[anchors]]
 id = "STAND-56"
 lat = 50.3438047222
 lon = 30.8863858333
+capabilities = ["TAXI", "PUSHBACK_FACING_093"]
 
 [[anchors]]
 id = "STAND-100"
 lat = 50.3343455556
 lon = 30.8882050000
+capabilities = ["TAXI", "PUSHBACK_FACING_003"]
 
 [[anchors]]
 id = "STAND-101"
 lat = 50.3343858333
 lon = 30.8873619444
+capabilities = ["TAXI", "PUSHBACK_FACING_003"]
 
 [[anchors]]
 id = "STAND-102"
 lat = 50.3343891667
 lon = 30.8865397222
+capabilities = ["TAXI", "PUSHBACK_FACING_003"]
 
 [[anchors]]
 id = "STAND-103"
 lat = 50.3344155556
 lon = 30.8856888889
+capabilities = ["TAXI", "PUSHBACK_FACING_003"]
 
 [[anchors]]
 id = "STAND-104"
 lat = 50.3344466667
 lon = 30.8848386111
-
-# Apron taxilane positions behind stands 100 through 104.
-[[anchors]]
-id = "PB-100"
-lat = 50.3347400000
-lon = 30.8881800000
-capabilities = ["TAXI", "PUSHBACK_FACING_090", "PUSHBACK_FACING_270"]
-
-[[anchors]]
-id = "PB-101"
-lat = 50.3347500000
-lon = 30.8873400000
-capabilities = ["TAXI", "PUSHBACK_FACING_090", "PUSHBACK_FACING_270"]
-
-[[anchors]]
-id = "PB-102"
-lat = 50.3347500000
-lon = 30.8865200000
-capabilities = ["TAXI", "PUSHBACK_FACING_090", "PUSHBACK_FACING_270"]
-
-[[anchors]]
-id = "PB-103"
-lat = 50.3347700000
-lon = 30.8856700000
-capabilities = ["TAXI", "PUSHBACK_FACING_090", "PUSHBACK_FACING_270"]
-
-[[anchors]]
-id = "PB-104"
-lat = 50.3347900000
-lon = 30.8848200000
-capabilities = ["TAXI", "PUSHBACK_FACING_090", "PUSHBACK_FACING_270"]
+capabilities = ["TAXI", "PUSHBACK_FACING_003"]
 
 [[anchors]]
 id = "STAND-S1"
 lat = 50.3375316667
 lon = 30.8858586111
+capabilities = ["TAXI", "PUSHBACK_FACING_183"]
 
 [[anchors]]
 id = "STAND-S2"
 lat = 50.3375238889
 lon = 30.8868566667
+capabilities = ["TAXI", "PUSHBACK_FACING_183"]
 
 [[anchors]]
 id = "STAND-S3"
 lat = 50.3376230556
 lon = 30.8862855556
+capabilities = ["TAXI", "PUSHBACK_FACING_272"]
 
 [[anchors]]
 id = "STAND-S4"
 lat = 50.3372086111
 lon = 30.8862861111
+capabilities = ["TAXI", "PUSHBACK_FACING_272"]
 
 [[anchors]]
 id = "STAND-S5"
 lat = 50.3368108333
 lon = 30.8862727778
+capabilities = ["TAXI", "PUSHBACK_FACING_272"]
 
 [[anchors]]
 id = "STAND-S6"
 lat = 50.3377211111
 lon = 30.8865138889
+capabilities = ["TAXI", "PUSHBACK_FACING_092"]
 
 [[anchors]]
 id = "STAND-S7"
 lat = 50.3374141667
 lon = 30.8864983333
+capabilities = ["TAXI", "PUSHBACK_FACING_092"]
 
 [[anchors]]
 id = "STAND-S8"
 lat = 50.3371008333
 lon = 30.8864819444
+capabilities = ["TAXI", "PUSHBACK_FACING_092"]
 
 [[anchors]]
 id = "STAND-S9"
 lat = 50.3367772222
 lon = 30.8864508333
+capabilities = ["TAXI", "PUSHBACK_FACING_092"]
 
 [[anchors]]
 id = "STAND-S10"
 lat = 50.3375533333
 lon = 30.8881183333
+capabilities = ["TAXI", "PUSHBACK_FACING_272"]
 
 [[anchors]]
 id = "STAND-S11"
 lat = 50.3371652778
 lon = 30.8880922222
+capabilities = ["TAXI", "PUSHBACK_FACING_272"]
 
 [[anchors]]
 id = "STAND-S12"
 lat = 50.3367902778
 lon = 30.8878883333
+capabilities = ["TAXI", "PUSHBACK_FACING_272"]
 
 [[anchors]]
 id = "STAND-S13"
 lat = 50.3376886111
 lon = 30.8877741667
+capabilities = ["TAXI", "PUSHBACK_FACING_272"]
 
 [[anchors]]
 id = "STAND-S14"
 lat = 50.3373697222
 lon = 30.8877727778
+capabilities = ["TAXI", "PUSHBACK_FACING_272"]
 
 [[anchors]]
 id = "STAND-S15"
 lat = 50.3370538889
 lon = 30.8877200000
+capabilities = ["TAXI", "PUSHBACK_FACING_272"]
 
 [[anchors]]
 id = "STAND-S16"
 lat = 50.3367208333
 lon = 30.8876627778
+capabilities = ["TAXI", "PUSHBACK_FACING_272"]
 
 [[anchors]]
 id = "STAND-S17"
 lat = 50.3376958333
 lon = 30.8880091667
+capabilities = ["TAXI", "PUSHBACK_FACING_092"]
 
 [[anchors]]
 id = "STAND-S18"
 lat = 50.3373752778
 lon = 30.8879813889
+capabilities = ["TAXI", "PUSHBACK_FACING_092"]
 
 [[anchors]]
 id = "STAND-S19"
 lat = 50.3370527778
 lon = 30.8879566667
+capabilities = ["TAXI", "PUSHBACK_FACING_092"]
 
 [[anchors]]
 id = "STAND-S20"
 lat = 50.3367205556
 lon = 30.8879302778
+capabilities = ["TAXI", "PUSHBACK_FACING_092"]
 
 [[anchors]]
 id = "STAND-S25"
 lat = 50.3380736111
 lon = 30.8873258333
+capabilities = ["TAXI", "PUSHBACK_FACING_273"]
 
 [[anchors]]
 id = "STAND-S26"
 lat = 50.3384497222
 lon = 30.8873480556
+capabilities = ["TAXI", "PUSHBACK_FACING_273"]
 
 [[anchors]]
 id = "STAND-S27"
 lat = 50.3388233333
 lon = 30.8873716667
+capabilities = ["TAXI", "PUSHBACK_FACING_273"]
 
 [[anchors]]
 id = "STAND-S28"
 lat = 50.3380933333
 lon = 30.8853441667
+capabilities = ["TAXI", "PUSHBACK_FACING_092"]
 
 [[anchors]]
 id = "STAND-S29"
 lat = 50.3384716667
 lon = 30.8853713889
+capabilities = ["TAXI", "PUSHBACK_FACING_092"]
 
 [[anchors]]
 id = "STAND-S30"
 lat = 50.3388305556
 lon = 30.8854158333
+capabilities = ["TAXI", "PUSHBACK_FACING_092"]
 
 [[anchors]]
 id = "STAND-S31"
 lat = 50.3394088889
 lon = 30.8874416667
+capabilities = ["TAXI", "PUSHBACK_FACING_273"]
 
 [[anchors]]
 id = "STAND-S32"
 lat = 50.3397905556
 lon = 30.8874905556
+capabilities = ["TAXI", "PUSHBACK_FACING_273"]
 
 [[anchors]]
 id = "STAND-S33"
 lat = 50.3401536111
 lon = 30.8875105556
+capabilities = ["TAXI", "PUSHBACK_FACING_273"]
 
 [[anchors]]
 id = "STAND-S34"
 lat = 50.3405319444
 lon = 30.8875305556
+capabilities = ["TAXI", "PUSHBACK_FACING_273"]
 
 [[anchors]]
 id = "STAND-S35"
 lat = 50.3409116667
 lon = 30.8875577778
+capabilities = ["TAXI", "PUSHBACK_FACING_273"]
 
 [[anchors]]
 id = "STAND-S36"
 lat = 50.3412780556
 lon = 30.8876008333
+capabilities = ["TAXI", "PUSHBACK_FACING_273"]
 
 [[anchors]]
 id = "STAND-S37"
 lat = 50.3416552778
 lon = 30.8876247222
+capabilities = ["TAXI", "PUSHBACK_FACING_273"]
 
 [[anchors]]
 id = "STAND-S38"
 lat = 50.3420219444
 lon = 30.8875875000
+capabilities = ["TAXI", "PUSHBACK_FACING_273"]
 
 [[anchors]]
 id = "STAND-S39"
 lat = 50.3398066667
 lon = 30.8851361111
+capabilities = ["TAXI", "PUSHBACK_FACING_092"]
 
 [[anchors]]
 id = "STAND-S40"
 lat = 50.3401758333
 lon = 30.8851602778
+capabilities = ["TAXI", "PUSHBACK_FACING_092"]
 
 [[anchors]]
 id = "STAND-S41"
 lat = 50.3405411111
 lon = 30.8851822222
+capabilities = ["TAXI", "PUSHBACK_FACING_092"]
 
 [[anchors]]
 id = "STAND-S42"
 lat = 50.3409150000
 lon = 30.8852116667
+capabilities = ["TAXI", "PUSHBACK_FACING_092"]
 
 [[anchors]]
 id = "STAND-S43"
 lat = 50.3412944444
 lon = 30.8852344444
+capabilities = ["TAXI", "PUSHBACK_FACING_092"]
 
 [[anchors]]
 id = "STAND-S44"
 lat = 50.3416661111
 lon = 30.8852591667
+capabilities = ["TAXI", "PUSHBACK_FACING_092"]
 
 [[anchors]]
 id = "STAND-S45"
 lat = 50.3420391667
 lon = 30.8852869444
+capabilities = ["TAXI", "PUSHBACK_FACING_092"]
+
+
+# Pushback anchors on taxiways directly behind stands (close opposite-side pairs merged)
+
+[[anchors]]
+id = "PB-M1"
+lat = 50.3398437620
+lon = 30.8949192985
+capabilities = ["TAXI", "PUSHBACK_FACING_003", "PUSHBACK_FACING_183"]
+
+[[anchors]]
+id = "PB-M1A-M2A"
+lat = 50.3396065066
+lon = 30.8949016791
+capabilities = ["TAXI", "PUSHBACK_FACING_003", "PUSHBACK_FACING_183"]
+
+[[anchors]]
+id = "PB-M2"
+lat = 50.3393600000
+lon = 30.8956470000
+capabilities = ["TAXI", "PUSHBACK_FACING_092", "PUSHBACK_FACING_272"]
+
+[[anchors]]
+id = "PB-M3-M4"
+lat = 50.3393363048
+lon = 30.8948825786
+capabilities = ["TAXI", "PUSHBACK_FACING_003", "PUSHBACK_FACING_183"]
+
+[[anchors]]
+id = "PB-M5-M8"
+lat = 50.3387892706
+lon = 30.8948429949
+capabilities = ["TAXI", "PUSHBACK_FACING_003", "PUSHBACK_FACING_183"]
+
+[[anchors]]
+id = "PB-M6"
+lat = 50.3390482706
+lon = 30.8948617363
+capabilities = ["TAXI", "PUSHBACK_FACING_003", "PUSHBACK_FACING_183"]
+
+[[anchors]]
+id = "PB-M7-M10"
+lat = 50.3383287125
+lon = 30.8948096686
+capabilities = ["TAXI", "PUSHBACK_FACING_003", "PUSHBACK_FACING_183"]
+
+[[anchors]]
+id = "PB-M9-M14"
+lat = 50.3377644266
+lon = 30.8947688365
+capabilities = ["TAXI", "PUSHBACK_FACING_003", "PUSHBACK_FACING_183"]
+
+[[anchors]]
+id = "PB-M11-M16"
+lat = 50.3373460972
+lon = 30.8947385660
+capabilities = ["TAXI", "PUSHBACK_FACING_003", "PUSHBACK_FACING_183"]
+
+[[anchors]]
+id = "PB-M12"
+lat = 50.3380454834
+lon = 30.8947891740
+capabilities = ["TAXI", "PUSHBACK_FACING_003", "PUSHBACK_FACING_183"]
+
+[[anchors]]
+id = "PB-M13-M18"
+lat = 50.3367656648
+lon = 30.8946965655
+capabilities = ["TAXI", "PUSHBACK_FACING_003", "PUSHBACK_FACING_183"]
+
+[[anchors]]
+id = "PB-M15-M19"
+lat = 50.3364400712
+lon = 30.8946730054
+capabilities = ["TAXI", "PUSHBACK_FACING_003", "PUSHBACK_FACING_183"]
+
+[[anchors]]
+id = "PB-M17"
+lat = 50.3370673651
+lon = 30.8947183967
+capabilities = ["TAXI", "PUSHBACK_FACING_003", "PUSHBACK_FACING_183"]
+
+[[anchors]]
+id = "PB-M20"
+lat = 50.3372859590
+lon = 30.8960844709
+capabilities = ["TAXI", "PUSHBACK_FACING_003", "PUSHBACK_FACING_183"]
+
+[[anchors]]
+id = "PB-M21"
+lat = 50.3368933575
+lon = 30.8960563867
+capabilities = ["TAXI", "PUSHBACK_FACING_003", "PUSHBACK_FACING_183"]
+
+[[anchors]]
+id = "PB-22"
+lat = 50.3350805794
+lon = 30.8965737001
+capabilities = ["TAXI", "PUSHBACK_FACING_093", "PUSHBACK_FACING_273"]
+
+[[anchors]]
+id = "PB-23"
+lat = 50.3350580253
+lon = 30.8972988981
+capabilities = ["TAXI", "PUSHBACK_FACING_093", "PUSHBACK_FACING_273"]
+
+[[anchors]]
+id = "PB-24"
+lat = 50.3350388364
+lon = 30.8979158891
+capabilities = ["TAXI", "PUSHBACK_FACING_093", "PUSHBACK_FACING_273"]
+
+[[anchors]]
+id = "PB-25-31"
+lat = 50.3350184014
+lon = 30.8985729521
+capabilities = ["TAXI", "PUSHBACK_FACING_093", "PUSHBACK_FACING_273"]
+
+[[anchors]]
+id = "PB-26"
+lat = 50.3349977610
+lon = 30.8992366161
+capabilities = ["TAXI", "PUSHBACK_FACING_093", "PUSHBACK_FACING_273"]
+
+[[anchors]]
+id = "PB-27"
+lat = 50.3349749461
+lon = 30.8999701968
+capabilities = ["TAXI", "PUSHBACK_FACING_093", "PUSHBACK_FACING_273"]
+
+[[anchors]]
+id = "PB-28"
+lat = 50.3350977388
+lon = 30.8960219620
+capabilities = ["TAXI", "PUSHBACK_FACING_093", "PUSHBACK_FACING_273"]
+
+[[anchors]]
+id = "PB-29"
+lat = 50.3350719977
+lon = 30.8968496346
+capabilities = ["TAXI", "PUSHBACK_FACING_093", "PUSHBACK_FACING_273"]
+
+[[anchors]]
+id = "PB-30"
+lat = 50.3350471607
+lon = 30.8976482334
+capabilities = ["TAXI", "PUSHBACK_FACING_093", "PUSHBACK_FACING_273"]
+
+[[anchors]]
+id = "PB-47"
+lat = 50.3430819698
+lon = 30.8858574363
+capabilities = ["TAXI", "PUSHBACK_FACING_003", "PUSHBACK_FACING_183"]
+
+[[anchors]]
+id = "PB-48"
+lat = 50.3434068758
+lon = 30.8858826239
+capabilities = ["TAXI", "PUSHBACK_FACING_003", "PUSHBACK_FACING_183"]
+
+[[anchors]]
+id = "PB-49"
+lat = 50.3437244545
+lon = 30.8859072435
+capabilities = ["TAXI", "PUSHBACK_FACING_003", "PUSHBACK_FACING_183"]
+
+[[anchors]]
+id = "PB-50"
+lat = 50.3440350295
+lon = 30.8859648389
+capabilities = ["TAXI", "PUSHBACK_FACING_003", "PUSHBACK_FACING_183"]
+
+[[anchors]]
+id = "PB-51"
+lat = 50.3430291045
+lon = 30.8876344798
+capabilities = ["TAXI", "PUSHBACK_FACING_003", "PUSHBACK_FACING_183"]
+
+[[anchors]]
+id = "PB-52"
+lat = 50.3433513834
+lon = 30.8876575418
+capabilities = ["TAXI", "PUSHBACK_FACING_003", "PUSHBACK_FACING_183"]
+
+[[anchors]]
+id = "PB-53"
+lat = 50.3436722619
+lon = 30.8876805035
+capabilities = ["TAXI", "PUSHBACK_FACING_003", "PUSHBACK_FACING_183"]
+
+[[anchors]]
+id = "PB-54"
+lat = 50.3440014041
+lon = 30.8877040565
+capabilities = ["TAXI", "PUSHBACK_FACING_003", "PUSHBACK_FACING_183"]
+
+[[anchors]]
+id = "PB-55"
+lat = 50.3432556091
+lon = 30.8865354982
+capabilities = ["TAXI", "PUSHBACK_FACING_003", "PUSHBACK_FACING_183"]
+
+[[anchors]]
+id = "PB-56"
+lat = 50.3438005970
+lon = 30.8865660268
+capabilities = ["TAXI", "PUSHBACK_FACING_003", "PUSHBACK_FACING_183"]
+
+[[anchors]]
+id = "PB-100"
+lat = 50.3353385014
+lon = 30.8882805625
+capabilities = ["TAXI", "PUSHBACK_FACING_090", "PUSHBACK_FACING_270"]
+
+[[anchors]]
+id = "PB-101"
+lat = 50.3353647542
+lon = 30.8874364396
+capabilities = ["TAXI", "PUSHBACK_FACING_090", "PUSHBACK_FACING_270"]
+
+[[anchors]]
+id = "PB-102"
+lat = 50.3353902733
+lon = 30.8866159057
+capabilities = ["TAXI", "PUSHBACK_FACING_090", "PUSHBACK_FACING_270"]
+
+[[anchors]]
+id = "PB-103"
+lat = 50.3354167346
+lon = 30.8857650779
+capabilities = ["TAXI", "PUSHBACK_FACING_090", "PUSHBACK_FACING_270"]
+
+[[anchors]]
+id = "PB-104"
+lat = 50.3354431899
+lon = 30.8849144458
+capabilities = ["TAXI", "PUSHBACK_FACING_090", "PUSHBACK_FACING_270"]
+
+[[anchors]]
+id = "PB-S1"
+lat = 50.3362365896
+lon = 30.8857609146
+capabilities = ["TAXI", "PUSHBACK_FACING_093", "PUSHBACK_FACING_273"]
+
+[[anchors]]
+id = "PB-S2"
+lat = 50.3362058730
+lon = 30.8867572398
+capabilities = ["TAXI", "PUSHBACK_FACING_093", "PUSHBACK_FACING_273"]
+
+[[anchors]]
+id = "PB-S3"
+lat = 50.3375634888
+lon = 30.8855756402
+capabilities = ["TAXI", "PUSHBACK_FACING_003", "PUSHBACK_FACING_183"]
+
+[[anchors]]
+id = "PB-S4"
+lat = 50.3372367449
+lon = 30.8854028001
+capabilities = ["TAXI", "PUSHBACK_FACING_003", "PUSHBACK_FACING_183"]
+
+[[anchors]]
+id = "PB-S5"
+lat = 50.3368395284
+lon = 30.8853718436
+capabilities = ["TAXI", "PUSHBACK_FACING_003", "PUSHBACK_FACING_183"]
+
+[[anchors]]
+id = "PB-S6"
+lat = 50.3376513889
+lon = 30.8870419444
+capabilities = ["TAXI", "PUSHBACK_FACING_003", "PUSHBACK_FACING_183"]
+
+[[anchors]]
+id = "PB-S7"
+lat = 50.3373962216
+lon = 30.8870932574
+capabilities = ["TAXI", "PUSHBACK_FACING_003", "PUSHBACK_FACING_183"]
+
+[[anchors]]
+id = "PB-S8"
+lat = 50.3370830910
+lon = 30.8870701462
+capabilities = ["TAXI", "PUSHBACK_FACING_003", "PUSHBACK_FACING_183"]
+
+[[anchors]]
+id = "PB-S9"
+lat = 50.3367592624
+lon = 30.8870462455
+capabilities = ["TAXI", "PUSHBACK_FACING_003", "PUSHBACK_FACING_183"]
+
+[[anchors]]
+id = "PB-S10"
+lat = 50.3374925000
+lon = 30.8873775000
+capabilities = ["TAXI", "PUSHBACK_FACING_003", "PUSHBACK_FACING_183"]
+
+[[anchors]]
+id = "PB-S11"
+lat = 50.3371898550
+lon = 30.8872408707
+capabilities = ["TAXI", "PUSHBACK_FACING_003", "PUSHBACK_FACING_183"]
+
+[[anchors]]
+id = "PB-S12-S16"
+lat = 50.3367718435
+lon = 30.8872113434
+capabilities = ["TAXI", "PUSHBACK_FACING_003", "PUSHBACK_FACING_183"]
+
+[[anchors]]
+id = "PB-S13"
+lat = 50.3377029602
+lon = 30.8872771152
+capabilities = ["TAXI", "PUSHBACK_FACING_003", "PUSHBACK_FACING_183"]
+
+[[anchors]]
+id = "PB-S14"
+lat = 50.3373846803
+lon = 30.8872546327
+capabilities = ["TAXI", "PUSHBACK_FACING_003", "PUSHBACK_FACING_183"]
+
+[[anchors]]
+id = "PB-S15"
+lat = 50.3370679692
+lon = 30.8872322610
+capabilities = ["TAXI", "PUSHBACK_FACING_003", "PUSHBACK_FACING_183"]
+
+[[anchors]]
+id = "PB-S17"
+lat = 50.3376353651
+lon = 30.8886571348
+capabilities = ["TAXI", "PUSHBACK_FACING_003", "PUSHBACK_FACING_183"]
+
+[[anchors]]
+id = "PB-S18"
+lat = 50.3373540437
+lon = 30.8887177481
+capabilities = ["TAXI", "PUSHBACK_FACING_003", "PUSHBACK_FACING_183"]
+
+[[anchors]]
+id = "PB-S19"
+lat = 50.3370314871
+lon = 30.8886949887
+capabilities = ["TAXI", "PUSHBACK_FACING_003", "PUSHBACK_FACING_183"]
+
+[[anchors]]
+id = "PB-S20"
+lat = 50.3366991800
+lon = 30.8886715412
+capabilities = ["TAXI", "PUSHBACK_FACING_003", "PUSHBACK_FACING_183"]
+
+[[anchors]]
+id = "PB-S25-S28"
+lat = 50.3380834451
+lon = 30.8863360112
+capabilities = ["TAXI", "PUSHBACK_FACING_003", "PUSHBACK_FACING_183"]
+
+[[anchors]]
+id = "PB-S26-S29"
+lat = 50.3384606663
+lon = 30.8863607721
+capabilities = ["TAXI", "PUSHBACK_FACING_003", "PUSHBACK_FACING_183"]
+
+[[anchors]]
+id = "PB-S27-S30"
+lat = 50.3388271837
+lon = 30.8863848305
+capabilities = ["TAXI", "PUSHBACK_FACING_003", "PUSHBACK_FACING_183"]
+
+[[anchors]]
+id = "PB-S31"
+lat = 50.3394345343
+lon = 30.8863214529
+capabilities = ["TAXI", "PUSHBACK_FACING_003", "PUSHBACK_FACING_183"]
+
+[[anchors]]
+id = "PB-S32-S39"
+lat = 50.3397979592
+lon = 30.8863418109
+capabilities = ["TAXI", "PUSHBACK_FACING_003", "PUSHBACK_FACING_183"]
+
+[[anchors]]
+id = "PB-S33-S40"
+lat = 50.3401641063
+lon = 30.8863623214
+capabilities = ["TAXI", "PUSHBACK_FACING_003", "PUSHBACK_FACING_183"]
+
+[[anchors]]
+id = "PB-S34-S41"
+lat = 50.3405359151
+lon = 30.8863831490
+capabilities = ["TAXI", "PUSHBACK_FACING_003", "PUSHBACK_FACING_183"]
+
+[[anchors]]
+id = "PB-S35-S42"
+lat = 50.3409128860
+lon = 30.8864042658
+capabilities = ["TAXI", "PUSHBACK_FACING_003", "PUSHBACK_FACING_183"]
+
+[[anchors]]
+id = "PB-S36-S43"
+lat = 50.3412860775
+lon = 30.8864251708
+capabilities = ["TAXI", "PUSHBACK_FACING_003", "PUSHBACK_FACING_183"]
+
+[[anchors]]
+id = "PB-S37-S44"
+lat = 50.3416595913
+lon = 30.8864761507
+capabilities = ["TAXI", "PUSHBACK_FACING_003", "PUSHBACK_FACING_183"]
+
+[[anchors]]
+id = "PB-S38-S45"
+lat = 50.3420289424
+lon = 30.8865021336
+capabilities = ["TAXI", "PUSHBACK_FACING_003", "PUSHBACK_FACING_183"]
+
+[[anchors]]
+id = "PB-D1"
+lat = 50.3546780556
+lon = 30.9003483099
+capabilities = ["TAXI", "PUSHBACK_FACING_003", "PUSHBACK_FACING_183"]
+
+[[anchors]]
+id = "PB-D2"
+lat = 50.3540096992
+lon = 30.9002995503
+capabilities = ["TAXI", "PUSHBACK_FACING_003", "PUSHBACK_FACING_183"]
+
+[[anchors]]
+id = "PB-D13"
+lat = 50.3534301308
+lon = 30.9002572681
+capabilities = ["TAXI", "PUSHBACK_FACING_003", "PUSHBACK_FACING_183"]
+
+[[anchors]]
+id = "PB-D3"
+lat = 50.3530913200
+lon = 30.9002325504
+capabilities = ["TAXI", "PUSHBACK_FACING_003", "PUSHBACK_FACING_183"]
+
+[[anchors]]
+id = "PB-D4"
+lat = 50.3526244941
+lon = 30.9001984933
+capabilities = ["TAXI", "PUSHBACK_FACING_003", "PUSHBACK_FACING_183"]
+
+[[anchors]]
+id = "PB-D5"
+lat = 50.3521818707
+lon = 30.9001662020
+capabilities = ["TAXI", "PUSHBACK_FACING_003", "PUSHBACK_FACING_183"]
+
+[[anchors]]
+id = "PB-D6"
+lat = 50.3518226479
+lon = 30.9001399950
+capabilities = ["TAXI", "PUSHBACK_FACING_003", "PUSHBACK_FACING_183"]
+
+[[anchors]]
+id = "PB-D7"
+lat = 50.3514570216
+lon = 30.9001133209
+capabilities = ["TAXI", "PUSHBACK_FACING_003", "PUSHBACK_FACING_183"]
+
+[[anchors]]
+id = "PB-D8"
+lat = 50.3511478852
+lon = 30.9000907680
+capabilities = ["TAXI", "PUSHBACK_FACING_003", "PUSHBACK_FACING_183"]
+
+[[anchors]]
+id = "PB-D9"
+lat = 50.3505020828
+lon = 30.9000436539
+capabilities = ["TAXI", "PUSHBACK_FACING_003", "PUSHBACK_FACING_183"]
+
+[[anchors]]
+id = "PB-D19"
+lat = 50.3501009856
+lon = 30.9000143920
+capabilities = ["TAXI", "PUSHBACK_FACING_003", "PUSHBACK_FACING_183"]
+
+[[anchors]]
+id = "PB-D10"
+lat = 50.3496746643
+lon = 30.8999832900
+capabilities = ["TAXI", "PUSHBACK_FACING_003", "PUSHBACK_FACING_183"]
+
+[[anchors]]
+id = "PB-D11"
+lat = 50.3489534349
+lon = 30.8999306730
+capabilities = ["TAXI", "PUSHBACK_FACING_003", "PUSHBACK_FACING_183"]
+
+
+# Main taxiway junction and turn waypoints (30 kt)
+
+[[anchors]]
+id = "TWY-MAIN2-11"
+lat = 50.3207575000
+lon = 30.8825250000
+speed_class = "main"
+
+[[anchors]]
+id = "TWY-MAIN2-12"
+lat = 50.3265865186
+lon = 30.8831600694
+speed_class = "main"
+
+[[anchors]]
+id = "TWY-MAIN2-10"
+lat = 50.3354777218
+lon = 30.8838041168
+speed_class = "main"
+
+[[anchors]]
+id = "TWY-MAIN2-9"
+lat = 50.3362950921
+lon = 30.8838633243
+speed_class = "main"
+
+[[anchors]]
+id = "TWY-MAIN2-19"
+lat = 50.3393629493
+lon = 30.8840855490
+speed_class = "main"
+
+[[anchors]]
+id = "TWY-MAIN2-17"
+lat = 50.3426650035
+lon = 30.8843247382
+speed_class = "main"
+
+[[anchors]]
+id = "TWY-MAIN2-14"
+lat = 50.3460874392
+lon = 30.8845726474
+speed_class = "main"
+
+[[anchors]]
+id = "TWY-MAIN2-15"
+lat = 50.3519616595
+lon = 30.8849981553
+speed_class = "main"
+
+[[anchors]]
+id = "TWY-B-A6"
+lat = 50.3254033000
+lon = 30.9006278000
+speed_class = "main"
+
+[[anchors]]
+id = "TWY-B-A5"
+lat = 50.3332470912
+lon = 30.9012028465
+speed_class = "main"
+
+[[anchors]]
+id = "TWY-B-C1"
+lat = 50.3349327665
+lon = 30.9013264273
+speed_class = "main"
+
+[[anchors]]
+id = "TWY-B-C2"
+lat = 50.3359751022
+lon = 30.9014028433
+speed_class = "main"
+
+[[anchors]]
+id = "TWY-B-C3"
+lat = 50.3372799879
+lon = 30.9014985075
+speed_class = "main"
+
+[[anchors]]
+id = "TWY-B-A4"
+lat = 50.3390838360
+lon = 30.9016307518
+speed_class = "main"
+
+[[anchors]]
+id = "TWY-B-A3"
+lat = 50.3462834813
+lon = 30.9021585745
+speed_class = "main"
+
+[[anchors]]
+id = "TWY-B-C4"
+lat = 50.3488712078
+lon = 30.9023482867
+speed_class = "main"
+
+[[anchors]]
+id = "TWY-B-C5"
+lat = 50.3518841584
+lon = 30.9025691731
+speed_class = "main"
+
+[[anchors]]
+id = "TWY-B-A2"
+lat = 50.3543541873
+lon = 30.9027502566
+speed_class = "main"
+
+[[anchors]]
+id = "TWY-B-C6"
+lat = 50.3545269168
+lon = 30.9027629198
+speed_class = "main"
+
+[[anchors]]
+id = "TWY-B-A1"
+lat = 50.3600114000
+lon = 30.9031650000
+speed_class = "main"
+
+
+# Standard taxiway junction and turn waypoints (15 kt)
+
+[[anchors]]
+id = "TWY-C5-APRON"
+lat = 50.3519311000
+lon = 30.9009486000
+
+[[anchors]]
+id = "TWY-D-C4"
+lat = 50.3489075712
+lon = 30.9012240484
+
+[[anchors]]
+id = "TWY-D-C3"
+lat = 50.3372656750
+lon = 30.9003718216
+
+[[anchors]]
+id = "TWY-D-C2"
+lat = 50.3360075054
+lon = 30.9002797192
+
+[[anchors]]
+id = "TWY-9-T1"
+lat = 50.3362500011
+lon = 30.8853258995
+
+[[anchors]]
+id = "TWY-9-18"
+lat = 50.3361965201
+lon = 30.8870606103
+
+[[anchors]]
+id = "TWY-9-T4"
+lat = 50.3361480542
+lon = 30.8886326540
+
+[[anchors]]
+id = "TWY-10-18"
+lat = 50.3353760904
+lon = 30.8870719400
+
+[[anchors]]
+id = "TWY-9-M"
+lat = 50.3359628226
+lon = 30.8946384712
+
+[[anchors]]
+id = "TWY-10-M"
+lat = 50.3351323172
+lon = 30.8945784136
+
+[[anchors]]
+id = "TWY-9-K"
+lat = 50.3360575000
+lon = 30.8958597000
+
+[[anchors]]
+id = "TWY-C-M"
+lat = 50.3334350000
+lon = 30.8947970000
+
+[[anchors]]
+id = "TWY-C-WEST"
+lat = 50.3340190000
+lon = 30.8941400000
+
+[[anchors]]
+id = "TWY-10-C-WEST"
+lat = 50.3349750000
+lon = 30.8942540000
+
+[[anchors]]
+id = "TWY-T5-19"
+lat = 50.3392939057
+lon = 30.8863638483
+
+[[anchors]]
+id = "TWY-T5-17"
+lat = 50.3425974586
+lon = 30.8864986305
+
+[[anchors]]
+id = "TWY-17-WEST"
+lat = 50.3426184975
+lon = 30.8858215066
+
+[[anchors]]
+id = "TWY-17-EAST"
+lat = 50.3425861000
+lon = 30.8868642000
+
+[[anchors]]
+id = "TWY-16-MAINT"
+lat = 50.3518036111
+lon = 30.8880208333
+
+[[anchors]]
+id = "TWY-A1-TURN"
+lat = 50.3604902778
+lon = 30.9034647222
+
+[[anchors]]
+id = "TWY-A6-TURN"
+lat = 50.3246469444
+lon = 30.9011358333
+
+[[anchors]]
+id = "TWY-12-TURN"
+lat = 50.3268975000
+lon = 30.8811303000
+
+[[anchors]]
+id = "TWY-14-TURN"
+lat = 50.3459050000
+lon = 30.8825378000
+
+[[anchors]]
+id = "TWY-M1-M"
+lat = 50.3603024153
+lon = 30.9115461530
+
+[[anchors]]
+id = "TWY-M-NORTH"
+lat = 50.3642514000
+lon = 30.9118308000
+
+[[anchors]]
+id = "TWY-M-SOUTH"
+lat = 50.3501558000
+lon = 30.9106583000
+
+[[anchors]]
+id = "TWY-C6-APRON"
+lat = 50.3545856000
+lon = 30.9011481000
+
+[[anchors]]
+id = "TWY-9-22"
+lat = 50.3361133333
+lon = 30.8965991667
+
+[[anchors]]
+id = "TWY-9-23"
+lat = 50.3360877778
+lon = 30.8973388889
+
+[[anchors]]
+id = "TWY-9-24"
+lat = 50.3360700000
+lon = 30.8979491667
+
+[[anchors]]
+id = "TWY-9-25"
+lat = 50.3360494444
+lon = 30.8986827778
+
+[[anchors]]
+id = "TWY-9-26"
+lat = 50.3360358333
+lon = 30.8992922222
+
+[[anchors]]
+id = "TWY-9-27"
+lat = 50.3360122222
+lon = 30.9000350000
+
+[[anchors]]
+id = "TWY-C-28"
+lat = 50.3334002778
+lon = 30.8958363889
+
+[[anchors]]
+id = "TWY-C-29"
+lat = 50.3333744444
+lon = 30.8966752778
+
+[[anchors]]
+id = "TWY-C-30"
+lat = 50.3333522222
+lon = 30.8975058333
+
+[[anchors]]
+id = "TWY-C-31"
+lat = 50.3333319444
+lon = 30.8983402778
+
 
 # Holding positions
 
@@ -810,8 +1687,10 @@ lon = 30.9081305556
 id = "HOLD-MAIN-TWY-2-01"
 lat = 50.3349879167
 lon = 30.8837627778
+speed_class = "main"
 
 [[anchors]]
 id = "HOLD-MAIN-TWY-2-02"
 lat = 50.3367955556
 lon = 30.8838963889
+speed_class = "main"

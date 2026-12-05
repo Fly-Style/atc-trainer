@@ -1,7 +1,9 @@
 # UKHH ground anchors from the local UKBU sector.
-# Stand positions come from ukhh.gts. Taxi and holding points come from ukhh.geo.
+# Stand positions come from ukhh.gts; behind-stand pushback anchors, taxiway
+# turn/junction points, and holding positions come from ukhh.geo.
+# Non-terminal stands (11-35) also allow pushback facing opposite stand direction.
 
-# Parking stands
+# Stands
 
 [[anchors]]
 id = "STAND-1"
@@ -57,137 +59,331 @@ lon = 36.2830316667
 id = "STAND-11"
 lat = 49.9227555556
 lon = 36.2828744444
+capabilities = ["TAXI", "PUSHBACK_FACING_239"]
 
 [[anchors]]
 id = "STAND-12"
 lat = 49.9223305556
 lon = 36.2832655556
+capabilities = ["TAXI", "PUSHBACK_FACING_240"]
 
 [[anchors]]
 id = "STAND-13"
 lat = 49.9219791667
 lon = 36.2835741667
+capabilities = ["TAXI", "PUSHBACK_FACING_239"]
 
 [[anchors]]
 id = "STAND-14"
 lat = 49.9216227778
 lon = 36.2839125000
+capabilities = ["TAXI", "PUSHBACK_FACING_240"]
 
 [[anchors]]
 id = "STAND-15"
 lat = 49.9212975000
 lon = 36.2842177778
+capabilities = ["TAXI", "PUSHBACK_FACING_239"]
 
 [[anchors]]
 id = "STAND-17"
 lat = 49.9229486111
 lon = 36.2843177778
+capabilities = ["TAXI", "PUSHBACK_FACING_241"]
 
 [[anchors]]
 id = "STAND-18"
 lat = 49.9226391667
 lon = 36.2846358333
+capabilities = ["TAXI", "PUSHBACK_FACING_240"]
 
 [[anchors]]
 id = "STAND-19"
 lat = 49.9223080556
 lon = 36.2849119444
+capabilities = ["TAXI", "PUSHBACK_FACING_239"]
 
 [[anchors]]
 id = "STAND-20"
 lat = 49.9219952778
 lon = 36.2851736111
+capabilities = ["TAXI", "PUSHBACK_FACING_240"]
 
 [[anchors]]
 id = "STAND-21"
 lat = 49.9216780556
 lon = 36.2854836111
+capabilities = ["TAXI", "PUSHBACK_FACING_241"]
 
 [[anchors]]
 id = "STAND-22"
 lat = 49.9207894444
 lon = 36.2858052778
+capabilities = ["TAXI", "PUSHBACK_FACING_238"]
 
 [[anchors]]
 id = "STAND-23"
 lat = 49.9205444444
 lon = 36.2860744444
+capabilities = ["TAXI", "PUSHBACK_FACING_237"]
 
 [[anchors]]
 id = "STAND-24"
 lat = 49.9202927778
 lon = 36.2863544444
+capabilities = ["TAXI", "PUSHBACK_FACING_237"]
 
 [[anchors]]
 id = "STAND-25"
 lat = 49.9200394444
 lon = 36.2865908333
+capabilities = ["TAXI", "PUSHBACK_FACING_238"]
 
 [[anchors]]
 id = "STAND-26"
 lat = 49.9197447222
 lon = 36.2868258333
+capabilities = ["TAXI", "PUSHBACK_FACING_240"]
 
 [[anchors]]
 id = "STAND-27"
 lat = 49.9194866667
 lon = 36.2871622222
+capabilities = ["TAXI", "PUSHBACK_FACING_237"]
 
 [[anchors]]
 id = "STAND-28"
 lat = 49.9192025000
 lon = 36.2874058333
+capabilities = ["TAXI", "PUSHBACK_FACING_235"]
 
 [[anchors]]
 id = "STAND-29"
 lat = 49.9208941667
 lon = 36.2891936111
+capabilities = ["TAXI", "PUSHBACK_FACING_349"]
 
 [[anchors]]
 id = "STAND-30"
 lat = 49.9209713889
 lon = 36.2897858333
+capabilities = ["TAXI", "PUSHBACK_FACING_349"]
 
 [[anchors]]
 id = "STAND-31"
 lat = 49.9221675000
 lon = 36.2887452778
+capabilities = ["TAXI", "PUSHBACK_FACING_224"]
 
 [[anchors]]
 id = "STAND-32"
 lat = 49.9223780556
 lon = 36.2884038889
+capabilities = ["TAXI", "PUSHBACK_FACING_224"]
 
 [[anchors]]
 id = "STAND-33"
 lat = 49.9226119444
 lon = 36.2880363889
+capabilities = ["TAXI", "PUSHBACK_FACING_223"]
 
 [[anchors]]
 id = "STAND-34"
 lat = 49.9228136111
 lon = 36.2877044444
+capabilities = ["TAXI", "PUSHBACK_FACING_224"]
 
 [[anchors]]
 id = "STAND-35"
 lat = 49.9230027778
 lon = 36.2873747222
+capabilities = ["TAXI", "PUSHBACK_FACING_223"]
 
-# Stand 12 pushback at the end of its lead-in on Apron L.
-# Facing options follow the apron centerline in each direction.
 
-[[anchors]]
-id = "PB-12"
-lat = 49.9219730556
-lon = 36.2822680556
-capabilities = ["TAXI", "PUSHBACK_FACING_150", "PUSHBACK_FACING_330"]
-
-# Apron L and C1 centerline waypoints
+# Pushback anchors on taxiways directly behind stands (close opposite-side pairs merged)
 
 [[anchors]]
-id = "APRON-L-NORTH"
+id = "PB-1"
+lat = 49.9230973313
+lon = 36.2812578793
+capabilities = ["TAXI", "PUSHBACK_FACING_170", "PUSHBACK_FACING_350"]
+
+[[anchors]]
+id = "PB-2"
 lat = 49.9229513889
 lon = 36.2813705556
+capabilities = ["TAXI", "PUSHBACK_FACING_149", "PUSHBACK_FACING_329"]
+
+[[anchors]]
+id = "PB-3"
+lat = 49.9226171516
+lon = 36.2816761724
+capabilities = ["TAXI", "PUSHBACK_FACING_149", "PUSHBACK_FACING_329"]
+
+[[anchors]]
+id = "PB-4"
+lat = 49.9222664421
+lon = 36.2819968509
+capabilities = ["TAXI", "PUSHBACK_FACING_149", "PUSHBACK_FACING_329"]
+
+[[anchors]]
+id = "PB-5-12"
+lat = 49.9219386454
+lon = 36.2822965787
+capabilities = ["TAXI", "PUSHBACK_FACING_149", "PUSHBACK_FACING_329"]
+
+[[anchors]]
+id = "PB-6-13"
+lat = 49.9215776803
+lon = 36.2826225204
+capabilities = ["TAXI", "PUSHBACK_FACING_150", "PUSHBACK_FACING_330"]
+
+[[anchors]]
+id = "PB-7-14"
+lat = 49.9212208527
+lon = 36.2829430255
+capabilities = ["TAXI", "PUSHBACK_FACING_150", "PUSHBACK_FACING_330"]
+
+[[anchors]]
+id = "PB-8-15"
+lat = 49.9208840717
+lon = 36.2832458322
+capabilities = ["TAXI", "PUSHBACK_FACING_150", "PUSHBACK_FACING_330"]
+
+[[anchors]]
+id = "PB-9"
+lat = 49.9205000978
+lon = 36.2835921892
+capabilities = ["TAXI", "PUSHBACK_FACING_150", "PUSHBACK_FACING_330"]
+
+[[anchors]]
+id = "PB-10"
+lat = 49.9201493209
+lon = 36.2839086015
+capabilities = ["TAXI", "PUSHBACK_FACING_150", "PUSHBACK_FACING_330"]
+
+[[anchors]]
+id = "PB-11"
+lat = 49.9223716362
+lon = 36.2819006645
+capabilities = ["TAXI", "PUSHBACK_FACING_149", "PUSHBACK_FACING_329"]
+
+[[anchors]]
+id = "PB-17"
+lat = 49.9226086594
+lon = 36.2833850259
+capabilities = ["TAXI", "PUSHBACK_FACING_150", "PUSHBACK_FACING_330"]
+
+[[anchors]]
+id = "PB-18"
+lat = 49.9222839729
+lon = 36.2836761550
+capabilities = ["TAXI", "PUSHBACK_FACING_149", "PUSHBACK_FACING_329"]
+
+[[anchors]]
+id = "PB-19"
+lat = 49.9219431628
+lon = 36.2839882403
+capabilities = ["TAXI", "PUSHBACK_FACING_149", "PUSHBACK_FACING_329"]
+
+[[anchors]]
+id = "PB-20"
+lat = 49.9216519464
+lon = 36.2842549120
+capabilities = ["TAXI", "PUSHBACK_FACING_149", "PUSHBACK_FACING_329"]
+
+[[anchors]]
+id = "PB-21"
+lat = 49.9213426359
+lon = 36.2845381527
+capabilities = ["TAXI", "PUSHBACK_FACING_149", "PUSHBACK_FACING_329"]
+
+[[anchors]]
+id = "PB-22"
+lat = 49.9205052333
+lon = 36.2851046798
+capabilities = ["TAXI", "PUSHBACK_FACING_148", "PUSHBACK_FACING_328"]
+
+[[anchors]]
+id = "PB-23"
+lat = 49.9202463721
+lon = 36.2853585306
+capabilities = ["TAXI", "PUSHBACK_FACING_147", "PUSHBACK_FACING_327"]
+
+[[anchors]]
+id = "PB-24"
+lat = 49.9199872588
+lon = 36.2856196164
+capabilities = ["TAXI", "PUSHBACK_FACING_147", "PUSHBACK_FACING_327"]
+
+[[anchors]]
+id = "PB-25"
+lat = 49.9197461813
+lon = 36.2858734858
+capabilities = ["TAXI", "PUSHBACK_FACING_144", "PUSHBACK_FACING_324"]
+
+[[anchors]]
+id = "PB-26"
+lat = 49.9195008333
+lon = 36.2861519444
+capabilities = ["TAXI", "PUSHBACK_FACING_144", "PUSHBACK_FACING_324"]
+
+[[anchors]]
+id = "PB-27"
+lat = 49.9191993186
+lon = 36.2864688600
+capabilities = ["TAXI", "PUSHBACK_FACING_146", "PUSHBACK_FACING_326"]
+
+[[anchors]]
+id = "PB-28"
+lat = 49.9189168111
+lon = 36.2867657975
+capabilities = ["TAXI", "PUSHBACK_FACING_146", "PUSHBACK_FACING_326"]
+
+[[anchors]]
+id = "PB-29"
+lat = 49.9216390150
+lon = 36.2889746080
+capabilities = ["TAXI", "PUSHBACK_FACING_079", "PUSHBACK_FACING_259"]
+
+[[anchors]]
+id = "PB-30"
+lat = 49.9217149602
+lon = 36.2895605629
+capabilities = ["TAXI", "PUSHBACK_FACING_079", "PUSHBACK_FACING_259"]
+
+[[anchors]]
+id = "PB-31"
+lat = 49.9218008040
+lon = 36.2881917970
+capabilities = ["TAXI", "PUSHBACK_FACING_135", "PUSHBACK_FACING_315"]
+
+[[anchors]]
+id = "PB-32"
+lat = 49.9220122793
+lon = 36.2878590306
+capabilities = ["TAXI", "PUSHBACK_FACING_135", "PUSHBACK_FACING_315"]
+
+[[anchors]]
+id = "PB-33"
+lat = 49.9222418987
+lon = 36.2874977136
+capabilities = ["TAXI", "PUSHBACK_FACING_135", "PUSHBACK_FACING_315"]
+
+[[anchors]]
+id = "PB-34"
+lat = 49.9224536011
+lon = 36.2871645898
+capabilities = ["TAXI", "PUSHBACK_FACING_135", "PUSHBACK_FACING_315"]
+
+[[anchors]]
+id = "PB-35"
+lat = 49.9226470884
+lon = 36.2868601285
+capabilities = ["TAXI", "PUSHBACK_FACING_135", "PUSHBACK_FACING_315"]
+
+
+# Standard taxiway junction and turn waypoints (15 kt)
 
 [[anchors]]
 id = "APRON-L-C1"
@@ -200,28 +396,112 @@ lat = 49.9242750000
 lon = 36.2810086111
 
 [[anchors]]
-id = "APRON-L-SOUTH"
-lat = 49.9209644444
-lon = 36.2831733333
+id = "TWY-B-C1"
+lat = 49.9245138077
+lon = 36.2809596109
 
-# C2 apron connector and Taxiway B on either side of the C3 junction
+[[anchors]]
+id = "APRON-K-C2"
+lat = 49.9231078000
+lon = 36.2829400000
 
 [[anchors]]
 id = "TWY-C2"
-lat = 49.92394630
-lon = 36.28276994
+lat = 49.9239463000
+lon = 36.2827699400
+
+[[anchors]]
+id = "TWY-B-C2"
+lat = 49.9246530800
+lon = 36.2826454956
+
+[[anchors]]
+id = "APRON-K-JUNCTION"
+lat = 49.9210456931
+lon = 36.2848082796
+
+[[anchors]]
+id = "APRON-K-SOUTH"
+lat = 49.9206253000
+lon = 36.2849889000
+
+[[anchors]]
+id = "APRON-M-JUNCTION"
+lat = 49.9215831685
+lon = 36.2885342337
+
+[[anchors]]
+id = "TWY-B1-WEST"
+lat = 49.9240506000
+lon = 36.2753525000
+
+[[anchors]]
+id = "TWY-A1-TURN"
+lat = 49.9241238889
+lon = 36.2746208333
+
+[[anchors]]
+id = "TWY-B-A2"
+lat = 49.9244467560
+lon = 36.2801479529
+
+[[anchors]]
+id = "TWY-A2-NORTH"
+lat = 49.9257981000
+lon = 36.2829639000
 
 [[anchors]]
 id = "TWY-B-C3-WEST"
-lat = 49.92535505
-lon = 36.29113436
+lat = 49.9253550532
+lon = 36.2911343594
+
+[[anchors]]
+id = "TWY-B-C3"
+lat = 49.9254831661
+lon = 36.2926936553
 
 [[anchors]]
 id = "TWY-B-C3-EAST"
-lat = 49.92561840
-lon = 36.29426452
+lat = 49.9256183988
+lon = 36.2942645202
 
-# Holding positions at the midpoints of marked STOPBAR segments
+[[anchors]]
+id = "TWY-C3-APRON"
+lat = 49.9248091918
+lon = 36.2929653622
+
+[[anchors]]
+id = "APRON-E-WEST"
+lat = 49.9248119000
+lon = 36.2914553000
+
+[[anchors]]
+id = "APRON-E-EAST"
+lat = 49.9247206000
+lon = 36.3039761000
+
+[[anchors]]
+id = "TWY-B-A3"
+lat = 49.9263928712
+lon = 36.3037055992
+
+[[anchors]]
+id = "TWY-A3-NORTH"
+lat = 49.9271864000
+lon = 36.3006750000
+
+[[anchors]]
+id = "TWY-B2-A4"
+lat = 49.9268405556
+lon = 36.3074219444
+
+[[anchors]]
+id = "TWY-D-NORTH"
+lat = 49.9285769000
+lon = 36.2783619000
+
+
+# Holding positions
 
 [[anchors]]
 id = "HOLD-A1"
