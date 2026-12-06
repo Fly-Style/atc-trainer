@@ -106,6 +106,8 @@ pub struct Airport {
     pub fills: Vec<Fill>,
     pub labels: Vec<Label>,
     pub stands: Vec<Stand>,
+    pub runways: Vec<RunwayEnd>,
+    pub sids: Vec<SidProcedure>,
     pub anchors: Result<Vec<Anchor>, AnchorFileError>,
 }
 
@@ -183,6 +185,20 @@ pub struct Stand {
     pub lon_deg: f64,
     /// East and north offsets in metres, relative to the airport origin.
     pub position: [f64; 2],
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunwayEnd {
+    pub name: String,
+    /// Normalized course in `0..=359` degrees when provided by `[RUNWAY]`.
+    pub course_deg: Option<u16>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SidProcedure {
+    pub runway: String,
+    pub name: String,
+    pub exit_fix: String,
 }
 
 #[derive(Debug, PartialEq)]
@@ -273,6 +289,7 @@ pub fn load(path: &Path) -> Result<Sector, SectorError> {
     let mut references = Vec::new();
     let mut definitions = Vec::new();
     let mut label_records = Vec::new();
+    let mut sid_records = Vec::new();
     let mut section = "";
     let mut info_rows = 0;
 
@@ -300,6 +317,8 @@ pub fn load(path: &Path) -> Result<Sector, SectorError> {
             label_records.push((LabelKind::Runway, line, record));
         } else if section.eq_ignore_ascii_case("[GATES]") {
             label_records.push((LabelKind::Stand, line, record));
+        } else if section.eq_ignore_ascii_case("[SID]") {
+            sid_records.push((line, record));
         }
         let kind = if section.eq_ignore_ascii_case("[GEO]") {
             Geometry::Linework
@@ -359,6 +378,8 @@ pub fn load(path: &Path) -> Result<Sector, SectorError> {
                 fills: Vec::new(),
                 labels: Vec::new(),
                 stands: Vec::new(),
+                runways: Vec::new(),
+                sids: Vec::new(),
             });
         }
     }
@@ -380,6 +401,7 @@ pub fn load(path: &Path) -> Result<Sector, SectorError> {
         }
     }
     load_labels(&mut files, &roots, path, label_records, &mut airports)?;
+    load_sids(&mut files, &roots, path, sid_records, &mut airports)?;
     for airport in &mut airports {
         project(airport);
         airport.lines.shrink_to_fit();
@@ -389,6 +411,8 @@ pub fn load(path: &Path) -> Result<Sector, SectorError> {
         }
         airport.labels.shrink_to_fit();
         airport.stands.shrink_to_fit();
+        airport.runways.shrink_to_fit();
+        airport.sids.shrink_to_fit();
     }
     let name = path
         .file_stem()
@@ -409,14 +433,9 @@ fn load_labels(
     airports: &mut [Airport],
 ) -> Result<(), SectorError> {
     for (kind, line, record) in declarations {
-        let include = record
-            .trim_end_matches(';')
-            .split_once(';')
-            .filter(|(tag, value)| tag.trim().eq_ignore_ascii_case("F") && !value.contains(';'));
-        if let Some((_, value)) = include {
-            let reference = relative_path(value.trim(), manifest, line)?;
-            if let Some(source) = optional_label_file(&files.package, roots, &reference, manifest)?
-            {
+        if let Some(value) = include_reference(record) {
+            let reference = relative_path(value, manifest, line)?;
+            if let Some(source) = optional_include(&files.package, roots, &reference, manifest)? {
                 if let Ok(contents) = files.read(&source) {
                     for (_, row) in records(contents) {
                         attach_labels(airports, kind, row);
@@ -445,7 +464,7 @@ fn load_labels(
             }
             candidate.push_str(ext);
             if let Some(source) =
-                optional_label_file(&files.package, roots, Path::new(&candidate), manifest)?
+                optional_include(&files.package, roots, Path::new(&candidate), manifest)?
             {
                 if let Ok(contents) = files.read(&source) {
                     for (_, row) in records(contents) {
@@ -459,7 +478,85 @@ fn load_labels(
     Ok(())
 }
 
-fn optional_label_file(
+fn load_sids(
+    files: &mut PackageFiles,
+    roots: &[PathBuf],
+    manifest: &Path,
+    declarations: Vec<(usize, &str)>,
+    airports: &mut [Airport],
+) -> Result<(), SectorError> {
+    for (line, record) in declarations {
+        if let Some(value) = include_reference(record) {
+            let reference = relative_path(value, manifest, line)?;
+            if let Some(source) = optional_include(&files.package, roots, &reference, manifest)? {
+                if let Ok(contents) = files.read(&source) {
+                    for (_, row) in records(contents) {
+                        attach_sid(airports, row);
+                    }
+                }
+            }
+        } else {
+            attach_sid(airports, record);
+        }
+    }
+
+    // Discover <icao>.sid in the include roots even without a [SID] section,
+    // mirroring <icao>.gts discovery and falling back to base ICAO for layout variants.
+    let mut candidate = String::new();
+    for airport in airports {
+        if let Some(source) =
+            discover_sid_file(&files.package, roots, &airport.id, manifest, &mut candidate)?
+        {
+            if let Ok(contents) = files.read(&source) {
+                for (_, row) in records(contents) {
+                    attach_sid(std::slice::from_mut(airport), row);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn discover_sid_file(
+    package: &Path,
+    roots: &[PathBuf],
+    airport_id: &str,
+    manifest: &Path,
+    candidate: &mut String,
+) -> Result<Option<PathBuf>, SectorError> {
+    let stems = [Some(airport_id), layout_icao(airport_id)];
+    for stem in stems.into_iter().flatten() {
+        for (lowercase_stem, ext) in [
+            (true, ".sid"),
+            (false, ".sid"),
+            (false, ".SID"),
+            (true, ".SID"),
+        ] {
+            candidate.clear();
+            candidate.push_str(stem);
+            if lowercase_stem {
+                candidate.make_ascii_lowercase();
+            }
+            candidate.push_str(ext);
+            if let Some(source) =
+                optional_include(package, roots, Path::new(candidate.as_str()), manifest)?
+            {
+                return Ok(Some(source));
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn include_reference(record: &str) -> Option<&str> {
+    record
+        .trim_end_matches(';')
+        .split_once(';')
+        .filter(|(tag, value)| tag.trim().eq_ignore_ascii_case("F") && !value.contains(';'))
+        .map(|(_, value)| value.trim())
+}
+
+fn optional_include(
     package: &Path,
     roots: &[PathBuf],
     reference: &Path,
@@ -481,22 +578,25 @@ fn attach_labels(airports: &mut [Airport], kind: LabelKind, record: &str) {
             else {
                 return;
             };
-            let (Some(lat1), Some(lon1), Some(lat2), Some(lon2)) =
-                (fields.nth(4), fields.next(), fields.next(), fields.next())
-            else {
-                return;
+            let _elev1 = fields.next();
+            let _elev2 = fields.next();
+            let course1 = fields.next().and_then(parse_course_deg);
+            let course2 = fields.next().and_then(parse_course_deg);
+            let coords = match (fields.next(), fields.next(), fields.next(), fields.next()) {
+                (Some(lat1), Some(lon1), Some(lat2), Some(lon2)) => Some((lat1, lon1, lat2, lon2)),
+                _ => None,
             };
+            let first_name = compact_designator(first);
+            let second_name = compact_designator(second);
             for airport in airports
                 .iter_mut()
                 .filter(|airport| matches_icao(airport, icao))
             {
-                for (raw_name, lat, lon) in [(first, lat1, lon1), (second, lat2, lon2)] {
-                    let name: Cow<'_, str> = if raw_name.bytes().any(|b| b.is_ascii_whitespace()) {
-                        Cow::Owned(raw_name.split_ascii_whitespace().collect())
-                    } else {
-                        Cow::Borrowed(raw_name)
-                    };
-                    push_label(airport, kind, &name, lat, lon);
+                push_runway_end(airport, &first_name, course1);
+                push_runway_end(airport, &second_name, course2);
+                if let Some((lat1, lon1, lat2, lon2)) = coords {
+                    push_label(airport, kind, &first_name, lat1, lon1);
+                    push_label(airport, kind, &second_name, lat2, lon2);
                 }
             }
         }
@@ -512,6 +612,75 @@ fn attach_labels(airports: &mut [Airport], kind: LabelKind, record: &str) {
             {
                 push_label(airport, kind, name, lat, lon);
             }
+        }
+    }
+}
+
+fn compact_designator(raw: &str) -> Cow<'_, str> {
+    if raw.bytes().any(|byte| byte.is_ascii_whitespace()) {
+        Cow::Owned(raw.split_ascii_whitespace().collect())
+    } else {
+        Cow::Borrowed(raw)
+    }
+}
+
+fn parse_course_deg(raw: &str) -> Option<u16> {
+    let degrees = raw.trim().parse::<f64>().ok()?;
+    if !(0.0..=360.0).contains(&degrees) {
+        return None;
+    }
+    Some((degrees.round() as u16) % 360)
+}
+
+fn push_runway_end(airport: &mut Airport, name: &str, course_deg: Option<u16>) {
+    if name.is_empty() {
+        return;
+    }
+    if let Some(existing) = airport
+        .runways
+        .iter_mut()
+        .find(|existing| existing.name.eq_ignore_ascii_case(name))
+    {
+        if existing.course_deg.is_none() {
+            existing.course_deg = course_deg;
+        }
+        return;
+    }
+    airport.runways.push(RunwayEnd {
+        name: name.to_ascii_uppercase(),
+        course_deg,
+    });
+}
+
+fn attach_sid(airports: &mut [Airport], record: &str) {
+    let mut fields = record.split(';').map(str::trim);
+    let (Some(icao), Some(raw_runway), Some(name), Some(_entry_fix), Some(exit_fix)) = (
+        fields.next(),
+        fields.next(),
+        fields.next(),
+        fields.next(),
+        fields.next(),
+    ) else {
+        return;
+    };
+    let runway = compact_designator(raw_runway);
+    if runway.is_empty() || name.is_empty() {
+        return;
+    }
+    for airport in airports
+        .iter_mut()
+        .filter(|airport| matches_icao(airport, icao))
+    {
+        let exists = airport.sids.iter().any(|existing| {
+            existing.runway.eq_ignore_ascii_case(&runway)
+                && existing.name.eq_ignore_ascii_case(name)
+        });
+        if !exists {
+            airport.sids.push(SidProcedure {
+                runway: runway.to_ascii_uppercase(),
+                name: name.to_ascii_uppercase(),
+                exit_fix: exit_fix.to_ascii_uppercase(),
+            });
         }
     }
 }
@@ -1768,5 +1937,342 @@ mod tests {
             .labels
             .iter()
             .any(|l| l.kind == LabelKind::Stand && l.text == "A1"));
+    }
+
+    #[test]
+    fn parses_structured_runway_courses_normalizes_and_deduplicates() {
+        let (directory, manifest) = multi_airport_fixture();
+        let include = directory.path().join("Include/Artificial");
+        fs::write(
+            include.join("thresholds.rwy"),
+            concat!(
+                "ZZBB;18L;36R;410;422;183;003;N050.01.12.000;E010.00.00.000;N050.00.00.000;E010.00.00.000;\r\n",
+                // Duplicate 18l/36r in lowercase should be deduplicated cleanly.
+                "zzbb;18 l;36 r;410;422;183;003;N050.01.12.000;E010.00.00.000;N050.00.00.000;E010.00.00.000;\r\n",
+                // Decimal courses and 360 normalization.
+                "ZZBB;18R;36L;419;404;182.6;360.0;N050.01.12.000;E009.58.48.000;N050.00.00.000;E009.58.48.000;\r\n",
+                // Missing course first, then backfilled by a later row; invalid course stays None.
+                "ZZAA;08;26;454;473;;bad;N051.00.00.000;E011.00.00.000;N051.01.00.000;E011.00.00.000;\r\n",
+                "ZZAA;08;26;454;473;90.0;400;N051.00.00.000;E011.00.00.000;N051.01.00.000;E011.00.00.000;\r\n",
+                // Single-ended helipad row with empty reciprocal name and course.
+                "ZZAA;HELI;;7;;237;;N051.00.30.000;E011.00.00.000;N051.00.30.000;E011.00.00.000;\r\n",
+            ),
+        )
+        .unwrap();
+
+        let sector = load(&manifest).unwrap();
+        let zzbb = sector.find_airport("ZZBB").unwrap().1;
+        assert_eq!(
+            zzbb.runways,
+            vec![
+                RunwayEnd {
+                    name: "18L".into(),
+                    course_deg: Some(183),
+                },
+                RunwayEnd {
+                    name: "36R".into(),
+                    course_deg: Some(3),
+                },
+                RunwayEnd {
+                    name: "18R".into(),
+                    course_deg: Some(183),
+                },
+                RunwayEnd {
+                    name: "36L".into(),
+                    course_deg: Some(0),
+                },
+            ]
+        );
+        assert!(zzbb
+            .labels
+            .iter()
+            .any(|label| label.kind == LabelKind::Runway && label.text == "36R"));
+
+        let zzaa = sector.find_airport("ZZAA").unwrap().1;
+        assert_eq!(
+            zzaa.runways,
+            vec![
+                RunwayEnd {
+                    name: "08".into(),
+                    course_deg: Some(90),
+                },
+                RunwayEnd {
+                    name: "26".into(),
+                    course_deg: None,
+                },
+                RunwayEnd {
+                    name: "HELI".into(),
+                    course_deg: Some(237),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn parses_auto_discovered_and_explicit_sid_files_deduplicates_and_updates_identity() {
+        let (directory, manifest) = multi_airport_fixture();
+        let include = directory.path().join("Include/Artificial");
+        let procedures = include.join("Procedures");
+        fs::create_dir_all(&procedures).unwrap();
+
+        // Auto-discovered ukbb.sid-style file (5-field headers + waypoint rows).
+        fs::write(
+            include.join("zzbb.sid"),
+            concat!(
+                "ZZBB;36R;BASO1R;BASOR;BASOR;\r\n",
+                "BB710;BB710;3940;\r\n",
+                "BBN03;BBN03;;\r\n",
+                "BASOR;BASOR;8040;\r\n",
+                "\r\n",
+                "ZZBB;36R;KAFE1R;KAFEL;KAFEL;\r\n",
+                "KAFEL;KAFEL;12000;\r\n",
+                // Duplicate in different case must be deduplicated.
+                "zzbb;36 r;baso1r;BASOR;BASOR;\r\n",
+                // Entry belonging to another airport in the same file is ignored for ZZBB.
+                "ZZAA;08;OTHER1A;FIXA;FIXA;\r\n",
+            ),
+        )
+        .unwrap();
+
+        // Explicit [SID] include using ukdd.sid-style comments + 8-field headers + missing include.
+        fs::write(
+            procedures.join("zzaa_extra.sid"),
+            concat!(
+                "//BULIG 1K\r\n",
+                "ZZAA;08;BULIG1K;BULIG;BULIG;\r\n",
+                "BULIG;BULIG;9020+;\r\n",
+                "\r\n",
+                "//BULIG 1W\r\n",
+                "ZZAA;08;BULIG1W;BULIG;BULIG;0;;1;\r\n",
+                "N051.00.00.000;E011.00.00.000;\r\n",
+                "DD510;DD510;2460+;\r\n",
+                "DD530;DD530;\r\n",
+                "BULIG;BULIG;9020+;\r\n",
+            ),
+        )
+        .unwrap();
+
+        // Pure auto-discovery without a [SID] section loads zzbb.sid only for ZZBB.
+        let auto_only = load(&manifest).unwrap();
+        let zzbb_auto = auto_only.find_airport("ZZBB").unwrap().1;
+        assert_eq!(
+            zzbb_auto.sids,
+            vec![
+                SidProcedure {
+                    runway: "36R".into(),
+                    name: "BASO1R".into(),
+                    exit_fix: "BASOR".into(),
+                },
+                SidProcedure {
+                    runway: "36R".into(),
+                    name: "KAFE1R".into(),
+                    exit_fix: "KAFEL".into(),
+                },
+            ]
+        );
+        assert!(auto_only.find_airport("ZZAA").unwrap().1.sids.is_empty());
+
+        let mut data = fs::read_to_string(&manifest).unwrap();
+        data.push_str(concat!(
+            "[SID]\r\n",
+            "F;/Procedures/zzaa_extra.sid\r\n",
+            "F;/Procedures/missing.sid\r\n",
+            "F;/zzbb.sid\r\n",
+            "ZZAA;26;INLINE1A;FIXB;FIXB;\r\n",
+        ));
+        fs::write(&manifest, data).unwrap();
+
+        let sector = load(&manifest).unwrap();
+        let zzbb = sector.find_airport("ZZBB").unwrap().1;
+        assert_eq!(
+            zzbb.sids,
+            vec![
+                SidProcedure {
+                    runway: "36R".into(),
+                    name: "BASO1R".into(),
+                    exit_fix: "BASOR".into(),
+                },
+                SidProcedure {
+                    runway: "36R".into(),
+                    name: "KAFE1R".into(),
+                    exit_fix: "KAFEL".into(),
+                },
+            ]
+        );
+
+        let zzaa = sector.find_airport("ZZAA").unwrap().1;
+        assert_eq!(
+            zzaa.sids,
+            vec![
+                SidProcedure {
+                    runway: "08".into(),
+                    name: "BULIG1K".into(),
+                    exit_fix: "BULIG".into(),
+                },
+                SidProcedure {
+                    runway: "08".into(),
+                    name: "BULIG1W".into(),
+                    exit_fix: "BULIG".into(),
+                },
+                SidProcedure {
+                    runway: "08".into(),
+                    name: "OTHER1A".into(),
+                    exit_fix: "FIXA".into(),
+                },
+                SidProcedure {
+                    runway: "26".into(),
+                    name: "INLINE1A".into(),
+                    exit_fix: "FIXB".into(),
+                },
+            ]
+        );
+
+        // Editing an included/auto-discovered .sid file changes SectorIdentity deterministically,
+        // and two identical packages in different directories produce the same identity.
+        let (other_dir, other_manifest) = multi_airport_fixture();
+        fs::write(
+            other_dir.path().join("Include/Artificial/zzbb.sid"),
+            fs::read_to_string(include.join("zzbb.sid")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(load(&other_manifest).unwrap().identity, auto_only.identity);
+
+        let before = sector.identity.clone();
+        fs::write(
+            include.join("zzbb.sid"),
+            "ZZBB;36R;BASO1R;BASOR;BASOR;\r\nZZBB;36R;GOTA2R;GOTAP;GOTAP;\r\n",
+        )
+        .unwrap();
+        let after = load(&manifest).unwrap().identity;
+        assert_ne!(before.sector_id, after.sector_id);
+        assert_eq!(before.name, after.name);
+    }
+
+    #[test]
+    fn missing_or_unreadable_sid_files_leave_airport_sids_empty_and_reject_traversal() {
+        let (directory, manifest) = fixture();
+        let sector = load(&manifest).unwrap();
+        assert!(sector.airports[0].sids.is_empty());
+        assert!(sector.airports[0].runways.is_empty());
+
+        // Corrupt UTF-8 in auto-discovered .sid does not break airport load.
+        fs::write(
+            directory.path().join("Include/Fixture/zzxy.sid"),
+            [0xFF, 0xFE],
+        )
+        .unwrap();
+        let sector = load(&manifest).unwrap();
+        assert!(sector.airports[0].sids.is_empty());
+
+        // Path traversal in explicit [SID] declaration is still rejected.
+        let mut data = fs::read_to_string(&manifest).unwrap();
+        data.push_str("[SID]\r\nF;/../escape.sid\r\n");
+        fs::write(&manifest, data).unwrap();
+        let error = load(&manifest).unwrap_err().to_string();
+        assert!(
+            error.contains("include path") && error.contains(".."),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn layout_variant_airport_discovers_base_icao_sid_file() {
+        let (directory, manifest) = fixture();
+        let include = directory.path().join("Include/Fixture");
+        let airport_dir = include.join("Airports");
+        let data = fs::read_to_string(&manifest)
+            .unwrap()
+            .replace("zzxy.", "zzxy_layout.");
+        for extension in ["geo", "tfl"] {
+            fs::rename(
+                airport_dir.join(format!("zzxy.{extension}")),
+                airport_dir.join(format!("zzxy_layout.{extension}")),
+            )
+            .unwrap();
+        }
+        fs::write(&manifest, data).unwrap();
+        fs::write(
+            include.join("zzxy.sid"),
+            "ZZXY;03;TEST1A;FIX1;FIX1;\r\nFIX1;FIX1;5000;\r\n",
+        )
+        .unwrap();
+
+        let sector = load(&manifest).unwrap();
+        let airport = sector.find_airport("ZZXY").unwrap().1;
+        assert_eq!(airport.id, "ZZXY_LAYOUT");
+        assert_eq!(
+            airport.sids,
+            vec![SidProcedure {
+                runway: "03".into(),
+                name: "TEST1A".into(),
+                exit_fix: "FIX1".into(),
+            }]
+        );
+    }
+
+    #[test]
+    fn local_ukbu_sector_smoke_loads_runways_and_sids_when_present() {
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ukbu-aurora/UKBU.isc");
+        if !manifest.exists() {
+            return;
+        }
+        let sector = load(&manifest).unwrap();
+        let ukbb = sector.find_airport("UKBB").unwrap().1;
+        assert_eq!(
+            ukbb.runways,
+            vec![
+                RunwayEnd {
+                    name: "18L".into(),
+                    course_deg: Some(183),
+                },
+                RunwayEnd {
+                    name: "36R".into(),
+                    course_deg: Some(3),
+                },
+                RunwayEnd {
+                    name: "18R".into(),
+                    course_deg: Some(183),
+                },
+                RunwayEnd {
+                    name: "36L".into(),
+                    course_deg: Some(3),
+                },
+            ]
+        );
+        for (name, exit_fix) in [
+            ("BASO1R", "BASOR"),
+            ("KAFE1R", "KAFEL"),
+            ("GOTA2R", "GOTAP"),
+        ] {
+            assert!(
+                ukbb.sids.iter().any(|sid| {
+                    sid.runway == "36R" && sid.name == name && sid.exit_fix == exit_fix
+                }),
+                "missing UKBB 36R SID {name}"
+            );
+        }
+
+        let ukdd = sector.find_airport("UKDD").unwrap().1;
+        assert_eq!(
+            ukdd.runways,
+            vec![
+                RunwayEnd {
+                    name: "08".into(),
+                    course_deg: Some(90),
+                },
+                RunwayEnd {
+                    name: "26".into(),
+                    course_deg: Some(270),
+                },
+            ]
+        );
+        assert!(ukdd
+            .sids
+            .iter()
+            .any(|sid| sid.runway == "08" && sid.name == "BULIG1K" && sid.exit_fix == "BULIG"));
+        assert!(ukdd
+            .sids
+            .iter()
+            .any(|sid| sid.runway == "08" && sid.name == "BULIG1W" && sid.exit_fix == "BULIG"));
     }
 }
