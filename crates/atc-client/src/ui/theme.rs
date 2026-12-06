@@ -16,6 +16,10 @@ pub(crate) const BUTTON_BG: u32 = 0x25_2a_2b;
 pub(crate) const BUTTON_HOVER: u32 = 0x34_3b_3b;
 pub(crate) const BUTTON_DISABLED: u32 = 0x1d_21_22;
 pub(crate) const PILL_CYAN_BG: u32 = 0x1b_33_3c;
+pub(crate) const SID_MISMATCH_CORAL: u32 = 0xff_7b_6b;
+pub(crate) const LIST_ROW_HOVER: u32 = 0x21_26_27;
+pub(crate) const LIST_HEADER_BG: u32 = 0x0012_1516;
+pub(crate) const HINT_AMBER_BG: u32 = 0x33_29_17;
 pub(crate) fn error_banner(error: SharedString) -> impl IntoElement {
     div()
         .flex_shrink_0()

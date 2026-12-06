@@ -15,7 +15,9 @@ use atc_shared::protocol::{
 };
 use atc_shared::role::StudentPositionType;
 use atc_shared::session::SessionStatus;
-use atc_shared::validation::{is_valid_coordinates, is_valid_squawk};
+use atc_shared::validation::{
+    is_valid_assigned_altitude, is_valid_coordinates, is_valid_squawk, validate_scratchpad,
+};
 
 use crate::app::AppState;
 use crate::auth::TokenSubject;
@@ -438,6 +440,18 @@ fn apply_student_changes(
             return Err(AppError::BadRequest("invalid assigned squawk".into()));
         }
     }
+    if let Some(Some(altitude_ft)) = changes.assigned_altitude_ft {
+        if !is_valid_assigned_altitude(altitude_ft) {
+            return Err(AppError::BadRequest("invalid assigned altitude".into()));
+        }
+    }
+    let normalized_scratchpad = match changes.scratchpad {
+        Some(Some(raw)) => Some(
+            validate_scratchpad(&raw).map_err(|reason| AppError::BadRequest(reason.into()))?,
+        ),
+        Some(None) => Some(None),
+        None => None,
+    };
     if let Some(label_control) = changes.label_control {
         student.label_control = label_control;
     }
@@ -455,6 +469,9 @@ fn apply_student_changes(
     }
     if let Some(altitude) = changes.assigned_altitude_ft {
         student.assigned_altitude_ft = altitude;
+    }
+    if let Some(scratchpad) = normalized_scratchpad {
+        student.scratchpad = scratchpad;
     }
     Ok(())
 }
@@ -657,6 +674,7 @@ mod tests {
             changes: StudentAircraftChanges {
                 status: Some(StudentStatus::TaxiOut),
                 assigned_squawk: Some(Some("4123".into())),
+                scratchpad: Some(Some(" HP B ".into())),
                 ..StudentAircraftChanges::default()
             },
         };
@@ -671,6 +689,32 @@ mod tests {
             },
         )
         .unwrap();
+        assert!(matches!(
+            handle_student_command(
+                &arc,
+                StudentCommand::UpdateAircraft {
+                    aircraft_id: aircraft_id.clone(),
+                    changes: StudentAircraftChanges {
+                        scratchpad: Some(Some("TOO_LONG_9".into())),
+                        ..StudentAircraftChanges::default()
+                    },
+                }
+            ),
+            Err(AppError::BadRequest(_))
+        ));
+        assert!(matches!(
+            handle_student_command(
+                &arc,
+                StudentCommand::UpdateAircraft {
+                    aircraft_id: aircraft_id.clone(),
+                    changes: StudentAircraftChanges {
+                        assigned_altitude_ft: Some(Some(75_000)),
+                        ..StudentAircraftChanges::default()
+                    },
+                }
+            ),
+            Err(AppError::BadRequest(_))
+        ));
         handle_student_command(&arc, update).unwrap();
         handle_student_command(&arc, StudentCommand::HandoffAircraft { aircraft_id }).unwrap();
 
@@ -684,6 +728,7 @@ mod tests {
         assert_eq!(aircraft.student.status, StudentStatus::TaxiOut);
         assert_eq!(aircraft.student.assigned_runway.as_deref(), Some("18"));
         assert_eq!(aircraft.student.assigned_squawk.as_deref(), Some("4123"));
+        assert_eq!(aircraft.student.scratchpad.as_deref(), Some("HP B"));
     }
 
     #[tokio::test]

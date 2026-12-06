@@ -1,6 +1,7 @@
 use atc_client::{
     core::{
         context_menu::MenuAction,
+        lists::{EditableListCell, ListFilter, TrafficListKind, ASSUME_TO_EDIT_HINT},
         role::{ClientRole, HostingState, InteractionMode, PendingOp, StudentRoleState},
         runways::RunwayUse,
         session::StreamState,
@@ -14,7 +15,7 @@ use atc_client::{
 };
 use atc_shared::{
     aircraft::{
-        AircraftOrigin, AircraftState, FlightPlan, FlightRuleType, MovementMode,
+        AircraftOrigin, AircraftState, FlightPlan, FlightRuleType, LabelControlState, MovementMode,
         PhysicalAircraftState, SquawkMode, StudentAircraftState, StudentStatus,
         WakeTurbulenceCategory,
     },
@@ -22,7 +23,8 @@ use atc_shared::{
     ids::{AircraftId, ConnectionId, PositionId, SectorId, SessionHash, SessionId, StudentToken},
     protocol::{
         AircraftEventPayload, AircraftRemovedPayload, CommandRejectedPayload, HelloPayload,
-        JoinStudentResponse, ServerEvent, SessionUpdatedPayload, TrainerCommand, WsEnvelope,
+        JoinStudentResponse, ServerEvent, SessionUpdatedPayload, StudentCommand, TrainerCommand,
+        WsEnvelope,
     },
     role::{Role, StudentPositionType},
     scenario::ResolvedScenario,
@@ -948,4 +950,370 @@ fn student_runway_picker_isolates_airports_and_waits_for_initial_snapshot_seed()
     bound.apply(WorkspaceIntent::SelectAirport(1));
     assert_eq!(bound.active_runways().unwrap().dep_runways(), &["36R"]);
     assert_eq!(bound.active_runways().unwrap().arr_runways(), &["36R"]);
+}
+
+#[test]
+fn student_dep_arr_lists_gate_inline_editing_on_assumed_and_normalize_commands() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = dir.path().join("UKBU.isc");
+    let include = dir.path().join("Include");
+    std::fs::create_dir(&include).unwrap();
+    std::fs::write(
+        &manifest,
+        concat!(
+            "[GEO]\n",
+            "F;ukbb.geo\n",
+            "[RUNWAY]\n",
+            "UKBB;18L;36R;410;422;183;003;N050.21.37.940;E030.54.23.300;N050.19.28.630;E030.54.13.800;\n",
+            "UKBB;18R;36L;410;422;183;003;N050.21.37.940;E030.54.23.300;N050.19.28.630;E030.54.13.800;\n",
+        ),
+    )
+    .unwrap();
+    std::fs::write(include.join("ukbb.geo"), "50.34;30.89;50.35;30.90;RUNWAY;\n").unwrap();
+    std::fs::write(
+        include.join("ukbb.sid"),
+        concat!(
+            "UKBB;36R;BASO1R;BASOR;BASOR;\n",
+            "UKBB;36L;BASO1S;BASOR;BASOR;\n",
+            "UKBB;18L;BASO1D;BASOR;BASOR;\n",
+        ),
+    )
+    .unwrap();
+
+    let sector = sector::load(&manifest).unwrap();
+    let sector_id = sector.identity.sector_id.clone();
+
+    let mut assumed_dep = sample_aircraft("ac_assumed", 30.89, 50.34);
+    assumed_dep.callsign = "AUI101".into();
+    assumed_dep.student.label_control = LabelControlState::Assumed;
+    assumed_dep.student.assigned_runway = None;
+    assumed_dep.flight_plan.route = "BASOR L984 SUI".into();
+
+    let mut free_dep = sample_aircraft("ac_free", 30.89, 50.34);
+    free_dep.callsign = "DLH432".into();
+    free_dep.student.label_control = LabelControlState::Free;
+
+    let mut vfr_dep = sample_aircraft("ac_vfr", 30.89, 50.34);
+    vfr_dep.callsign = "UR-VFR".into();
+    vfr_dep.student.label_control = LabelControlState::Assumed;
+    vfr_dep.flight_plan.flight_rules = FlightRuleType::Vfr;
+
+    let mut free_arr = sample_aircraft("ac_arr", 30.89, 50.34);
+    free_arr.callsign = "AUI208".into();
+    free_arr.physical.ground_state = GroundState::Arrived;
+    free_arr.student.label_control = LabelControlState::Free;
+
+    let mut workspace = WorkspaceState::new(WorkspaceConfig::default());
+    open_sector(&mut workspace, sector);
+    workspace.apply(WorkspaceIntent::ShowJoinForm);
+    workspace.apply(WorkspaceIntent::SubmitJoin {
+        address_result: Ok("http://127.0.0.1:8080".into()),
+        raw_invitation: "join-X".into(),
+    });
+    workspace.apply(WorkspaceIntent::JoinCompleted {
+        address: "http://127.0.0.1:8080".into(),
+        result: Ok(Box::new(JoinStudentResponse {
+            student_token: StudentToken::new("stu_1"),
+            session_id: SessionId::new("sess_lists"),
+            position_id: PositionId::new("pos_1"),
+            position_type: StudentPositionType::Gnd,
+            sector_id,
+            sector_name: "UKBU".into(),
+            airport_icao: Some("UKBB".into()),
+        })),
+    });
+
+    // Joined students start with both DEP and ARR corner overlays open.
+    assert!(workspace.lists().departures.open);
+    assert!(workspace.lists().arrivals.open);
+
+    let mut snapshot = empty_snapshot();
+    snapshot.airport_icao = Some("UKBB".into());
+    snapshot.active_runway = "36R".into();
+    snapshot.aircraft = vec![assumed_dep.clone(), free_dep.clone(), vfr_dep, free_arr];
+    workspace.apply(WorkspaceIntent::ServerEventReceived(Box::new(
+        ServerEvent::SessionState(Box::new(snapshot)),
+    )));
+
+    // Toggle collapse, filter, and close/reopen.
+    assert!(
+        workspace
+            .apply(WorkspaceIntent::ToggleTrafficListCollapsed(
+                TrafficListKind::Departures
+            ))
+            .changed
+    );
+    assert!(workspace.lists().departures.collapsed);
+    assert!(
+        workspace
+            .apply(WorkspaceIntent::ToggleTrafficList(
+                TrafficListKind::Departures
+            ))
+            .changed
+    );
+    assert!(!workspace.lists().departures.open);
+    assert!(
+        workspace
+            .apply(WorkspaceIntent::ToggleTrafficList(
+                TrafficListKind::Departures
+            ))
+            .changed
+    );
+    assert!(workspace.lists().departures.open && !workspace.lists().departures.collapsed);
+    assert!(
+        workspace
+            .apply(WorkspaceIntent::SetTrafficListFilter {
+                kind: TrafficListKind::Departures,
+                filter: ListFilter::Mine,
+            })
+            .changed
+    );
+    assert_eq!(workspace.lists().departures.filter, ListFilter::Mine);
+
+    // Clicking an editable cell on an unassumed row emits zero commands and sets the edit hint.
+    let unassumed_click = workspace.apply(WorkspaceIntent::OpenListCellEditor {
+        list: TrafficListKind::Departures,
+        aircraft_id: AircraftId::new("ac_free"),
+        cell: EditableListCell::Status,
+    });
+    assert!(unassumed_click.changed);
+    assert!(unassumed_click.effects.is_empty());
+    let ClientRole::Student(StudentRoleState::Admitted { interaction, .. }) = workspace.role()
+    else {
+        panic!("expected admitted student");
+    };
+    assert_eq!(
+        interaction.selected_aircraft.as_ref(),
+        Some(&AircraftId::new("ac_free"))
+    );
+    assert!(interaction.active_cell_editor.is_none());
+    assert_eq!(
+        interaction.edit_hint.as_ref().map(|(k, msg)| (*k, msg.as_ref())),
+        Some((TrafficListKind::Departures, ASSUME_TO_EDIT_HINT))
+    );
+
+    // VFR aircraft ignore SID and CLMB inline edit attempts cleanly.
+    let vfr_sid = workspace.apply(WorkspaceIntent::OpenListCellEditor {
+        list: TrafficListKind::Departures,
+        aircraft_id: AircraftId::new("ac_vfr"),
+        cell: EditableListCell::Sid,
+    });
+    assert!(vfr_sid.effects.is_empty());
+    let ClientRole::Student(StudentRoleState::Admitted { interaction, .. }) = workspace.role()
+    else {
+        panic!("expected admitted student");
+    };
+    assert!(interaction.active_cell_editor.is_none());
+
+    // Assumed aircraft: SID dropdown selection emits UpdateAircraft.
+    let open_sid = workspace.apply(WorkspaceIntent::OpenListCellEditor {
+        list: TrafficListKind::Departures,
+        aircraft_id: AircraftId::new("ac_assumed"),
+        cell: EditableListCell::Sid,
+    });
+    assert!(open_sid.changed);
+    let pick_sid = workspace.apply(WorkspaceIntent::ChooseListCellOption(Some(
+        "BASO1R".into(),
+    )));
+    assert!(pick_sid.effects.iter().any(|effect| matches!(
+        effect,
+        WorkspaceEffect::SendStudentCommand(cmd)
+            if matches!(
+                cmd.as_ref(),
+                StudentCommand::UpdateAircraft { aircraft_id, changes }
+                    if aircraft_id == &AircraftId::new("ac_assumed")
+                        && changes.assigned_sid.as_ref().and_then(|v| v.as_deref()) == Some("BASO1R")
+            )
+    )));
+
+    // Assumed aircraft: STS dropdown selection emits UpdateAircraft.
+    workspace.apply(WorkspaceIntent::OpenListCellEditor {
+        list: TrafficListKind::Departures,
+        aircraft_id: AircraftId::new("ac_assumed"),
+        cell: EditableListCell::Status,
+    });
+    let pick_status =
+        workspace.apply(WorkspaceIntent::ChooseListStatusOption(StudentStatus::TaxiOut));
+    assert!(pick_status.effects.iter().any(|effect| matches!(
+        effect,
+        WorkspaceEffect::SendStudentCommand(cmd)
+            if matches!(
+                cmd.as_ref(),
+                StudentCommand::UpdateAircraft { changes, .. }
+                    if changes.status == Some(StudentStatus::TaxiOut)
+            )
+    )));
+
+    // Assumed aircraft: CLMB text editor normalizes A50 -> 5000 and FL100 -> 10000, rejecting bad input.
+    let open_climb = workspace.apply(WorkspaceIntent::OpenListCellEditor {
+        list: TrafficListKind::Departures,
+        aircraft_id: AircraftId::new("ac_assumed"),
+        cell: EditableListCell::Climb,
+    });
+    assert!(open_climb
+        .effects
+        .iter()
+        .any(|effect| matches!(effect, WorkspaceEffect::OpenListCellInput { .. })));
+
+    let invalid_climb = workspace.apply(WorkspaceIntent::SubmitListCellInput("FL900".into()));
+    assert!(invalid_climb.changed);
+    assert!(invalid_climb.effects.is_empty());
+
+    let valid_climb = workspace.apply(WorkspaceIntent::SubmitListCellInput("A50".into()));
+    assert!(valid_climb.effects.iter().any(|effect| matches!(
+        effect,
+        WorkspaceEffect::SendStudentCommand(cmd)
+            if matches!(
+                cmd.as_ref(),
+                StudentCommand::UpdateAircraft { changes, .. }
+                    if changes.assigned_altitude_ft == Some(Some(5_000))
+            )
+    )));
+
+    workspace.apply(WorkspaceIntent::OpenListCellEditor {
+        list: TrafficListKind::Departures,
+        aircraft_id: AircraftId::new("ac_assumed"),
+        cell: EditableListCell::Climb,
+    });
+    let fl_climb = workspace.apply(WorkspaceIntent::SubmitListCellInput("FL100".into()));
+    assert!(fl_climb.effects.iter().any(|effect| matches!(
+        effect,
+        WorkspaceEffect::SendStudentCommand(cmd)
+            if matches!(
+                cmd.as_ref(),
+                StudentCommand::UpdateAircraft { changes, .. }
+                    if changes.assigned_altitude_ft == Some(Some(10_000))
+            )
+    )));
+
+    // Assumed aircraft: aSSR validates 4 octal digits; RMK caps at 8 chars and supports Clear.
+    workspace.apply(WorkspaceIntent::OpenListCellEditor {
+        list: TrafficListKind::Departures,
+        aircraft_id: AircraftId::new("ac_assumed"),
+        cell: EditableListCell::Squawk,
+    });
+    assert!(workspace
+        .apply(WorkspaceIntent::SubmitListCellInput("8888".into()))
+        .effects
+        .is_empty());
+    let valid_squawk = workspace.apply(WorkspaceIntent::SubmitListCellInput("4123".into()));
+    assert!(valid_squawk.effects.iter().any(|effect| matches!(
+        effect,
+        WorkspaceEffect::SendStudentCommand(cmd)
+            if matches!(
+                cmd.as_ref(),
+                StudentCommand::UpdateAircraft { changes, .. }
+                    if changes.assigned_squawk.as_ref().and_then(|v| v.as_deref()) == Some("4123")
+            )
+    )));
+
+    workspace.apply(WorkspaceIntent::OpenListCellEditor {
+        list: TrafficListKind::Departures,
+        aircraft_id: AircraftId::new("ac_assumed"),
+        cell: EditableListCell::Remarks,
+    });
+    assert!(workspace
+        .apply(WorkspaceIntent::SubmitListCellInput("123456789".into()))
+        .effects
+        .is_empty());
+    let valid_rmk = workspace.apply(WorkspaceIntent::SubmitListCellInput(" HP B ".into()));
+    assert!(valid_rmk.effects.iter().any(|effect| matches!(
+        effect,
+        WorkspaceEffect::SendStudentCommand(cmd)
+            if matches!(
+                cmd.as_ref(),
+                StudentCommand::UpdateAircraft { changes, .. }
+                    if changes.scratchpad.as_ref().and_then(|v| v.as_deref()) == Some("HP B")
+            )
+    )));
+
+    workspace.apply(WorkspaceIntent::OpenListCellEditor {
+        list: TrafficListKind::Departures,
+        aircraft_id: AircraftId::new("ac_assumed"),
+        cell: EditableListCell::Remarks,
+    });
+    let clear_rmk = workspace.apply(WorkspaceIntent::ClearListCellValue);
+    assert!(clear_rmk.effects.iter().any(|effect| matches!(
+        effect,
+        WorkspaceEffect::SendStudentCommand(cmd)
+            if matches!(
+                cmd.as_ref(),
+                StudentCommand::UpdateAircraft { changes, .. }
+                    if changes.scratchpad == Some(None)
+            )
+    )));
+
+    // Server demoting an aircraft out of Assumed closes any open inline editor cleanly.
+    workspace.apply(WorkspaceIntent::OpenListCellEditor {
+        list: TrafficListKind::Departures,
+        aircraft_id: AircraftId::new("ac_assumed"),
+        cell: EditableListCell::Remarks,
+    });
+    let mut released = assumed_dep;
+    released.student.label_control = LabelControlState::Free;
+    released.revision = 2;
+    let updated = workspace.apply(WorkspaceIntent::ServerEventReceived(Box::new(
+        ServerEvent::AircraftUpdated(Box::new(AircraftEventPayload { aircraft: released })),
+    )));
+    assert!(updated
+        .effects
+        .iter()
+        .any(|effect| matches!(effect, WorkspaceEffect::CloseListCellInput)));
+}
+
+#[test]
+fn instructor_dep_arr_lists_select_aircraft_and_stay_strictly_read_only() {
+    let mut workspace = WorkspaceState::new(WorkspaceConfig::default());
+    open_sector(&mut workspace, sector_with_anchors(false));
+
+    let mut dep = sample_aircraft("ac_1", 30.89, 50.34);
+    dep.callsign = "AUI101".into();
+    dep.student.label_control = LabelControlState::Assumed;
+    let mut snapshot = empty_snapshot();
+    snapshot.airport_icao = Some("ZZXY".into());
+    snapshot.aircraft = vec![dep];
+    workspace.apply(WorkspaceIntent::ServerEventReceived(Box::new(
+        ServerEvent::SessionState(Box::new(snapshot)),
+    )));
+
+    // Instructor starts with lists closed and can toggle them open.
+    assert!(!workspace.lists().departures.open);
+    assert!(
+        workspace
+            .apply(WorkspaceIntent::ToggleTrafficList(
+                TrafficListKind::Departures
+            ))
+            .changed
+    );
+    assert!(workspace.lists().departures.open);
+
+    // Clicking a list row selects the aircraft for instructor AIRCRAFT CONTROL.
+    let select = workspace.apply(WorkspaceIntent::SelectAircraft(Some(AircraftId::new(
+        "ac_1",
+    ))));
+    assert!(select.changed);
+    let ClientRole::Instructor(instructor) = workspace.role() else {
+        panic!("expected instructor");
+    };
+    assert_eq!(
+        instructor.interaction.selected_aircraft.as_ref(),
+        Some(&AircraftId::new("ac_1"))
+    );
+
+    // Every student inline-edit intent is strictly ignored in instructor mode.
+    for intent in [
+        WorkspaceIntent::OpenListCellEditor {
+            list: TrafficListKind::Departures,
+            aircraft_id: AircraftId::new("ac_1"),
+            cell: EditableListCell::Runway,
+        },
+        WorkspaceIntent::ChooseListCellOption(Some("36R".into())),
+        WorkspaceIntent::ChooseListStatusOption(StudentStatus::TaxiOut),
+        WorkspaceIntent::SubmitListCellInput("A50".into()),
+        WorkspaceIntent::ClearListCellValue,
+    ] {
+        let transition = workspace.apply(intent);
+        assert!(!transition.changed);
+        assert!(transition.effects.is_empty());
+    }
 }

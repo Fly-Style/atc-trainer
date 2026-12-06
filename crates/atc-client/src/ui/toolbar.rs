@@ -1,6 +1,7 @@
 use gpui::{deferred, div, prelude::*, px, rgb};
 
 use crate::core::{
+    lists::{ListToggleButtonProps, TrafficListKind},
     runways::{RunwayButtonProps, RunwayPickerProps},
     view_model::{HostBannerProps, ScenarioBarProps, StudentBannerProps, ToolbarProps},
 };
@@ -8,8 +9,8 @@ use crate::core::{
 use super::{
     overlays::runway_picker::render_runway_picker,
     theme::{
-        toolbar_button, ANCHOR_MAIN, BORDER, BUTTON_BG, BUTTON_HOVER, MUTED, PANEL, PILL_CYAN_BG,
-        TEXT,
+        toolbar_button, AIRCRAFT_SELECTED, ANCHOR_MAIN, BORDER, BUTTON_BG, BUTTON_HOVER, MUTED,
+        PANEL, PILL_CYAN_BG, SELECTED, TEXT,
     },
     UiDispatcher, UiEvent,
 };
@@ -51,6 +52,13 @@ pub(super) fn render_toolbar(props: &ToolbarProps<'_>, dispatch: &UiDispatcher) 
                     dispatch,
                 ))
                 .child(div().flex_1().min_w_0())
+            })
+            .when_some(props.list_buttons.as_ref(), |bar, buttons| {
+                bar.children(
+                    buttons
+                        .iter()
+                        .map(|button| render_list_toggle_button(button, dispatch)),
+                )
             })
             .child(
                 toolbar_button("fit", "Fit Airport")
@@ -134,6 +142,37 @@ pub(super) fn render_host_banner(
 
 pub(super) fn render_student_banner(props: &StudentBannerProps<'_>) -> gpui::Div {
     banner().text_color(rgb(MUTED)).child(props.summary.clone())
+}
+
+fn render_list_toggle_button(
+    button: &ListToggleButtonProps,
+    dispatch: &UiDispatcher,
+) -> impl IntoElement {
+    let id = match button.kind {
+        TrafficListKind::Departures => "toggle-dep-list",
+        TrafficListKind::Arrivals => "toggle-arr-list",
+    };
+    div()
+        .id(id)
+        .flex_shrink_0()
+        .px_2()
+        .py_1()
+        .rounded_sm()
+        .border_1()
+        .cursor_pointer()
+        .when(button.open, |el| {
+            el.bg(rgb(SELECTED))
+                .border_color(rgb(AIRCRAFT_SELECTED))
+                .text_color(rgb(AIRCRAFT_SELECTED))
+        })
+        .when(!button.open, |el| {
+            el.bg(rgb(BUTTON_BG))
+                .border_color(rgb(BORDER))
+                .text_color(rgb(TEXT))
+                .hover(|style| style.bg(rgb(BUTTON_HOVER)))
+        })
+        .on_click(dispatch.callback(UiEvent::ToggleTrafficList(button.kind)))
+        .child(button.label.clone())
 }
 
 fn render_runway_control(

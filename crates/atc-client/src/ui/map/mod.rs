@@ -17,8 +17,10 @@ use crate::core::{
 
 use super::{
     overlays::{
-        context_menu::render_context_menu, control_panel::render_control_panel,
+        context_menu::render_context_menu,
+        control_panel::render_control_panel,
         pushback_picker::render_pushback_picker,
+        traffic_lists::{render_arrivals_overlay, render_departures_overlay},
     },
     theme::MUTED,
     UiDispatcher, UiEvent, WorkspaceWidgets,
@@ -29,6 +31,7 @@ pub(super) fn render_map_area(
     widgets: WorkspaceWidgets<'_>,
     dispatch: &UiDispatcher,
 ) -> impl IntoElement {
+    let list_cell_input = widgets.list_cell_input;
     let canvas = map_canvas(&mut props, widgets);
 
     div()
@@ -123,15 +126,21 @@ pub(super) fn render_map_area(
             } else {
                 px(16.0)
             };
-            map.child(div().absolute().top_3().left_4().child(airport.id.clone()))
-                .child(
-                    div()
-                        .absolute()
-                        .top_3()
-                        .right(north_right)
-                        .text_color(rgb(MUTED))
-                        .child("↑ N"),
-                )
+            let show_airport_badge = props
+                .traffic_lists
+                .as_ref()
+                .is_none_or(|lists| lists.departures.is_none());
+            map.when(show_airport_badge, |map| {
+                map.child(div().absolute().top_3().left_4().child(airport.id.clone()))
+            })
+            .child(
+                div()
+                    .absolute()
+                    .top_3()
+                    .right(north_right)
+                    .text_color(rgb(MUTED))
+                    .child("↑ N"),
+            )
         })
         .when(props.sector.is_none(), |map| {
             map.child(
@@ -145,6 +154,18 @@ pub(super) fn render_map_area(
                     .child("Choose a local sector .isc file to view its airport layout."),
             )
         })
+        .children(props.traffic_lists.as_ref().and_then(|lists| {
+            lists
+                .departures
+                .as_ref()
+                .map(|dep| render_departures_overlay(lists, dep, list_cell_input, dispatch))
+        }))
+        .children(props.traffic_lists.as_ref().and_then(|lists| {
+            lists
+                .arrivals
+                .as_ref()
+                .map(|arr| render_arrivals_overlay(lists, arr, list_cell_input, dispatch))
+        }))
         .children(
             props
                 .control_panel

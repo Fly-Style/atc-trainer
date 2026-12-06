@@ -5,7 +5,7 @@ use crate::aircraft::{
 use crate::ground::GroundState;
 use crate::ids::AircraftId;
 use crate::role::StudentPositionType;
-use crate::validation::{is_valid_coordinates, is_valid_squawk};
+use crate::validation::{is_valid_coordinates, is_valid_squawk, validate_scratchpad};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
@@ -138,6 +138,11 @@ pub enum ScenarioValidationError {
         aircraft_id: String,
         field: &'static str,
         value: String,
+    },
+    #[error("aircraft {aircraft_id:?} has invalid student scratchpad: {reason}")]
+    InvalidScratchpad {
+        aircraft_id: String,
+        reason: &'static str,
     },
     #[error("aircraft {aircraft_id:?}: {source}")]
     StandLookup {
@@ -275,6 +280,16 @@ impl ScenarioAircraft {
             }
         }
 
+        let mut student = self.student.clone();
+        if let Some(raw_scratchpad) = student.scratchpad.as_deref() {
+            student.scratchpad = validate_scratchpad(raw_scratchpad).map_err(|reason| {
+                ScenarioValidationError::InvalidScratchpad {
+                    aircraft_id: aircraft_id.to_owned(),
+                    reason,
+                }
+            })?;
+        }
+
         let stand = physical
             .stand
             .as_deref()
@@ -348,7 +363,7 @@ impl ScenarioAircraft {
                 active_ground_leg_speed_kt: None,
                 auto_stopped_for_occupancy: false,
             },
-            student: self.student.clone(),
+            student,
             draft_path: None,
             active_path: None,
             revision: 1,

@@ -267,6 +267,9 @@ pub struct PhysicalAircraftState {
     pub auto_stopped_for_occupancy: bool,
 }
 
+/// Maximum length of a student controller scratchpad (`RMK`), in Unicode scalar values.
+pub const MAX_SCRATCHPAD_CHARS: usize = 8;
+
 /// Student-maintained informational marks and label control state (read-only to instructors).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct StudentAircraftState {
@@ -282,6 +285,9 @@ pub struct StudentAircraftState {
     pub assigned_squawk: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assigned_altitude_ft: Option<i32>,
+    /// Short free-text controller scratchpad (trimmed, max 8 Unicode scalar values, no control chars).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scratchpad: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]

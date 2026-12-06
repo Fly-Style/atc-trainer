@@ -3,6 +3,7 @@ use std::{
     rc::Rc,
 };
 
+use atc_shared::{aircraft::StudentStatus, ids::AircraftId};
 use gpui::{
     div, prelude::*, App, Bounds, ClickEvent, Entity, EntityId, MouseButton, Pixels, Point,
     ScrollHandle, SharedString, Window,
@@ -11,6 +12,7 @@ use gpui::{
 use crate::core::{
     context_menu::MenuAction,
     control_panel::ControlPanelAction,
+    lists::{EditableListCell, ListFilter, TrafficListKind},
     runways::RunwayUse,
     traffic::TrafficLayout,
     view_model::{ScreenViewModel, WorkspaceViewModel},
@@ -77,6 +79,28 @@ pub(crate) enum UiEvent {
         runway: SharedString,
         kind: RunwayUse,
     },
+    ToggleTrafficList(TrafficListKind),
+    CloseTrafficList(TrafficListKind),
+    ToggleTrafficListCollapsed(TrafficListKind),
+    SetTrafficListFilter {
+        kind: TrafficListKind,
+        filter: ListFilter,
+    },
+    SelectListRow(AircraftId),
+    RightClickListRow {
+        aircraft_id: AircraftId,
+        position: Point<Pixels>,
+    },
+    OpenListCellEditor {
+        list: TrafficListKind,
+        aircraft_id: AircraftId,
+        cell: EditableListCell,
+    },
+    DismissListCellEditor,
+    ChooseListCellOption(Option<String>),
+    ChooseListStatusOption(StudentStatus),
+    SubmitListCellInput,
+    ClearListCellValue,
 }
 
 type UiCallback = dyn Fn(UiEvent, &mut Window, &mut App);
@@ -107,6 +131,7 @@ pub(crate) struct JoinFormInputs {
 pub(crate) struct WorkspaceWidgets<'a> {
     pub scroll: &'a ScrollHandle,
     pub join_inputs: Option<&'a JoinFormInputs>,
+    pub list_cell_input: Option<&'a Entity<text_input::TextInput>>,
     pub canvas_bounds: Rc<Cell<Bounds<Pixels>>>,
     pub traffic_layout: Rc<RefCell<TrafficLayout>>,
     pub owner: EntityId,

@@ -10,6 +10,10 @@ use super::{
     camera::{project_map_point, viewport, MapBounds, SectorCamera},
     context_menu::{context_menu_props, ContextMenuProps},
     control_panel::{control_panel_props, ControlPanelProps},
+    lists::{
+        build_lists, cell_editor_props, list_toggle_buttons, traffic_lists_overlay_props,
+        ListToggleButtonProps, TrafficListsOverlayProps,
+    },
     pushback::{pushback_popover, PushbackPopoverProps},
     role::{ClientRole, HostingState, InteractionMode, StudentRoleState},
     route::{build_route_overlay, RouteOverlayModel},
@@ -24,6 +28,7 @@ pub(crate) struct ToolbarProps<'a> {
     pub file_name: Option<&'a SharedString>,
     pub runway_button: Option<RunwayButtonProps>,
     pub runway_picker: Option<RunwayPickerProps>,
+    pub list_buttons: Option<[ListToggleButtonProps; 2]>,
     pub host: Option<HostButtonProps>,
     pub join: bool,
 }
@@ -89,6 +94,7 @@ pub(crate) struct MapWorkspaceViewModel<'a> {
     pub selected_aircraft: Option<&'a AircraftId>,
     pub selected_route: Option<RouteOverlayModel>,
     pub control_panel: Option<ControlPanelProps>,
+    pub traffic_lists: Option<TrafficListsOverlayProps>,
     pub menu: Option<ContextMenuProps>,
     pub has_overlay: bool,
     pub pushback: Option<PushbackPopoverProps<'a>>,
@@ -123,8 +129,7 @@ impl<'a> WorkspaceViewModel<'a> {
         let instructor = state.role().instructor();
         let interaction = instructor.map(|role| &role.interaction);
         let local = instructor.is_some_and(|role| matches!(role.hosting, HostingState::Local));
-        let selected_aircraft =
-            interaction.and_then(|interaction| interaction.selected_aircraft.as_ref());
+        let selected_aircraft = state.selected_aircraft();
         let airport = state.airport();
         let anchors = visible_anchors(airport, state.role());
         let picking_pushback =
@@ -143,13 +148,7 @@ impl<'a> WorkspaceViewModel<'a> {
             context_menu_props(interaction, selected_aircraft_state?, map)
         });
         let traffic = state.traffic();
-        let student_position_type = state
-            .session
-            .as_deref()
-            .and_then(|session| session.state.student_position.as_ref())
-            .map(|position| position.position_type)
-            .or_else(|| student.map(|admission| admission.position_type));
-        let visibility = AircraftVisibilityPolicy::for_role(state.role(), student_position_type);
+        let visibility = state.visibility_policy();
         let required_airport = traffic.as_ref().and_then(TrafficSource::required_airport);
         let selected_route = interaction.and_then(|interaction| {
             build_route_overlay(
@@ -171,9 +170,8 @@ impl<'a> WorkspaceViewModel<'a> {
             state.anchor_error.clone()
         });
         let can_join = state.can_join();
-        let student_interaction = student
-            .and_then(|_| state.role().student_interaction())
-            .filter(|interaction| interaction.runways_seeded);
+        let admitted_student = student.and_then(|_| state.role().student_interaction());
+        let student_interaction = admitted_student.filter(|interaction| interaction.runways_seeded);
         let picker_airport = state.runway_picker_airport();
         let active_runways = state.active_runways();
         let runway_button = student_interaction
@@ -185,6 +183,45 @@ impl<'a> WorkspaceViewModel<'a> {
             .filter(|interaction| interaction.runway_picker_open)
             .zip(picker_airport.zip(active_runways))
             .map(|(_, (picker_airport, active))| runway_picker_props(picker_airport, active));
+        let (list_buttons, traffic_lists) = if let (Some(_), Some(viewed_airport)) =
+            (traffic.as_ref(), airport)
+        {
+            let lists_state = state.lists();
+            let projection = build_lists(
+                required_airport,
+                viewed_airport,
+                state.aircraft(),
+                visibility,
+                lists_state.departures.filter,
+                lists_state.arrivals.filter,
+                selected_aircraft,
+            );
+            let buttons = list_toggle_buttons(lists_state, &projection);
+            let read_only = admitted_student.is_none();
+            let edit_hint = admitted_student.and_then(|student| student.edit_hint.clone());
+            let active_editor = admitted_student
+                .and_then(|student| student.active_cell_editor.as_ref())
+                .and_then(|editor| {
+                    let target = state
+                        .aircraft()
+                        .iter()
+                        .find(|entry| entry.aircraft_id == editor.aircraft_id)?;
+                    let editor_airport = picker_airport.unwrap_or(viewed_airport);
+                    let sid_candidates = state.sid_candidates_for_aircraft(target);
+                    cell_editor_props(editor, target, editor_airport, active_runways, &sid_candidates)
+                });
+            let overlay = traffic_lists_overlay_props(
+                &viewed_airport.id,
+                lists_state,
+                projection,
+                read_only,
+                edit_hint,
+                active_editor,
+            );
+            (Some(buttons), overlay)
+        } else {
+            (None, None)
+        };
         Self {
             error,
             screen: ScreenViewModel::Workspace(MapWorkspaceViewModel {
@@ -193,6 +230,7 @@ impl<'a> WorkspaceViewModel<'a> {
                     file_name,
                     runway_button,
                     runway_picker,
+                    list_buttons,
                     host: host_button(instructor, file_name.is_some(), can_join),
                     join: can_join,
                 },
@@ -251,6 +289,7 @@ impl<'a> WorkspaceViewModel<'a> {
                         interaction.menu_anchor.is_some() || target.is_some()
                     }),
                 control_panel,
+                traffic_lists,
                 menu,
                 pushback,
             }),
@@ -298,7 +337,7 @@ fn join_screen(
 
 const fn status_bar_hint(role: &ClientRole) -> &'static str {
     if matches!(role, ClientRole::Student(_)) {
-        "Drag labels to reposition · Drag to pan · Scroll to zoom"
+        "Left-click aircraft or list row to select · Click DEP/ARR cells to edit (Assumed only) · Drag labels to reposition · Drag to pan · Scroll to zoom"
     } else {
         "Left-click aircraft to select · Right-click aircraft for actions · Drag labels to reposition · Click anchors to append route · Drag to pan · Scroll to zoom"
     }
@@ -347,7 +386,7 @@ mod tests {
             ClientRole::Instructor(crate::core::role::InstructorRoleState::default());
         assert_eq!(
             status_bar_hint(&student),
-            "Drag labels to reposition · Drag to pan · Scroll to zoom"
+            "Left-click aircraft or list row to select · Click DEP/ARR cells to edit (Assumed only) · Drag labels to reposition · Drag to pan · Scroll to zoom"
         );
         assert_eq!(
             status_bar_hint(&instructor),
@@ -549,5 +588,213 @@ mod tests {
         assert_eq!(picker.header.as_ref(), "UKBB · RUNWAYS IN USE");
         assert_eq!(picker.rows.len(), 2);
         assert!(picker.rows[1].dep_active && !picker.rows[1].arr_active);
+    }
+
+    #[test]
+    fn projects_dep_arr_lists_read_only_for_instructor_and_live_sid_editor_for_student() {
+        use crate::{
+            core::{
+                lists::{CellEditorBodyProps, EditableListCell, TrafficListKind},
+                runways::RunwayUse,
+                workspace::{WorkspaceConfig, WorkspaceIntent, WorkspaceState},
+            },
+            sector,
+        };
+        use atc_shared::{
+            aircraft::{
+                AircraftOrigin, AircraftState, FlightPlan, FlightRuleType, LabelControlState,
+                MovementMode, PhysicalAircraftState, SquawkMode, StudentAircraftState,
+                WakeTurbulenceCategory,
+            },
+            ground::GroundState,
+            ids::{PositionId, SessionHash, SessionId, StudentToken},
+            protocol::{JoinStudentResponse, ServerEvent},
+            role::StudentPositionType,
+            session::{SessionState, SessionStatus},
+        };
+        use time::OffsetDateTime;
+
+        let dir = tempfile::tempdir().unwrap();
+        let manifest = dir.path().join("UKBU.isc");
+        let include = dir.path().join("Include");
+        std::fs::create_dir(&include).unwrap();
+        std::fs::write(
+            &manifest,
+            concat!(
+                "[GEO]\n",
+                "F;ukbb.geo\n",
+                "[RUNWAY]\n",
+                "UKBB;18L;36R;410;422;183;003;N050.21.37.940;E030.54.23.300;N050.19.28.630;E030.54.13.800;\n",
+                "UKBB;18R;36L;410;422;183;003;N050.21.37.940;E030.54.23.300;N050.19.28.630;E030.54.13.800;\n",
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            include.join("ukbb.geo"),
+            "50.34;30.89;50.35;30.90;RUNWAY;\n",
+        )
+        .unwrap();
+        std::fs::write(
+            include.join("ukbb.sid"),
+            "UKBB;36R;BASO1R;BASOR;BASOR;\nUKBB;36L;BASO1S;BASOR;BASOR;\n",
+        )
+        .unwrap();
+        let sector = sector::load(&manifest).unwrap();
+        let sector_id = sector.identity.sector_id.clone();
+
+        let dep = AircraftState {
+            aircraft_id: AircraftId::new("ac_1"),
+            origin: AircraftOrigin::Scenario,
+            callsign: "AUI101".into(),
+            aircraft_type: "B738".into(),
+            wake_turbulence: WakeTurbulenceCategory::Medium,
+            flight_plan: FlightPlan {
+                flight_rules: FlightRuleType::Ifr,
+                departure_airfield: "UKBB".into(),
+                destination_airfield: "EGLL".into(),
+                alternate_airfield: None,
+                cruise_altitude_ft: Some(36_000),
+                route: "BASOR L984".into(),
+                remarks: String::new(),
+            },
+            physical: PhysicalAircraftState {
+                lat_deg: 50.34,
+                lon_deg: 30.89,
+                heading_deg: 180.0,
+                altitude_ft: 400.0,
+                ground_speed_kt: 0.0,
+                air_speed_kt: None,
+                movement_mode: MovementMode::Parked,
+                squawk_mode: SquawkMode::Standby,
+                squawk_code: None,
+                stand_label: None,
+                ground_state: GroundState::New,
+                active_ground_route: Vec::new(),
+                draft_ground_route: Vec::new(),
+                active_pushback: None,
+                active_ground_leg_speed_kt: None,
+                auto_stopped_for_occupancy: false,
+            },
+            student: StudentAircraftState {
+                label_control: LabelControlState::Assumed,
+                scratchpad: Some("HP B".into()),
+                ..StudentAircraftState::default()
+            },
+            draft_path: None,
+            active_path: None,
+            revision: 1,
+        };
+        let snapshot = SessionState {
+            session_id: SessionId::new("sess_1"),
+            name: "Test".into(),
+            session_hash: SessionHash::new("join-X"),
+            status: SessionStatus::Running,
+            sector_id: sector_id.clone(),
+            sector_name: "UKBU".into(),
+            airport_icao: Some("UKBB".into()),
+            student_position: None,
+            trainers: Vec::new(),
+            aircraft: vec![dep],
+            active_runway: "36R".into(),
+            metar: String::new(),
+            server_time: OffsetDateTime::now_utc(),
+            revision: 1,
+        };
+
+        // Instructor view: read-only lists with toolbar toggles.
+        let mut instructor_ws = WorkspaceState::new(WorkspaceConfig::default());
+        instructor_ws.apply(WorkspaceIntent::StartSectorLoad(manifest.clone()));
+        instructor_ws.apply(WorkspaceIntent::SectorLoaded {
+            file_name: "UKBU.isc".into(),
+            result: Ok(Box::new(sector::load(&manifest).unwrap())),
+        });
+        instructor_ws.apply(WorkspaceIntent::ServerEventReceived(Box::new(
+            ServerEvent::SessionState(Box::new(snapshot.clone())),
+        )));
+        instructor_ws.apply(WorkspaceIntent::ToggleTrafficList(
+            TrafficListKind::Departures,
+        ));
+        let inst_vm = WorkspaceViewModel::project(&instructor_ws, Bounds::default());
+        let ScreenViewModel::Workspace(inst) = inst_vm.screen else {
+            panic!("expected instructor workspace");
+        };
+        assert_eq!(inst.toolbar.list_buttons.as_ref().unwrap()[0].label, "DEP (1)");
+        let inst_lists = inst.traffic_lists.unwrap();
+        assert!(inst_lists.read_only);
+        assert!(inst_lists.active_editor.is_none());
+        assert_eq!(
+            inst_lists.departures.unwrap().rows[0].scratchpad.as_deref(),
+            Some("HP B")
+        );
+
+        // Student view: SID editor live-filters candidates from active DEP runways.
+        let mut student_ws = WorkspaceState::new(WorkspaceConfig::default());
+        student_ws.apply(WorkspaceIntent::StartSectorLoad(manifest));
+        student_ws.apply(WorkspaceIntent::SectorLoaded {
+            file_name: "UKBU.isc".into(),
+            result: Ok(Box::new(sector)),
+        });
+        student_ws.apply(WorkspaceIntent::ShowJoinForm);
+        student_ws.apply(WorkspaceIntent::SubmitJoin {
+            address_result: Ok("http://127.0.0.1:8080".into()),
+            raw_invitation: "join-X".into(),
+        });
+        student_ws.apply(WorkspaceIntent::JoinCompleted {
+            address: "http://127.0.0.1:8080".into(),
+            result: Ok(Box::new(JoinStudentResponse {
+                student_token: StudentToken::new("stu_1"),
+                session_id: SessionId::new("sess_1"),
+                position_id: PositionId::new("pos_1"),
+                position_type: StudentPositionType::Gnd,
+                sector_id,
+                sector_name: "UKBU".into(),
+                airport_icao: Some("UKBB".into()),
+            })),
+        });
+        student_ws.apply(WorkspaceIntent::ServerEventReceived(Box::new(
+            ServerEvent::SessionState(Box::new(snapshot)),
+        )));
+        student_ws.apply(WorkspaceIntent::OpenListCellEditor {
+            list: TrafficListKind::Departures,
+            aircraft_id: AircraftId::new("ac_1"),
+            cell: EditableListCell::Sid,
+        });
+
+        let stu_vm = WorkspaceViewModel::project(&student_ws, Bounds::default());
+        let ScreenViewModel::Workspace(stu) = stu_vm.screen else {
+            panic!("expected student workspace");
+        };
+        let editor = stu.traffic_lists.unwrap().active_editor.unwrap();
+        let CellEditorBodyProps::Options { options, .. } = editor.body else {
+            panic!("expected SID options");
+        };
+        assert_eq!(
+            options
+                .iter()
+                .filter_map(|opt| opt.value.as_deref())
+                .collect::<Vec<_>>(),
+            vec!["BASO1R"]
+        );
+
+        // Enabling 36L DEP live-expands the SID picker candidates.
+        student_ws.apply(WorkspaceIntent::ToggleActiveRunway {
+            runway: "36L".into(),
+            kind: RunwayUse::Dep,
+        });
+        let stu_vm_multi = WorkspaceViewModel::project(&student_ws, Bounds::default());
+        let ScreenViewModel::Workspace(stu_multi) = stu_vm_multi.screen else {
+            panic!("expected student workspace");
+        };
+        let editor = stu_multi.traffic_lists.unwrap().active_editor.unwrap();
+        let CellEditorBodyProps::Options { options, .. } = editor.body else {
+            panic!("expected SID options");
+        };
+        assert_eq!(
+            options
+                .iter()
+                .filter_map(|opt| opt.value.as_deref())
+                .collect::<Vec<_>>(),
+            vec!["BASO1R", "BASO1S"]
+        );
     }
 }

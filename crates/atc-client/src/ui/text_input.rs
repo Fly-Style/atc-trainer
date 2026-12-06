@@ -23,12 +23,22 @@ pub(crate) struct TextInput {
 
 impl TextInput {
     pub(crate) fn new(placeholder: &'static str, cx: &Context<Self>) -> Self {
+        Self::with_value(placeholder, String::new(), cx)
+    }
+
+    pub(crate) fn with_value(
+        placeholder: &'static str,
+        initial_value: impl Into<String>,
+        cx: &Context<Self>,
+    ) -> Self {
+        let value = initial_value.into();
+        let cursor = value.len();
         Self {
             focus: cx.focus_handle().tab_stop(true),
             placeholder,
-            value: String::new(),
+            value,
             anchor: 0,
-            cursor: 0,
+            cursor,
             marked: None,
             layout: None,
         }

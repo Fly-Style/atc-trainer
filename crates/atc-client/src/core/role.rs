@@ -8,7 +8,12 @@ use atc_shared::{
 };
 use gpui::{Pixels, Point, SharedString};
 
-use super::{pushback::PushbackTarget, route::PendingRouteEdit, runways::ActiveRunways};
+use super::{
+    lists::{ActiveCellEditor, TrafficListKind},
+    pushback::PushbackTarget,
+    route::PendingRouteEdit,
+    runways::ActiveRunways,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PendingOp {
@@ -47,6 +52,9 @@ pub struct StudentInteraction {
     active_runways_by_airport: Vec<(String, ActiveRunways)>,
     pub runways_seeded: bool,
     pub runway_picker_open: bool,
+    pub selected_aircraft: Option<AircraftId>,
+    pub active_cell_editor: Option<ActiveCellEditor>,
+    pub edit_hint: Option<(TrafficListKind, SharedString)>,
 }
 
 impl StudentInteraction {
@@ -76,6 +84,43 @@ impl StudentInteraction {
         *self.active_runways_mut_for(airport_id) = runways;
         self.runways_seeded = true;
     }
+
+    pub fn select(&mut self, aircraft: Option<AircraftId>) -> bool {
+        let changed = self.selected_aircraft != aircraft
+            || self.active_cell_editor.is_some()
+            || self.edit_hint.is_some();
+        self.selected_aircraft = aircraft;
+        self.active_cell_editor = None;
+        self.edit_hint = None;
+        changed
+    }
+
+    /// Reconciles student selection and active inline editor against the latest aircraft list.
+    ///
+    /// Returns `true` if an open inline cell editor had to be closed (so the shell can drop its
+    /// text input handle).
+    pub fn retain_selection(&mut self, aircraft: &[AircraftState]) -> bool {
+        if let Some(selected_id) = self.selected_aircraft.as_ref() {
+            if !aircraft
+                .iter()
+                .any(|entry| &entry.aircraft_id == selected_id)
+            {
+                self.selected_aircraft = None;
+            }
+        }
+        let close_editor = self.active_cell_editor.as_ref().is_some_and(|editor| {
+            !aircraft.iter().any(|entry| {
+                entry.aircraft_id == editor.aircraft_id
+                    && entry.student.label_control
+                        == atc_shared::aircraft::LabelControlState::Assumed
+            })
+        });
+        if close_editor {
+            self.active_cell_editor = None;
+            return true;
+        }
+        false
+    }
 }
 
 #[derive(Debug)]
@@ -83,8 +128,8 @@ pub enum StudentRoleState {
     JoinForm,
     Admitted {
         address: String,
-        admission: JoinStudentResponse,
-        interaction: StudentInteraction,
+        admission: Box<JoinStudentResponse>,
+        interaction: Box<StudentInteraction>,
     },
 }
 
@@ -109,14 +154,14 @@ impl ClientRole {
         }
     }
 
-    pub(crate) const fn student_interaction(&self) -> Option<&StudentInteraction> {
+    pub(crate) fn student_interaction(&self) -> Option<&StudentInteraction> {
         match self {
             Self::Student(StudentRoleState::Admitted { interaction, .. }) => Some(interaction),
             Self::Instructor(_) | Self::Student(StudentRoleState::JoinForm) => None,
         }
     }
 
-    pub(crate) const fn student_interaction_mut(&mut self) -> Option<&mut StudentInteraction> {
+    pub(crate) fn student_interaction_mut(&mut self) -> Option<&mut StudentInteraction> {
         match self {
             Self::Student(StudentRoleState::Admitted { interaction, .. }) => Some(interaction),
             Self::Instructor(_) | Self::Student(StudentRoleState::JoinForm) => None,
