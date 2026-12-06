@@ -6,11 +6,171 @@ use atc_shared::{
     },
     ground::GroundState,
     ids::AircraftId,
+    protocol::StudentAircraftChanges,
+    validation::{is_valid_assigned_altitude, is_valid_squawk, validate_scratchpad},
 };
+use gpui::SharedString;
 
 use crate::sector::{self, Airport, SidProcedure};
 
-use super::visibility::AircraftVisibilityPolicy;
+use super::{
+    runways::{ActiveRunways, RunwayUse},
+    visibility::AircraftVisibilityPolicy,
+};
+
+/// Non-blocking cue surfaced when a student clicks an editable cell on a non-`Assumed` row.
+pub const ASSUME_TO_EDIT_HINT: &str = "Assume aircraft to edit";
+
+/// Maximum length of a free-text runway or SID identifier when sector data is absent.
+const MAX_IDENTIFIER_CHARS: usize = 16;
+
+/// Operational traffic list overlay selector.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrafficListKind {
+    Departures,
+    Arrivals,
+}
+
+/// Toggle, collapse, and header-filter state for a single traffic list overlay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ListPanelState {
+    pub open: bool,
+    pub collapsed: bool,
+    pub filter: ListFilter,
+}
+
+/// UI state for both Departures and Arrivals corner overlays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TrafficListsState {
+    pub departures: ListPanelState,
+    pub arrivals: ListPanelState,
+}
+
+impl TrafficListsState {
+    /// Default state for a joined student session (both corner overlays open and expanded).
+    #[must_use]
+    pub const fn student_default() -> Self {
+        Self {
+            departures: ListPanelState {
+                open: true,
+                collapsed: false,
+                filter: ListFilter::All,
+            },
+            arrivals: ListPanelState {
+                open: true,
+                collapsed: false,
+                filter: ListFilter::All,
+            },
+        }
+    }
+
+    #[must_use]
+    pub const fn panel(&self, kind: TrafficListKind) -> &ListPanelState {
+        match kind {
+            TrafficListKind::Departures => &self.departures,
+            TrafficListKind::Arrivals => &self.arrivals,
+        }
+    }
+
+    pub const fn panel_mut(&mut self, kind: TrafficListKind) -> &mut ListPanelState {
+        match kind {
+            TrafficListKind::Departures => &mut self.departures,
+            TrafficListKind::Arrivals => &mut self.arrivals,
+        }
+    }
+
+    pub const fn toggle_open(&mut self, kind: TrafficListKind) -> bool {
+        let panel = self.panel_mut(kind);
+        panel.open = !panel.open;
+        if panel.open {
+            panel.collapsed = false;
+        }
+        true
+    }
+
+    pub const fn close(&mut self, kind: TrafficListKind) -> bool {
+        let panel = self.panel_mut(kind);
+        if panel.open {
+            panel.open = false;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub const fn toggle_collapsed(&mut self, kind: TrafficListKind) -> bool {
+        let panel = self.panel_mut(kind);
+        if !panel.open {
+            return false;
+        }
+        panel.collapsed = !panel.collapsed;
+        true
+    }
+
+    pub fn set_filter(&mut self, kind: TrafficListKind, filter: ListFilter) -> bool {
+        let panel = self.panel_mut(kind);
+        if panel.filter == filter {
+            false
+        } else {
+            panel.filter = filter;
+            true
+        }
+    }
+}
+
+/// Student-editable columns inside the Departures and Arrivals lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditableListCell {
+    Runway,
+    Sid,
+    Climb,
+    Squawk,
+    Status,
+    Remarks,
+}
+
+impl EditableListCell {
+    #[must_use]
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::Runway => "RUNWAY",
+            Self::Sid => "SID",
+            Self::Climb => "CLIMB",
+            Self::Squawk => "SQUAWK",
+            Self::Status => "STATUS",
+            Self::Remarks => "REMARKS",
+        }
+    }
+
+    #[must_use]
+    pub const fn placeholder(self) -> &'static str {
+        match self {
+            Self::Runway => "e.g. 36R",
+            Self::Sid => "e.g. BASO1R",
+            Self::Climb => "A50 / FL100 / 5000",
+            Self::Squawk => "0000–7777",
+            Self::Status => "",
+            Self::Remarks => "Max 8 chars",
+        }
+    }
+
+    #[must_use]
+    pub const fn allowed_in_list(self, list: TrafficListKind) -> bool {
+        match list {
+            TrafficListKind::Departures => true,
+            TrafficListKind::Arrivals => !matches!(self, Self::Sid | Self::Climb),
+        }
+    }
+}
+
+/// Active inline cell editor state owned by [`StudentInteraction`](super::role::StudentInteraction).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActiveCellEditor {
+    pub aircraft_id: AircraftId,
+    pub error: Option<SharedString>,
+    pub list: TrafficListKind,
+    pub cell: EditableListCell,
+}
 
 /// Header filter pill for Departure and Arrival lists.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -54,6 +214,7 @@ pub struct DepartureRow {
     pub assigned_sid: Option<String>,
     pub climb_label: Cow<'static, str>,
     pub assigned_squawk: Option<String>,
+    pub scratchpad: Option<String>,
     pub wake: WakeTurbulenceCategory,
     pub flight_rules: FlightRuleType,
     pub sid_match: SidMatch,
@@ -70,6 +231,7 @@ pub struct ArrivalRow {
     pub aircraft_type: String,
     pub assigned_runway: Option<String>,
     pub assigned_squawk: Option<String>,
+    pub scratchpad: Option<String>,
     pub wake: WakeTurbulenceCategory,
     pub flight_rules: FlightRuleType,
     pub status: StudentStatus,
@@ -241,6 +403,7 @@ pub fn build_lists(
                         entry.flight_plan.flight_rules,
                     ),
                     assigned_squawk: trimmed_owned(entry.student.assigned_squawk.as_deref()),
+                    scratchpad: trimmed_owned(entry.student.scratchpad.as_deref()),
                     wake: entry.wake_turbulence,
                     flight_rules: entry.flight_plan.flight_rules,
                     sid_match: sid_status(entry, &viewed_airport.sids),
@@ -260,6 +423,7 @@ pub fn build_lists(
                     aircraft_type: entry.aircraft_type.clone(),
                     assigned_runway: trimmed_owned(entry.student.assigned_runway.as_deref()),
                     assigned_squawk: trimmed_owned(entry.student.assigned_squawk.as_deref()),
+                    scratchpad: trimmed_owned(entry.student.scratchpad.as_deref()),
                     wake: entry.wake_turbulence,
                     flight_rules: entry.flight_plan.flight_rules,
                     status: entry.student.status,
@@ -303,6 +467,463 @@ fn trimmed_non_empty(value: Option<&str>) -> Option<&str> {
 
 fn trimmed_owned(value: Option<&str>) -> Option<String> {
     trimmed_non_empty(value).map(str::to_owned)
+}
+
+/// Returns whether editing `cell` at `airport` opens a single-line text input instead of a dropdown.
+#[must_use]
+pub const fn cell_uses_text_input(cell: EditableListCell, airport: &Airport) -> bool {
+    match cell {
+        EditableListCell::Climb | EditableListCell::Squawk | EditableListCell::Remarks => true,
+        EditableListCell::Runway => airport.runways.is_empty(),
+        EditableListCell::Sid => airport.sids.is_empty(),
+        EditableListCell::Status => false,
+    }
+}
+
+/// Returns the pre-filled text value when opening a text-based inline editor for `aircraft`.
+#[must_use]
+pub fn cell_initial_text(cell: EditableListCell, aircraft: &AircraftState) -> String {
+    match cell {
+        EditableListCell::Runway => aircraft
+            .student
+            .assigned_runway
+            .as_deref()
+            .unwrap_or_default()
+            .trim()
+            .to_owned(),
+        EditableListCell::Sid => aircraft
+            .student
+            .assigned_sid
+            .as_deref()
+            .unwrap_or_default()
+            .trim()
+            .to_owned(),
+        EditableListCell::Climb => {
+            let formatted = format_climb_altitude(
+                aircraft.student.assigned_altitude_ft,
+                aircraft.flight_plan.flight_rules,
+            );
+            if formatted == "---" {
+                String::new()
+            } else {
+                formatted.into_owned()
+            }
+        }
+        EditableListCell::Squawk => aircraft
+            .student
+            .assigned_squawk
+            .as_deref()
+            .unwrap_or_default()
+            .trim()
+            .to_owned(),
+        EditableListCell::Remarks => aircraft
+            .student
+            .scratchpad
+            .as_deref()
+            .unwrap_or_default()
+            .trim()
+            .to_owned(),
+        EditableListCell::Status => String::new(),
+    }
+}
+
+/// Normalizes a `CLMB` entry (`A50` -> `5000`, `FL100` -> `10000`, `5000` -> `5000`, empty/`---` -> `None`).
+///
+/// # Errors
+///
+/// Returns a concise inline validation error if the input is not a valid altitude in `1..=60_000` ft.
+pub fn parse_climb_altitude(raw: &str) -> Result<Option<i32>, &'static str> {
+    const ERR: &str = "Enter A50, FL100, or 100–60000 ft";
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "---" {
+        return Ok(None);
+    }
+    let upper = trimmed.to_ascii_uppercase();
+    let parsed_ft = if let Some(rest) = upper
+        .strip_prefix("FL")
+        .or_else(|| upper.strip_prefix('F'))
+    {
+        rest.trim()
+            .parse::<i32>()
+            .ok()
+            .and_then(|hundreds| hundreds.checked_mul(100))
+    } else if let Some(rest) = upper.strip_prefix('A') {
+        rest.trim()
+            .parse::<i32>()
+            .ok()
+            .and_then(|hundreds| hundreds.checked_mul(100))
+    } else {
+        let digits = upper.strip_suffix("FT").unwrap_or(&upper).trim();
+        digits.parse::<i32>().ok()
+    };
+    let Some(altitude_ft) = parsed_ft else {
+        return Err(ERR);
+    };
+    if altitude_ft <= 0 || !is_valid_assigned_altitude(altitude_ft) {
+        return Err(ERR);
+    }
+    Ok(Some(altitude_ft))
+}
+
+/// Normalizes an `aSSR` entry (4 octal digits `0000`–`7777`, empty/`----` -> `None`).
+///
+/// # Errors
+///
+/// Returns a concise inline validation error if the squawk is not four octal digits.
+pub fn parse_squawk(raw: &str) -> Result<Option<String>, &'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "----" {
+        return Ok(None);
+    }
+    if is_valid_squawk(trimmed) {
+        Ok(Some(trimmed.to_owned()))
+    } else {
+        Err("Squawk must be 4 octal digits (0000–7777)")
+    }
+}
+
+/// Normalizes an `RMK` scratchpad entry (trimmed, `<= 8` Unicode scalar values, no control chars).
+///
+/// # Errors
+///
+/// Returns a concise inline validation error if the text exceeds 8 chars or contains control chars.
+pub fn parse_remarks(raw: &str) -> Result<Option<String>, &'static str> {
+    validate_scratchpad(raw)
+}
+
+/// Normalizes a free-text runway or SID fallback entry (trimmed ASCII, `<= 16` chars, uppercased).
+///
+/// # Errors
+///
+/// Returns a concise inline validation error if the identifier is non-ASCII, contains control chars,
+/// or exceeds 16 characters.
+pub fn parse_short_identifier(raw: &str) -> Result<Option<String>, &'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "---" {
+        return Ok(None);
+    }
+    if !trimmed.is_ascii() || trimmed.bytes().any(|b| b.is_ascii_control()) {
+        return Err("Use plain ASCII letters and digits");
+    }
+    if trimmed.len() > MAX_IDENTIFIER_CHARS {
+        return Err("Must be 16 characters or fewer");
+    }
+    Ok(Some(trimmed.to_ascii_uppercase()))
+}
+
+/// Builds a normalized [`StudentAircraftChanges`] payload from a text-input inline cell edit.
+///
+/// # Errors
+///
+/// Returns a validation error if the input is invalid for `cell`.
+pub fn build_cell_text_changes(
+    cell: EditableListCell,
+    raw: &str,
+) -> Result<StudentAircraftChanges, &'static str> {
+    let mut changes = StudentAircraftChanges::default();
+    match cell {
+        EditableListCell::Runway => {
+            changes.assigned_runway = Some(parse_short_identifier(raw)?);
+        }
+        EditableListCell::Sid => {
+            changes.assigned_sid = Some(parse_short_identifier(raw)?);
+        }
+        EditableListCell::Climb => {
+            changes.assigned_altitude_ft = Some(parse_climb_altitude(raw)?);
+        }
+        EditableListCell::Squawk => {
+            changes.assigned_squawk = Some(parse_squawk(raw)?);
+        }
+        EditableListCell::Remarks => {
+            changes.scratchpad = Some(parse_remarks(raw)?);
+        }
+        EditableListCell::Status => return Err("Select a status from the list"),
+    }
+    Ok(changes)
+}
+
+/// Builds a [`StudentAircraftChanges`] payload from a dropdown selection (`Runway` or `Sid`).
+#[must_use]
+pub fn build_cell_option_changes(
+    cell: EditableListCell,
+    value: Option<String>,
+) -> Option<StudentAircraftChanges> {
+    let mut changes = StudentAircraftChanges::default();
+    match cell {
+        EditableListCell::Runway => changes.assigned_runway = Some(value),
+        EditableListCell::Sid => changes.assigned_sid = Some(value),
+        EditableListCell::Climb
+        | EditableListCell::Squawk
+        | EditableListCell::Status
+        | EditableListCell::Remarks => return None,
+    }
+    Some(changes)
+}
+
+/// Builds a [`StudentAircraftChanges`] payload for a `STS` dropdown selection.
+#[must_use]
+pub fn build_status_changes(status: StudentStatus) -> StudentAircraftChanges {
+    StudentAircraftChanges {
+        status: Some(status),
+        ..StudentAircraftChanges::default()
+    }
+}
+
+/// Ordered `StudentStatus` options offered in the inline `STS` dropdown for each list.
+#[must_use]
+pub const fn status_choices_for_list(list: TrafficListKind) -> &'static [StudentStatus] {
+    match list {
+        TrafficListKind::Departures => &[
+            StudentStatus::None,
+            StudentStatus::Cleared,
+            StudentStatus::Pushback,
+            StudentStatus::Startup,
+            StudentStatus::TaxiOut,
+            StudentStatus::Lineup,
+            StudentStatus::Takeoff,
+        ],
+        TrafficListKind::Arrivals => &[StudentStatus::None, StudentStatus::TaxiIn],
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ListToggleButtonProps {
+    pub kind: TrafficListKind,
+    pub label: SharedString,
+    pub open: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CellOptionProps {
+    pub label: SharedString,
+    pub detail: Option<SharedString>,
+    pub value: Option<String>,
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct StatusOptionProps {
+    pub label: &'static str,
+    pub status: StudentStatus,
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum CellEditorBodyProps {
+    Options {
+        options: Vec<CellOptionProps>,
+        empty_notice: Option<&'static str>,
+    },
+    Status(Vec<StatusOptionProps>),
+    TextInput {
+        error: Option<SharedString>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CellEditorProps {
+    pub list: TrafficListKind,
+    pub aircraft_id: AircraftId,
+    pub callsign: SharedString,
+    pub cell: EditableListCell,
+    pub title: &'static str,
+    pub body: CellEditorBodyProps,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DepartureListProps {
+    pub total_count: usize,
+    pub collapsed: bool,
+    pub filter: ListFilter,
+    pub rows: Vec<DepartureRow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ArrivalListProps {
+    pub total_count: usize,
+    pub collapsed: bool,
+    pub filter: ListFilter,
+    pub rows: Vec<ArrivalRow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TrafficListsOverlayProps {
+    pub airport_icao: SharedString,
+    pub read_only: bool,
+    pub edit_hint: Option<(TrafficListKind, SharedString)>,
+    pub departures: Option<DepartureListProps>,
+    pub arrivals: Option<ArrivalListProps>,
+    pub active_editor: Option<CellEditorProps>,
+}
+
+/// Projects the top-bar `[DEP (N)]` and `[ARR (N)]` toggle buttons.
+#[must_use]
+pub(crate) fn list_toggle_buttons(
+    lists_state: &TrafficListsState,
+    projection: &TrafficListsProjection,
+) -> [ListToggleButtonProps; 2] {
+    [
+        ListToggleButtonProps {
+            kind: TrafficListKind::Departures,
+            label: format!("DEP ({})", projection.total_departures).into(),
+            open: lists_state.departures.open,
+        },
+        ListToggleButtonProps {
+            kind: TrafficListKind::Arrivals,
+            label: format!("ARR ({})", projection.total_arrivals).into(),
+            open: lists_state.arrivals.open,
+        },
+    ]
+}
+
+/// Projects the active inline cell editor popover props for an `Assumed` aircraft.
+#[must_use]
+pub(crate) fn cell_editor_props(
+    editor: &ActiveCellEditor,
+    aircraft: &AircraftState,
+    airport: &Airport,
+    active_runways: Option<&ActiveRunways>,
+    sid_candidates: &[&SidProcedure],
+) -> Option<CellEditorProps> {
+    if aircraft.student.label_control != LabelControlState::Assumed {
+        return None;
+    }
+    let body = if cell_uses_text_input(editor.cell, airport) {
+        CellEditorBodyProps::TextInput {
+            error: editor.error.clone(),
+        }
+    } else {
+        match editor.cell {
+            EditableListCell::Runway => {
+                let assigned = trimmed_non_empty(aircraft.student.assigned_runway.as_deref());
+                let mut options = Vec::with_capacity(airport.runways.len() + 1);
+                options.push(CellOptionProps {
+                    label: "— Clear".into(),
+                    detail: None,
+                    value: None,
+                    active: assigned.is_none(),
+                });
+                for runway in &airport.runways {
+                    let is_dep = active_runways
+                        .is_some_and(|active| active.is_active(&runway.name, RunwayUse::Dep));
+                    let is_arr = active_runways
+                        .is_some_and(|active| active.is_active(&runway.name, RunwayUse::Arr));
+                    let detail = match (is_dep, is_arr) {
+                        (true, true) => Some("DEP · ARR".into()),
+                        (true, false) => Some("DEP".into()),
+                        (false, true) => Some("ARR".into()),
+                        (false, false) => runway
+                            .course_deg
+                            .map(|course| format!("{course:03}°").into()),
+                    };
+                    options.push(CellOptionProps {
+                        label: runway.name.clone().into(),
+                        detail,
+                        value: Some(runway.name.clone()),
+                        active: assigned
+                            .is_some_and(|current| current.eq_ignore_ascii_case(&runway.name)),
+                    });
+                }
+                CellEditorBodyProps::Options {
+                    options,
+                    empty_notice: None,
+                }
+            }
+            EditableListCell::Sid => {
+                let assigned = trimmed_non_empty(aircraft.student.assigned_sid.as_deref());
+                let mut options = Vec::with_capacity(sid_candidates.len() + 1);
+                options.push(CellOptionProps {
+                    label: "— Clear".into(),
+                    detail: None,
+                    value: None,
+                    active: assigned.is_none(),
+                });
+                for sid in sid_candidates {
+                    let detail = if sid.exit_fix.is_empty() {
+                        Some(sid.runway.clone().into())
+                    } else {
+                        Some(format!("{} · {}", sid.runway, sid.exit_fix).into())
+                    };
+                    options.push(CellOptionProps {
+                        label: sid.name.clone().into(),
+                        detail,
+                        value: Some(sid.name.clone()),
+                        active: assigned
+                            .is_some_and(|current| current.eq_ignore_ascii_case(&sid.name)),
+                    });
+                }
+                let empty_notice = sid_candidates
+                    .is_empty()
+                    .then_some("No active DEP runways or matching SIDs.");
+                CellEditorBodyProps::Options {
+                    options,
+                    empty_notice,
+                }
+            }
+            EditableListCell::Status => {
+                let options = status_choices_for_list(editor.list)
+                    .iter()
+                    .map(|&status| StatusOptionProps {
+                        label: status.short_label().unwrap_or("— Clear"),
+                        status,
+                        active: aircraft.student.status == status,
+                    })
+                    .collect();
+                CellEditorBodyProps::Status(options)
+            }
+            EditableListCell::Climb | EditableListCell::Squawk | EditableListCell::Remarks => {
+                return None;
+            }
+        }
+    };
+
+    Some(CellEditorProps {
+        list: editor.list,
+        aircraft_id: editor.aircraft_id.clone(),
+        callsign: aircraft.callsign.clone().into(),
+        cell: editor.cell,
+        title: editor.cell.title(),
+        body,
+    })
+}
+
+/// Projects the corner Departures & Arrivals overlays (returning `None` when both are closed).
+#[must_use]
+pub(crate) fn traffic_lists_overlay_props(
+    airport_icao: &str,
+    lists_state: &TrafficListsState,
+    projection: TrafficListsProjection,
+    read_only: bool,
+    edit_hint: Option<(TrafficListKind, SharedString)>,
+    active_editor: Option<CellEditorProps>,
+) -> Option<TrafficListsOverlayProps> {
+    if !lists_state.departures.open && !lists_state.arrivals.open {
+        return None;
+    }
+    let departures = lists_state.departures.open.then_some(DepartureListProps {
+        total_count: projection.total_departures,
+        collapsed: lists_state.departures.collapsed,
+        filter: lists_state.departures.filter,
+        rows: projection.departures,
+    });
+    let arrivals = lists_state.arrivals.open.then_some(ArrivalListProps {
+        total_count: projection.total_arrivals,
+        collapsed: lists_state.arrivals.collapsed,
+        filter: lists_state.arrivals.filter,
+        rows: projection.arrivals,
+    });
+    let active_editor = active_editor.filter(|editor| match editor.list {
+        TrafficListKind::Departures => departures.as_ref().is_some_and(|list| !list.collapsed),
+        TrafficListKind::Arrivals => arrivals.as_ref().is_some_and(|list| !list.collapsed),
+    });
+    Some(TrafficListsOverlayProps {
+        airport_icao: airport_icao.to_owned().into(),
+        read_only,
+        edit_hint: (!read_only).then_some(edit_hint).flatten(),
+        departures,
+        arrivals,
+        active_editor,
+    })
 }
 
 #[cfg(test)]
@@ -769,6 +1390,120 @@ mod tests {
         assert_eq!(
             format_climb_altitude(Some(-500), FlightRuleType::Ifr),
             "---"
+        );
+    }
+
+    #[test]
+    fn normalizes_inline_cell_edits_and_rejects_invalid_values() {
+        use super::{
+            build_cell_option_changes, build_cell_text_changes, build_status_changes,
+            parse_climb_altitude, parse_remarks, parse_squawk, EditableListCell,
+        };
+
+        assert_eq!(parse_climb_altitude("A50"), Ok(Some(5_000)));
+        assert_eq!(parse_climb_altitude("a040"), Ok(Some(4_000)));
+        assert_eq!(parse_climb_altitude("FL100"), Ok(Some(10_000)));
+        assert_eq!(parse_climb_altitude("f360"), Ok(Some(36_000)));
+        assert_eq!(parse_climb_altitude("5000"), Ok(Some(5_000)));
+        assert_eq!(parse_climb_altitude("  "), Ok(None));
+        assert_eq!(parse_climb_altitude("---"), Ok(None));
+        assert!(parse_climb_altitude("0").is_err());
+        assert!(parse_climb_altitude("-500").is_err());
+        assert!(parse_climb_altitude("FL700").is_err());
+        assert!(parse_climb_altitude("INVALID").is_err());
+
+        assert_eq!(parse_squawk("4123"), Ok(Some("4123".into())));
+        assert_eq!(parse_squawk(" "), Ok(None));
+        assert_eq!(parse_squawk("----"), Ok(None));
+        assert!(parse_squawk("8123").is_err());
+        assert!(parse_squawk("123").is_err());
+
+        assert_eq!(parse_remarks(" HP B "), Ok(Some("HP B".into())));
+        assert_eq!(parse_remarks(""), Ok(None));
+        assert_eq!(parse_remarks("12345678"), Ok(Some("12345678".into())));
+        assert!(parse_remarks("123456789").is_err());
+
+        let climb = build_cell_text_changes(EditableListCell::Climb, "A50").unwrap();
+        assert_eq!(climb.assigned_altitude_ft, Some(Some(5_000)));
+        assert_eq!(climb.assigned_squawk, None);
+
+        let rmk = build_cell_text_changes(EditableListCell::Remarks, " HP B ").unwrap();
+        assert_eq!(rmk.scratchpad, Some(Some("HP B".into())));
+
+        let rwy = build_cell_option_changes(EditableListCell::Runway, Some("36R".into())).unwrap();
+        assert_eq!(rwy.assigned_runway, Some(Some("36R".into())));
+
+        let clear_sid = build_cell_option_changes(EditableListCell::Sid, None).unwrap();
+        assert_eq!(clear_sid.assigned_sid, Some(None));
+
+        let status = build_status_changes(StudentStatus::TaxiOut);
+        assert_eq!(status.status, Some(StudentStatus::TaxiOut));
+    }
+
+    #[test]
+    fn traffic_lists_state_toggles_collapses_and_filters_independently() {
+        use super::{TrafficListKind, TrafficListsState};
+
+        let mut state = TrafficListsState::default();
+        assert!(!state.departures.open && !state.arrivals.open);
+        assert!(!state.toggle_collapsed(TrafficListKind::Departures));
+
+        assert!(state.toggle_open(TrafficListKind::Departures));
+        assert!(state.departures.open && !state.departures.collapsed);
+        assert!(state.toggle_collapsed(TrafficListKind::Departures));
+        assert!(state.departures.collapsed);
+
+        // Closing and reopening expands the list cleanly.
+        assert!(state.close(TrafficListKind::Departures));
+        assert!(!state.departures.open);
+        assert!(state.toggle_open(TrafficListKind::Departures));
+        assert!(state.departures.open && !state.departures.collapsed);
+
+        assert!(state.set_filter(TrafficListKind::Departures, ListFilter::Mine));
+        assert!(!state.set_filter(TrafficListKind::Departures, ListFilter::Mine));
+        assert_eq!(state.departures.filter, ListFilter::Mine);
+        assert_eq!(state.arrivals.filter, ListFilter::All);
+    }
+
+    #[test]
+    fn cell_editor_props_gates_on_assumed_and_uses_sid_candidates() {
+        use super::{
+            cell_editor_props, ActiveCellEditor, CellEditorBodyProps, EditableListCell,
+            TrafficListKind,
+        };
+
+        let sector = test_sector_with_sids();
+        let airport = &sector.airports[0];
+        let mut aircraft =
+            make_aircraft("ac_1", "DEP1", GroundState::Cleared, "ZZAA", "EGLL", 50.0, 10.0);
+        let editor = ActiveCellEditor {
+            list: TrafficListKind::Departures,
+            aircraft_id: aircraft.aircraft_id.clone(),
+            cell: EditableListCell::Sid,
+            error: None,
+        };
+        let candidates = candidate_sids(&["36R"], &aircraft.flight_plan.route, &airport.sids);
+
+        // Unassumed aircraft cannot project an editor.
+        assert!(cell_editor_props(&editor, &aircraft, airport, None, &candidates).is_none());
+
+        aircraft.student.label_control = LabelControlState::Assumed;
+        aircraft.student.assigned_sid = Some("BASO1R".into());
+        let props = cell_editor_props(&editor, &aircraft, airport, None, &candidates).unwrap();
+        let CellEditorBodyProps::Options {
+            options,
+            empty_notice,
+        } = props.body
+        else {
+            panic!("expected SID options");
+        };
+        assert!(empty_notice.is_none());
+        assert_eq!(options[0].value, None);
+        assert_eq!(options[1].value.as_deref(), Some("BASO1R"));
+        assert!(options[1].active);
+        assert_eq!(
+            options[1].detail.as_ref().map(AsRef::as_ref),
+            Some("36R · BASOR")
         );
     }
 }

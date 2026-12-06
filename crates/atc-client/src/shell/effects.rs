@@ -2,7 +2,9 @@ use std::sync::Arc;
 
 use atc_shared::{
     ids::SessionId,
-    protocol::{ClientEvent, TrainerCommand, TrainerCommandEnvelope},
+    protocol::{
+        ClientEvent, StudentCommand, StudentCommandEnvelope, TrainerCommand, TrainerCommandEnvelope,
+    },
     scenario::{ResolvedScenario, ScenarioFile},
     sector::SectorIdentity,
     GroundAnchor,
@@ -121,6 +123,7 @@ impl WorkspaceController {
                 self.connect_ws(address, token, session_id, cx);
             }
             Effect::SendTrainerCommand(command) => self.send_command(*command, cx),
+            Effect::SendStudentCommand(command) => self.send_student_command(*command, cx),
             Effect::CopyToClipboard(text) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
             }
@@ -143,6 +146,18 @@ impl WorkspaceController {
             }
             Effect::SubmitJoinForm => self.submit_join_inputs(window, cx),
             Effect::CloseJoinFormInputs => self.join_inputs = None,
+            Effect::OpenListCellInput {
+                initial_value,
+                placeholder,
+            } => {
+                let input = cx.new(|cx| TextInput::with_value(placeholder, initial_value, cx));
+                if let Some(window) = window {
+                    input.read(cx).focus_handle(cx).focus(window);
+                }
+                self.list_cell_input = Some(input);
+            }
+            Effect::SubmitListCellInput => self.submit_list_cell_input(window, cx),
+            Effect::CloseListCellInput => self.list_cell_input = None,
             Effect::FocusWorkspace => {
                 if let Some(window) = window {
                     self.focus.focus(window);
@@ -323,6 +338,22 @@ impl WorkspaceController {
                 }))
                 .map_err(|error| format!("Could not send trainer command. {error}")),
             None => Err("Connect to a session to send trainer commands.".into()),
+        };
+        if let Err(error) = result {
+            self.dispatch(WorkspaceIntent::CommandSendFailed(error), None, cx);
+        }
+    }
+
+    fn send_student_command(&mut self, command: StudentCommand, cx: &mut Context<Self>) {
+        let result = match &self.ws_handle {
+            Some(handle) => handle
+                .commands
+                .send(ClientEvent::StudentCommand(StudentCommandEnvelope {
+                    correlation_id: atc_server::sessions::prefixed_id("cli_", 16),
+                    command,
+                }))
+                .map_err(|error| format!("Could not send student command. {error}")),
+            None => Err("Connect to a session to send student commands.".into()),
         };
         if let Err(error) = result {
             self.dispatch(WorkspaceIntent::CommandSendFailed(error), None, cx);

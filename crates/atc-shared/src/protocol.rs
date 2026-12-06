@@ -311,6 +311,12 @@ pub struct StudentAircraftChanges {
         deserialize_with = "present_value"
     )]
     pub assigned_altitude_ft: Option<Option<i32>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub scratchpad: Option<Option<String>>,
 }
 
 // A missing field leaves the value alone. A present null clears it.
@@ -336,14 +342,17 @@ mod tests {
         let changes: StudentAircraftChanges = serde_json::from_value(serde_json::json!({
             "assigned_runway": null,
             "assigned_squawk": "0421",
+            "scratchpad": null,
         }))
         .unwrap();
         assert_eq!(changes.assigned_runway, Some(None));
         assert_eq!(changes.assigned_sid, None);
         assert_eq!(changes.assigned_squawk, Some(Some("0421".into())));
+        assert_eq!(changes.scratchpad, Some(None));
         let wire = serde_json::to_value(changes).unwrap();
         assert_eq!(wire.get("assigned_runway"), Some(&serde_json::Value::Null));
         assert_eq!(wire.get("assigned_sid"), None);
+        assert_eq!(wire.get("scratchpad"), Some(&serde_json::Value::Null));
     }
 
     #[test]

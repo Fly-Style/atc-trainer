@@ -27,6 +27,7 @@ fn student_marks() -> StudentAircraftState {
         assigned_sid: Some("TEST1A".into()),
         assigned_squawk: Some("4321".into()),
         assigned_altitude_ft: Some(3000),
+        scratchpad: None,
     }
 }
 

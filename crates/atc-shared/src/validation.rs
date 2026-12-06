@@ -47,6 +47,38 @@ pub const fn is_valid_coordinates(lat_deg: f64, lon_deg: f64) -> bool {
     lat_deg >= -90.0 && lat_deg <= 90.0 && lon_deg >= -180.0 && lon_deg <= 180.0
 }
 
+use crate::aircraft::MAX_SCRATCHPAD_CHARS;
+
+/// Maximum valid student-assigned initial climb altitude in feet.
+pub const MAX_ASSIGNED_ALTITUDE_FT: i32 = 60_000;
+
+/// Returns true if a student-assigned climb altitude is within `0..=60_000` ft.
+#[must_use]
+pub const fn is_valid_assigned_altitude(altitude_ft: i32) -> bool {
+    altitude_ft >= 0 && altitude_ft <= MAX_ASSIGNED_ALTITUDE_FT
+}
+
+/// Validates and normalizes a controller scratchpad (`RMK`, trimmed, `<= 8` Unicode scalar values,
+/// no control characters). Empty or whitespace-only input normalizes to `Ok(None)`.
+///
+/// # Errors
+///
+/// Returns a static message if the scratchpad contains control characters or exceeds
+/// [`MAX_SCRATCHPAD_CHARS`].
+pub fn validate_scratchpad(raw: &str) -> Result<Option<String>, &'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err("scratchpad must not contain control characters");
+    }
+    if trimmed.chars().count() > MAX_SCRATCHPAD_CHARS {
+        return Err("scratchpad must be at most 8 characters");
+    }
+    Ok(Some(trimmed.to_owned()))
+}
+
 /// Returns true if a squawk code is four octal digits.
 #[must_use]
 pub const fn is_valid_squawk(code: &str) -> bool {
@@ -96,5 +128,18 @@ mod tests {
         assert_eq!(sid_outer_fix("north1a"), Some("NORTH"));
         assert_eq!(sid_outer_fix("west1b"), Some("WEST"));
         assert_eq!(sid_outer_fix("unknown"), None);
+    }
+
+    #[test]
+    fn scratchpad_validation_trims_and_enforces_eight_char_limit() {
+        assert_eq!(validate_scratchpad("  HP B  "), Ok(Some("HP B".into())));
+        assert_eq!(validate_scratchpad("   "), Ok(None));
+        assert_eq!(validate_scratchpad("12345678"), Ok(Some("12345678".into())));
+        assert!(validate_scratchpad("123456789").is_err());
+        assert!(validate_scratchpad("HP\nB").is_err());
+        assert!(is_valid_assigned_altitude(5_000));
+        assert!(is_valid_assigned_altitude(60_000));
+        assert!(!is_valid_assigned_altitude(-100));
+        assert!(!is_valid_assigned_altitude(60_100));
     }
 }

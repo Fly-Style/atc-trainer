@@ -5,8 +5,8 @@ use std::{
 
 use atc_shared::ids::AircraftId;
 use gpui::{
-    div, prelude::*, rgb, Bounds, Context, FocusHandle, KeyDownEvent, MouseButton, Pixels, Point,
-    ScrollHandle, Task, Window,
+    div, prelude::*, rgb, Bounds, Context, Entity, FocusHandle, KeyDownEvent, MouseButton, Pixels,
+    Point, ScrollHandle, Task, Window,
 };
 
 use crate::{
@@ -20,6 +20,7 @@ use crate::{
     transport::session::host_address,
     ui::{
         self,
+        text_input::TextInput,
         theme::{MAP, TEXT},
         JoinFormInputs, UiDispatcher, UiEvent, WorkspaceWidgets,
     },
@@ -38,6 +39,7 @@ pub(super) struct WorkspaceController {
     pub(super) focus: FocusHandle,
     pub(super) airport_scroll: ScrollHandle,
     pub(super) join_inputs: Option<JoinFormInputs>,
+    pub(super) list_cell_input: Option<Entity<TextInput>>,
     canvas_bounds: Rc<Cell<Bounds<Pixels>>>,
     pub(super) traffic_layout: Rc<RefCell<TrafficLayout>>,
     map_press: Option<MapPress>,
@@ -61,6 +63,7 @@ impl WorkspaceController {
             focus,
             airport_scroll: ScrollHandle::new(),
             join_inputs: None,
+            list_cell_input: None,
             canvas_bounds: Rc::default(),
             traffic_layout: Rc::default(),
             map_press: None,
@@ -114,6 +117,37 @@ impl WorkspaceController {
             UiEvent::ToggleActiveRunway { runway, kind } => {
                 Intent::ToggleActiveRunway { runway, kind }
             }
+            UiEvent::ToggleTrafficList(kind) => Intent::ToggleTrafficList(kind),
+            UiEvent::CloseTrafficList(kind) => Intent::CloseTrafficList(kind),
+            UiEvent::ToggleTrafficListCollapsed(kind) => Intent::ToggleTrafficListCollapsed(kind),
+            UiEvent::SetTrafficListFilter { kind, filter } => {
+                Intent::SetTrafficListFilter { kind, filter }
+            }
+            UiEvent::SelectListRow(aircraft_id) => Intent::SelectAircraft(Some(aircraft_id)),
+            UiEvent::RightClickListRow {
+                aircraft_id,
+                position,
+            } => Intent::OpenAircraftMenu {
+                aircraft_id: Some(aircraft_id),
+                anchor: position,
+            },
+            UiEvent::OpenListCellEditor {
+                list,
+                aircraft_id,
+                cell,
+            } => Intent::OpenListCellEditor {
+                list,
+                aircraft_id,
+                cell,
+            },
+            UiEvent::DismissListCellEditor => Intent::DismissListCellEditor,
+            UiEvent::ChooseListCellOption(value) => Intent::ChooseListCellOption(value),
+            UiEvent::ChooseListStatusOption(status) => Intent::ChooseListStatusOption(status),
+            UiEvent::SubmitListCellInput => {
+                self.submit_list_cell_input(Some(window), cx);
+                return;
+            }
+            UiEvent::ClearListCellValue => Intent::ClearListCellValue,
             UiEvent::DismissAircraftMenu => Intent::DismissAircraftMenu,
             UiEvent::ChooseAircraftMenuAction(action) => Intent::ChooseAircraftMenuAction(action),
             UiEvent::ChoosePushbackHeading {
@@ -192,6 +226,18 @@ impl WorkspaceController {
             }
         };
         self.dispatch(intent, Some(window), cx);
+    }
+
+    pub(super) fn submit_list_cell_input(
+        &mut self,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(input) = &self.list_cell_input else {
+            return;
+        };
+        let value = input.read(cx).value().to_owned();
+        self.dispatch(WorkspaceIntent::SubmitListCellInput(value), window, cx);
     }
 
     pub(super) fn submit_join_inputs(
@@ -413,6 +459,7 @@ impl Render for WorkspaceController {
             WorkspaceWidgets {
                 scroll: &self.airport_scroll,
                 join_inputs: self.join_inputs.as_ref(),
+                list_cell_input: self.list_cell_input.as_ref(),
                 canvas_bounds: Rc::clone(&self.canvas_bounds),
                 traffic_layout: Rc::clone(&self.traffic_layout),
                 owner: cx.entity_id(),

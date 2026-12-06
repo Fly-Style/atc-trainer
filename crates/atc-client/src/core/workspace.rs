@@ -1,9 +1,9 @@
 use std::{path::PathBuf, sync::Arc};
 
 use atc_shared::{
-    aircraft::AircraftState,
+    aircraft::{AircraftState, FlightRuleType, LabelControlState, StudentStatus},
     ids::{AircraftId, SessionId},
-    protocol::{JoinStudentResponse, ServerEvent, TrainerCommand},
+    protocol::{JoinStudentResponse, ServerEvent, StudentCommand, TrainerCommand},
     scenario::ResolvedScenario,
     sector::SectorIdentity,
     GroundAnchor,
@@ -15,14 +15,20 @@ use super::{
     camera::{project_map_point, viewport, MapBounds, SectorCamera},
     context_menu::{ContextMenuOutcome, MenuAction},
     control_panel::{self, ControlPanelAction},
+    lists::{
+        build_cell_option_changes, build_cell_text_changes, build_status_changes,
+        cell_initial_text, cell_uses_text_input, ActiveCellEditor, EditableListCell, ListFilter,
+        TrafficListKind, TrafficListsState, ASSUME_TO_EDIT_HINT,
+    },
     pushback::OutsideClickButton,
     role::{
         ClientRole, HostedInvitation, HostingState, InstructorInteraction, InstructorRoleState,
-        PendingOp, StudentInteraction, StudentRoleState,
+        PendingOp, StudentRoleState,
     },
     runways::{ActiveRunways, RunwayUse},
     session::{matches_sector, session_summary, CachedSession, StreamState},
     traffic::TrafficSource,
+    visibility::AircraftVisibilityPolicy,
 };
 use crate::sector::{Airport, Sector, SidProcedure};
 
@@ -45,6 +51,7 @@ pub struct WorkspaceState {
     pub(crate) summary: SharedString,
     pub(crate) anchor_error: Option<SharedString>,
     pub(crate) scenario_summary: Option<SharedString>,
+    pub(crate) lists: TrafficListsState,
     auto_host: bool,
     // Preserve the local exercise when the student join form is cancelled.
     suspended_scenario: Option<(Option<PathBuf>, Option<Arc<ResolvedScenario>>)>,
@@ -168,6 +175,23 @@ pub enum WorkspaceIntent {
         runway: SharedString,
         kind: RunwayUse,
     },
+    ToggleTrafficList(TrafficListKind),
+    CloseTrafficList(TrafficListKind),
+    ToggleTrafficListCollapsed(TrafficListKind),
+    SetTrafficListFilter {
+        kind: TrafficListKind,
+        filter: ListFilter,
+    },
+    OpenListCellEditor {
+        list: TrafficListKind,
+        aircraft_id: AircraftId,
+        cell: EditableListCell,
+    },
+    DismissListCellEditor,
+    ChooseListCellOption(Option<String>),
+    ChooseListStatusOption(StudentStatus),
+    SubmitListCellInput(String),
+    ClearListCellValue,
     Key(KeyCommand, Bounds<Pixels>),
 }
 
@@ -181,6 +205,7 @@ pub enum WorkspaceEffect {
     JoinStudent { address: String, invitation: String },
     ConnectWebSocket(Box<ConnectWebSocketEffect>),
     SendTrainerCommand(Box<TrainerCommand>),
+    SendStudentCommand(Box<StudentCommand>),
     CopyToClipboard(SharedString),
     ScrollAirportIntoView(usize),
     ResetTrafficLayout,
@@ -188,6 +213,12 @@ pub enum WorkspaceEffect {
     OpenJoinFormInputs,
     SubmitJoinForm,
     CloseJoinFormInputs,
+    OpenListCellInput {
+        initial_value: String,
+        placeholder: &'static str,
+    },
+    SubmitListCellInput,
+    CloseListCellInput,
     FocusWorkspace,
 }
 
@@ -219,6 +250,34 @@ impl WorkspaceState {
             suspended_scenario: None,
             anchor_error: None,
             scenario_summary: None,
+            lists: TrafficListsState::default(),
+        }
+    }
+
+    #[must_use]
+    pub const fn lists(&self) -> &TrafficListsState {
+        &self.lists
+    }
+
+    #[must_use]
+    pub fn visibility_policy(&self) -> AircraftVisibilityPolicy {
+        let student_position_type = self
+            .session
+            .as_deref()
+            .and_then(|session| session.state.student_position.as_ref())
+            .map(|position| position.position_type)
+            .or_else(|| self.joined_student().map(|admission| admission.position_type));
+        AircraftVisibilityPolicy::for_role(&self.role, student_position_type)
+    }
+
+    #[must_use]
+    pub(crate) fn selected_aircraft(&self) -> Option<&AircraftId> {
+        match &self.role {
+            ClientRole::Instructor(instructor) => instructor.interaction.selected_aircraft.as_ref(),
+            ClientRole::Student(StudentRoleState::Admitted { interaction, .. }) => {
+                interaction.selected_aircraft.as_ref()
+            }
+            ClientRole::Student(StudentRoleState::JoinForm) => None,
         }
     }
 
@@ -526,6 +585,51 @@ impl WorkspaceState {
                     }
                 }
             }
+            Intent::ToggleTrafficList(kind) => {
+                if self.traffic().is_some() && self.airport().is_some() {
+                    transition.changed = self.lists.toggle_open(kind);
+                    if !self.lists.panel(kind).open {
+                        self.close_list_editor_if_matching(Some(kind), &mut transition);
+                    }
+                }
+            }
+            Intent::CloseTrafficList(kind) => {
+                transition.changed = self.lists.close(kind);
+                if transition.changed {
+                    self.close_list_editor_if_matching(Some(kind), &mut transition);
+                }
+            }
+            Intent::ToggleTrafficListCollapsed(kind) => {
+                transition.changed = self.lists.toggle_collapsed(kind);
+                if self.lists.panel(kind).collapsed {
+                    self.close_list_editor_if_matching(Some(kind), &mut transition);
+                }
+            }
+            Intent::SetTrafficListFilter { kind, filter } => {
+                transition.changed = self.lists.set_filter(kind, filter);
+            }
+            Intent::OpenListCellEditor {
+                list,
+                aircraft_id,
+                cell,
+            } => {
+                self.open_list_cell_editor(list, aircraft_id, cell, &mut transition);
+            }
+            Intent::DismissListCellEditor => {
+                self.close_list_editor_if_matching(None, &mut transition);
+            }
+            Intent::ChooseListCellOption(value) => {
+                self.choose_list_cell_option(value, &mut transition);
+            }
+            Intent::ChooseListStatusOption(status) => {
+                self.choose_list_status_option(status, &mut transition);
+            }
+            Intent::SubmitListCellInput(raw) => {
+                self.submit_list_cell_input(&raw, &mut transition);
+            }
+            Intent::ClearListCellValue => {
+                self.submit_list_cell_input("", &mut transition);
+            }
             Intent::Key(key, map) => return self.apply_key(key, map),
             command => self.interact(command, &mut transition),
         }
@@ -632,12 +736,14 @@ impl WorkspaceState {
             Ok(admission) => {
                 self.suspended_scenario = None;
                 self.scenario_summary = None;
+                self.lists = TrafficListsState::student_default();
                 self.role = ClientRole::Student(StudentRoleState::Admitted {
                     address,
-                    admission: *admission,
-                    interaction: StudentInteraction::default(),
+                    admission,
+                    interaction: Box::default(),
                 });
                 transition.push(WorkspaceEffect::CloseJoinFormInputs);
+                transition.push(WorkspaceEffect::CloseListCellInput);
                 transition.push(WorkspaceEffect::FocusWorkspace);
                 self.connect_student(transition);
             }
@@ -682,6 +788,10 @@ impl WorkspaceState {
                 instructor.interaction = InstructorInteraction::default();
             } else if let Some(student) = self.role.student_interaction_mut() {
                 student.runway_picker_open = false;
+                student.edit_hint = None;
+                if student.active_cell_editor.take().is_some() {
+                    transition.push(WorkspaceEffect::CloseListCellInput);
+                }
             }
         }
         self.selected = index;
@@ -795,6 +905,7 @@ impl WorkspaceState {
             return;
         }
         let (pending_scenario, scenario) = self.suspended_scenario.take().unwrap_or_default();
+        self.lists = TrafficListsState::default();
         self.role = ClientRole::Instructor(InstructorRoleState {
             pending_scenario,
             scenario,
@@ -896,6 +1007,10 @@ impl WorkspaceState {
                 if let Some(instructor) = self.role.instructor_mut() {
                     instructor.interaction.clear_pending_route();
                     instructor.interaction.retain_selection(&snapshot.aircraft);
+                } else if let Some(student) = self.role.student_interaction_mut() {
+                    if student.retain_selection(&snapshot.aircraft) {
+                        transition.push(WorkspaceEffect::CloseListCellInput);
+                    }
                 }
                 self.session = Some(Arc::new(CachedSession::from_snapshot(*snapshot)));
                 self.update_summary();
@@ -958,6 +1073,10 @@ impl WorkspaceState {
                                 instructor
                                     .interaction
                                     .retain_selection(&session.state.aircraft);
+                            } else if let Some(student) = self.role.student_interaction_mut() {
+                                if student.retain_selection(&session.state.aircraft) {
+                                    transition.push(WorkspaceEffect::CloseListCellInput);
+                                }
                             }
                         }
                         ServerEvent::AircraftRemoved(_) => {
@@ -965,6 +1084,10 @@ impl WorkspaceState {
                                 instructor
                                     .interaction
                                     .retain_selection(&session.state.aircraft);
+                            } else if let Some(student) = self.role.student_interaction_mut() {
+                                if student.retain_selection(&session.state.aircraft) {
+                                    transition.push(WorkspaceEffect::CloseListCellInput);
+                                }
                             }
                         }
                         _ => {}
@@ -999,8 +1122,249 @@ impl WorkspaceState {
         }
     }
 
+    fn close_list_editor_if_matching(
+        &mut self,
+        list: Option<TrafficListKind>,
+        transition: &mut Transition,
+    ) {
+        let Some(student) = self.role.student_interaction_mut() else {
+            return;
+        };
+        let should_close = student
+            .active_cell_editor
+            .as_ref()
+            .is_some_and(|editor| list.is_none_or(|kind| editor.list == kind));
+        if should_close {
+            student.active_cell_editor = None;
+            transition.push(WorkspaceEffect::CloseListCellInput);
+            transition.push(WorkspaceEffect::FocusWorkspace);
+        }
+    }
+
+    fn open_list_cell_editor(
+        &mut self,
+        list: TrafficListKind,
+        aircraft_id: AircraftId,
+        cell: EditableListCell,
+        transition: &mut Transition,
+    ) {
+        if self.joined_student().is_none() || !cell.allowed_in_list(list) {
+            return;
+        }
+        let visibility = self.visibility_policy();
+        let Some(airport) = self.runway_picker_airport().or_else(|| self.airport()) else {
+            return;
+        };
+        let Some(target) = self
+            .aircraft()
+            .iter()
+            .find(|entry| entry.aircraft_id == aircraft_id && visibility.is_visible(entry))
+        else {
+            return;
+        };
+        let is_assumed = target.student.label_control == LabelControlState::Assumed;
+        let is_vfr = target.flight_plan.flight_rules == FlightRuleType::Vfr;
+        let uses_text = cell_uses_text_input(cell, airport);
+        let initial_value = if is_assumed && uses_text {
+            cell_initial_text(cell, target)
+        } else {
+            String::new()
+        };
+
+        let Some(student) = self.role.student_interaction_mut() else {
+            return;
+        };
+        let had_editor = student.active_cell_editor.is_some();
+        student.selected_aircraft = Some(aircraft_id.clone());
+        student.runway_picker_open = false;
+
+        if is_vfr && matches!(cell, EditableListCell::Sid | EditableListCell::Climb) {
+            student.active_cell_editor = None;
+            student.edit_hint = None;
+            transition.changed = true;
+            if had_editor {
+                transition.push(WorkspaceEffect::CloseListCellInput);
+            }
+            return;
+        }
+
+        if !is_assumed {
+            student.active_cell_editor = None;
+            student.edit_hint = Some((list, ASSUME_TO_EDIT_HINT.into()));
+            transition.changed = true;
+            if had_editor {
+                transition.push(WorkspaceEffect::CloseListCellInput);
+            }
+            return;
+        }
+
+        student.edit_hint = None;
+        student.active_cell_editor = Some(ActiveCellEditor {
+            list,
+            aircraft_id,
+            cell,
+            error: None,
+        });
+        if uses_text {
+            transition.push(WorkspaceEffect::OpenListCellInput {
+                initial_value,
+                placeholder: cell.placeholder(),
+            });
+        } else {
+            transition.changed = true;
+            if had_editor {
+                transition.push(WorkspaceEffect::CloseListCellInput);
+            }
+        }
+    }
+
+    fn choose_list_cell_option(&mut self, value: Option<String>, transition: &mut Transition) {
+        if self.joined_student().is_none() {
+            return;
+        }
+        let Some((list, aircraft_id, cell)) = self
+            .role
+            .student_interaction()
+            .and_then(|student| student.active_cell_editor.as_ref())
+            .map(|editor| (editor.list, editor.aircraft_id.clone(), editor.cell))
+        else {
+            return;
+        };
+        let is_assumed = self.aircraft().iter().any(|entry| {
+            entry.aircraft_id == aircraft_id
+                && entry.student.label_control == LabelControlState::Assumed
+        });
+        let Some(student) = self.role.student_interaction_mut() else {
+            return;
+        };
+        student.active_cell_editor = None;
+        transition.push(WorkspaceEffect::CloseListCellInput);
+        transition.push(WorkspaceEffect::FocusWorkspace);
+        if !is_assumed {
+            student.edit_hint = Some((list, ASSUME_TO_EDIT_HINT.into()));
+            return;
+        }
+        if let Some(changes) = build_cell_option_changes(cell, value) {
+            transition.push(WorkspaceEffect::SendStudentCommand(Box::new(
+                StudentCommand::UpdateAircraft {
+                    aircraft_id,
+                    changes,
+                },
+            )));
+        }
+    }
+
+    fn choose_list_status_option(&mut self, status: StudentStatus, transition: &mut Transition) {
+        if self.joined_student().is_none() {
+            return;
+        }
+        let Some((list, aircraft_id)) = self
+            .role
+            .student_interaction()
+            .and_then(|student| student.active_cell_editor.as_ref())
+            .filter(|editor| editor.cell == EditableListCell::Status)
+            .map(|editor| (editor.list, editor.aircraft_id.clone()))
+        else {
+            return;
+        };
+        let is_assumed = self.aircraft().iter().any(|entry| {
+            entry.aircraft_id == aircraft_id
+                && entry.student.label_control == LabelControlState::Assumed
+        });
+        let Some(student) = self.role.student_interaction_mut() else {
+            return;
+        };
+        student.active_cell_editor = None;
+        transition.push(WorkspaceEffect::CloseListCellInput);
+        transition.push(WorkspaceEffect::FocusWorkspace);
+        if !is_assumed {
+            student.edit_hint = Some((list, ASSUME_TO_EDIT_HINT.into()));
+            return;
+        }
+        let changes = build_status_changes(status);
+        transition.push(WorkspaceEffect::SendStudentCommand(Box::new(
+            StudentCommand::UpdateAircraft {
+                aircraft_id,
+                changes,
+            },
+        )));
+    }
+
+    fn submit_list_cell_input(&mut self, raw: &str, transition: &mut Transition) {
+        if self.joined_student().is_none() {
+            return;
+        }
+        let Some((list, aircraft_id, cell)) = self
+            .role
+            .student_interaction()
+            .and_then(|student| student.active_cell_editor.as_ref())
+            .map(|editor| (editor.list, editor.aircraft_id.clone(), editor.cell))
+        else {
+            return;
+        };
+        let is_assumed = self.aircraft().iter().any(|entry| {
+            entry.aircraft_id == aircraft_id
+                && entry.student.label_control == LabelControlState::Assumed
+        });
+        if !is_assumed {
+            if let Some(student) = self.role.student_interaction_mut() {
+                student.active_cell_editor = None;
+                student.edit_hint = Some((list, ASSUME_TO_EDIT_HINT.into()));
+            }
+            transition.push(WorkspaceEffect::CloseListCellInput);
+            transition.push(WorkspaceEffect::FocusWorkspace);
+            return;
+        }
+        match build_cell_text_changes(cell, raw) {
+            Ok(changes) => {
+                if let Some(student) = self.role.student_interaction_mut() {
+                    student.active_cell_editor = None;
+                    student.edit_hint = None;
+                }
+                transition.push(WorkspaceEffect::CloseListCellInput);
+                transition.push(WorkspaceEffect::FocusWorkspace);
+                transition.push(WorkspaceEffect::SendStudentCommand(Box::new(
+                    StudentCommand::UpdateAircraft {
+                        aircraft_id,
+                        changes,
+                    },
+                )));
+            }
+            Err(message) => {
+                if let Some(editor) = self
+                    .role
+                    .student_interaction_mut()
+                    .and_then(|student| student.active_cell_editor.as_mut())
+                {
+                    editor.error = Some(message.into());
+                    transition.changed = true;
+                }
+            }
+        }
+    }
+
     fn interact(&mut self, intent: WorkspaceIntent, transition: &mut Transition) {
         use WorkspaceIntent as Intent;
+        if let Intent::SelectAircraft(id) = &intent {
+            if self.joined_student().is_some() {
+                let visibility = self.visibility_policy();
+                let valid = id.as_ref().is_none_or(|id| {
+                    self.aircraft()
+                        .iter()
+                        .any(|entry| &entry.aircraft_id == id && visibility.is_visible(entry))
+                });
+                if valid {
+                    if let Some(student) = self.role.student_interaction_mut() {
+                        let had_editor = student.active_cell_editor.is_some();
+                        transition.changed = student.select(id.clone());
+                        if had_editor {
+                            transition.push(WorkspaceEffect::CloseListCellInput);
+                        }
+                    }
+                }
+                return;
+            }
+        }
         let airport = self
             .sector
             .as_ref()
@@ -1127,6 +1491,19 @@ impl WorkspaceState {
         if matches!(key, KeyCommand::Enter) {
             if matches!(self.role, ClientRole::Student(StudentRoleState::JoinForm)) {
                 transition.effects.push(WorkspaceEffect::SubmitJoinForm);
+            } else if self.joined_student().is_some() {
+                let is_text_editor = self
+                    .role
+                    .student_interaction()
+                    .and_then(|student| student.active_cell_editor.as_ref())
+                    .zip(self.runway_picker_airport().or_else(|| self.airport()))
+                    .is_some_and(|(editor, airport)| cell_uses_text_input(editor.cell, airport));
+                if is_text_editor {
+                    transition.stop_propagation = true;
+                    transition
+                        .effects
+                        .push(WorkspaceEffect::SubmitListCellInput);
+                }
             }
             return transition;
         }
@@ -1142,8 +1519,15 @@ impl WorkspaceState {
                     || interaction.menu_anchor.take().is_some()
                     || interaction.select(None);
             } else if let Some(student) = self.role.student_interaction_mut() {
-                if student.runway_picker_open {
+                if student.active_cell_editor.take().is_some() {
+                    transition.push(WorkspaceEffect::CloseListCellInput);
+                    transition.push(WorkspaceEffect::FocusWorkspace);
+                } else if student.runway_picker_open {
                     student.runway_picker_open = false;
+                    transition.changed = true;
+                } else if student.edit_hint.take().is_some()
+                    || student.selected_aircraft.take().is_some()
+                {
                     transition.changed = true;
                 }
             } else {

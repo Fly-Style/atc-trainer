@@ -433,7 +433,7 @@ mod tests {
     fn student_role() -> ClientRole {
         ClientRole::Student(StudentRoleState::Admitted {
             address: "http://127.0.0.1:8080".into(),
-            admission: JoinStudentResponse {
+            admission: Box::new(JoinStudentResponse {
                 student_token: StudentToken::new("stu_1"),
                 session_id: SessionId::new("sess_1"),
                 position_id: PositionId::new("pos_1"),
@@ -441,8 +441,8 @@ mod tests {
                 sector_id: SectorId::new("sec_1"),
                 sector_name: "UKBU".into(),
                 airport_icao: Some("UKBB".into()),
-            },
-            interaction: Default::default(),
+            }),
+            interaction: Box::default(),
         })
     }
 
