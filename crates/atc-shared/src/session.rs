@@ -1,6 +1,7 @@
 use crate::aircraft::AircraftState;
 use crate::ids::{PositionId, SectorId, SessionHash, SessionId, TrainerId};
 use crate::role::StudentPositionType;
+use crate::validation::is_valid_atc_callsign;
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
@@ -21,10 +22,43 @@ pub enum ConnectionState {
     Connected,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// ATC station parsed from a sector package `[ATC]` section or synthesized fallback.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AtcPosition {
+    pub callsign: String,
+    pub frequency_mhz: String,
+}
+
+/// Standard airport fallback `[ATC]` positions synthesized when a sector package
+/// defines no `[ATC]` entries.
+#[must_use]
+pub fn fallback_atc_positions(airport_icao: &str) -> Vec<AtcPosition> {
+    let icao = airport_icao.trim().to_ascii_uppercase();
+    if !is_valid_atc_callsign(&icao) {
+        return Vec::new();
+    }
+    [
+        ("DEL", "121.600"),
+        ("GND", "121.900"),
+        ("TWR", "118.100"),
+        ("APP", "119.100"),
+    ]
+    .into_iter()
+    .map(|(suffix, frequency_mhz)| AtcPosition {
+        callsign: format!("{icao}_{suffix}"),
+        frequency_mhz: frequency_mhz.to_owned(),
+    })
+    .collect()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StudentPosition {
     pub position_id: PositionId,
     pub position_type: StudentPositionType,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position_callsign: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frequency_mhz: Option<String>,
     pub occupied: bool,
     pub connection_state: ConnectionState,
 }
@@ -56,6 +90,10 @@ pub struct SessionState {
     pub sector_name: String,
     #[serde(default)]
     pub airport_icao: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub atc_positions: Vec<AtcPosition>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub emulated_neighbors: Vec<String>,
     pub student_position: Option<StudentPosition>,
     pub trainers: Vec<TrainerInfo>,
     pub aircraft: Vec<AircraftState>,
@@ -64,4 +102,19 @@ pub struct SessionState {
     #[serde(with = "time::serde::rfc3339")]
     pub server_time: OffsetDateTime,
     pub revision: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fallback_atc_positions_synthesizes_standard_airport_positions() {
+        let positions = fallback_atc_positions(" zzxy ");
+        let callsigns: Vec<_> = positions.iter().map(|p| p.callsign.as_str()).collect();
+        assert_eq!(callsigns, ["ZZXY_DEL", "ZZXY_GND", "ZZXY_TWR", "ZZXY_APP"]);
+        assert!(positions.iter().all(|p| !p.frequency_mhz.is_empty()));
+        assert!(fallback_atc_positions("   ").is_empty());
+        assert!(fallback_atc_positions("MY AIRPORT").is_empty());
+    }
 }

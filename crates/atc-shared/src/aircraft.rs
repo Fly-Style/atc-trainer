@@ -270,11 +270,26 @@ pub struct PhysicalAircraftState {
 /// Maximum length of a student controller scratchpad (`RMK`), in Unicode scalar values.
 pub const MAX_SCRATCHPAD_CHARS: usize = 8;
 
+/// Pending artificial-neighbor transfer handshake on an aircraft.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "direction", rename_all = "snake_case")]
+pub enum PendingTransfer {
+    /// Instructor (emulating an artificial neighbor) offered this aircraft to the student.
+    Inbound { from_position: String },
+    /// Student offered this assumed aircraft to an active artificial neighbor.
+    Outbound { to_position: String },
+}
+
 /// Student-maintained informational marks and label control state (read-only to instructors).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct StudentAircraftState {
     #[serde(default, skip_serializing_if = "is_default")]
     pub label_control: LabelControlState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_transfer: Option<PendingTransfer>,
+    /// Artificial neighbor holding the aircraft after an accepted outbound transfer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transferred_to: Option<String>,
     #[serde(default, skip_serializing_if = "is_default")]
     pub status: StudentStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -419,6 +434,36 @@ mod tests {
                 length_m: 73.9,
                 wingspan_m: 64.8,
             }
+        );
+    }
+
+    #[test]
+    fn pending_transfer_and_transferred_to_roundtrip_and_default_cleanly() {
+        let default_state: StudentAircraftState = serde_json::from_str("{}").unwrap();
+        assert_eq!(default_state.pending_transfer, None);
+        assert_eq!(default_state.transferred_to, None);
+        assert_eq!(serde_json::to_string(&default_state).unwrap(), "{}");
+
+        let inbound = PendingTransfer::Inbound {
+            from_position: "UKBB_DEL".into(),
+        };
+        let wire = serde_json::to_value(&inbound).unwrap();
+        assert_eq!(wire["direction"], "inbound");
+        assert_eq!(wire["from_position"], "UKBB_DEL");
+        assert_eq!(
+            serde_json::from_value::<PendingTransfer>(wire).unwrap(),
+            inbound
+        );
+
+        let outbound = PendingTransfer::Outbound {
+            to_position: "UKBB_1_TWR".into(),
+        };
+        let wire = serde_json::to_value(&outbound).unwrap();
+        assert_eq!(wire["direction"], "outbound");
+        assert_eq!(wire["to_position"], "UKBB_1_TWR");
+        assert_eq!(
+            serde_json::from_value::<PendingTransfer>(wire).unwrap(),
+            outbound
         );
     }
 }

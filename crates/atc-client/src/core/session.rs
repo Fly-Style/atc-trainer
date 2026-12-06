@@ -65,6 +65,16 @@ impl CachedSession {
                 if let Some(rwy) = &p.active_runway {
                     self.state.active_runway.clone_from(rwy);
                 }
+                if let Some(pos) = &p.student_position {
+                    if let Some(existing) = &mut self.state.student_position {
+                        existing.clone_from(pos);
+                    } else {
+                        self.state.student_position = Some(pos.clone());
+                    }
+                }
+                if let Some(neighbors) = &p.emulated_neighbors {
+                    self.state.emulated_neighbors.clone_from(neighbors);
+                }
                 self.state.revision = p.revision;
                 true
             }

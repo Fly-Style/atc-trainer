@@ -34,7 +34,7 @@ impl AircraftVisibilityPolicy {
     #[must_use]
     pub const fn for_position_type(position_type: StudentPositionType) -> Self {
         match position_type {
-            StudentPositionType::Gnd => Self::SurfaceOnly,
+            StudentPositionType::Del | StudentPositionType::Gnd => Self::SurfaceOnly,
             StudentPositionType::Twr => Self::Tower,
         }
     }
@@ -128,6 +128,10 @@ mod tests {
         assert_eq!(
             AircraftVisibilityPolicy::for_role(&instructor, Some(StudentPositionType::Gnd)),
             AircraftVisibilityPolicy::All
+        );
+        assert_eq!(
+            AircraftVisibilityPolicy::for_role(&student, Some(StudentPositionType::Del)),
+            AircraftVisibilityPolicy::SurfaceOnly
         );
         assert_eq!(
             AircraftVisibilityPolicy::for_role(&student, Some(StudentPositionType::Gnd)),

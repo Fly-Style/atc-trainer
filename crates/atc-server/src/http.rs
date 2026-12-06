@@ -17,7 +17,7 @@ use axum::Json;
 use crate::app::AppState;
 use crate::auth::{BearerToken, TokenSubject};
 use crate::error::AppError;
-use crate::sessions::{lock_session, prefixed_id, SessionSeed};
+use crate::sessions::{lock_session, prefixed_id, SessionCatalog, SessionSeed};
 
 pub async fn trainer_login(
     State(state): State<AppState>,
@@ -80,7 +80,10 @@ pub async fn create_session(
         trainer_id,
         sector,
         seed,
-        req.ground_anchors,
+        SessionCatalog {
+            anchors: req.ground_anchors,
+            atc_positions: req.atc_positions,
+        },
     )?;
     let summary = lock_session(&session_arc)?.to_summary();
     Ok((
@@ -112,6 +115,8 @@ pub async fn create_student_position(
         rec.student_position = Some(StudentPosition {
             position_id: position_id.clone(),
             position_type: req.position_type,
+            position_callsign: None,
+            frequency_mhz: None,
             occupied: false,
             connection_state: ConnectionState::Disconnected,
         });

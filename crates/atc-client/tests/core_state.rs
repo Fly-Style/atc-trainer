@@ -42,6 +42,8 @@ fn empty_snapshot() -> SessionState {
         sector_id: SectorId::new("airport_01"),
         sector_name: "Training Airport".into(),
         airport_icao: None,
+        atc_positions: Vec::new(),
+        emulated_neighbors: Vec::new(),
         student_position: None,
         trainers: vec![],
         aircraft: vec![],
@@ -114,15 +116,59 @@ fn reducer_applies_session_state_snapshot() {
 #[test]
 fn reducer_applies_session_updated_partial() {
     let mut session = CachedSession::from_snapshot(empty_snapshot());
-    let changed = session.apply_event(&ServerEvent::SessionUpdated(SessionUpdatedPayload {
-        status: Some(SessionStatus::Running),
-        active_runway: Some("18".into()),
-        revision: 12,
-    }));
+    let changed = session.apply_event(&ServerEvent::SessionUpdated(Box::new(
+        SessionUpdatedPayload {
+            status: Some(SessionStatus::Running),
+            active_runway: Some("18".into()),
+            student_position: Some(atc_shared::session::StudentPosition {
+                position_id: PositionId::new("pos_1"),
+                position_type: StudentPositionType::Del,
+                position_callsign: Some("UKBB_DEL".into()),
+                frequency_mhz: Some("130.275".into()),
+                occupied: true,
+                connection_state: atc_shared::session::ConnectionState::Connected,
+            }),
+            emulated_neighbors: Some(vec!["UKBB_GND".into(), "UKBB_1_TWR".into()]),
+            revision: 12,
+        },
+    )));
     assert!(changed);
     assert_eq!(session.state.status, SessionStatus::Running);
     assert_eq!(session.state.active_runway, "18");
+    assert_eq!(
+        session
+            .state
+            .student_position
+            .as_ref()
+            .and_then(|p| p.position_callsign.as_deref()),
+        Some("UKBB_DEL")
+    );
+    assert_eq!(
+        session.state.emulated_neighbors,
+        ["UKBB_GND", "UKBB_1_TWR"]
+    );
     assert_eq!(session.state.revision, 12);
+
+    // Clearing emulated_neighbors leaves student_position untouched when student_position is None.
+    session.apply_event(&ServerEvent::SessionUpdated(Box::new(
+        SessionUpdatedPayload {
+            status: None,
+            active_runway: None,
+            student_position: None,
+            emulated_neighbors: Some(Vec::new()),
+            revision: 13,
+        },
+    )));
+    assert_eq!(
+        session
+            .state
+            .student_position
+            .as_ref()
+            .and_then(|p| p.position_callsign.as_deref()),
+        Some("UKBB_DEL")
+    );
+    assert!(session.state.emulated_neighbors.is_empty());
+    assert_eq!(session.state.revision, 13);
 }
 
 #[test]
@@ -170,11 +216,13 @@ fn decode_envelope_round_trips_session_updated() {
         message_id: "m1".into(),
         session_id: SessionId::new("sess_x"),
         sent_at: OffsetDateTime::now_utc(),
-        payload: ServerEvent::SessionUpdated(SessionUpdatedPayload {
+        payload: ServerEvent::SessionUpdated(Box::new(SessionUpdatedPayload {
             status: Some(SessionStatus::Running),
             active_runway: Some("18".into()),
+            student_position: None,
+            emulated_neighbors: None,
             revision: 5,
-        }),
+        })),
     };
     let json = serde_json::to_string(&env).unwrap();
     let ev = atc_client::transport::ws::decode_envelope(&json).unwrap();

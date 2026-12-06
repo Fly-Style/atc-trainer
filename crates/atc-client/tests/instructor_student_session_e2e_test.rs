@@ -222,6 +222,7 @@ async fn instructor_and_student_sync_synthetic_scenario_and_render_matching_traf
         instructor_sector.airports[instructor_airport_idx]
             .ground_anchors()
             .unwrap(),
+        instructor_sector.atc_positions.clone(),
     )
     .unwrap()
     .await
@@ -511,6 +512,7 @@ async fn scenario_resolution_and_student_join_report_clear_errors_on_mismatch_an
         coast_sector.identity.clone(),
         Some(resolved),
         coast_sector.airports[airport_idx].ground_anchors().unwrap(),
+        coast_sector.atc_positions.clone(),
     )
     .unwrap()
     .await
