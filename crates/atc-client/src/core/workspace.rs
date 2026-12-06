@@ -274,25 +274,38 @@ impl WorkspaceState {
 
     #[must_use]
     pub fn active_runways(&self) -> Option<&ActiveRunways> {
+        static EMPTY: ActiveRunways = ActiveRunways::empty();
         self.joined_student()?;
-        self.role
-            .student_interaction()
-            .map(|interaction| &interaction.active_runways)
+        let interaction = self.role.student_interaction()?;
+        if !interaction.runways_seeded {
+            return None;
+        }
+        let airport = self.runway_picker_airport()?;
+        Some(
+            interaction
+                .active_runways_for(&airport.id)
+                .unwrap_or(&EMPTY),
+        )
     }
 
     #[must_use]
     pub fn sid_candidates_for_aircraft(&self, aircraft: &AircraftState) -> Vec<&SidProcedure> {
         let airport_sids = self
-            .airport()
+            .runway_picker_airport()
+            .or_else(|| self.airport())
             .map_or(&[][..], |airport| airport.sids.as_slice());
         match self.active_runways() {
             Some(active) => active.sid_candidates_for_aircraft(aircraft, airport_sids),
-            None => ActiveRunways::default().sid_candidates_for_aircraft(aircraft, airport_sids),
+            None => ActiveRunways::empty().sid_candidates_for_aircraft(aircraft, airport_sids),
         }
     }
 
     pub(crate) fn airport(&self) -> Option<&Airport> {
         self.sector.as_ref()?.1.airports.get(self.selected)
+    }
+
+    pub(crate) fn runway_picker_airport(&self) -> Option<&Airport> {
+        runway_picker_airport(self.sector.as_ref(), self.selected, self.session.as_deref())
     }
 
     pub(crate) fn traffic(&self) -> Option<TrafficSource> {
@@ -472,10 +485,19 @@ impl WorkspaceState {
                 transition.changed = true;
             }
             Intent::ToggleRunwayPicker => {
-                if self.joined_student().is_some() {
+                if self.joined_student().is_some()
+                    && runway_picker_airport(
+                        self.sector.as_ref(),
+                        self.selected,
+                        self.session.as_deref(),
+                    )
+                    .is_some()
+                {
                     if let Some(student) = self.role.student_interaction_mut() {
-                        student.runway_picker_open = !student.runway_picker_open;
-                        transition.changed = true;
+                        if student.runways_seeded {
+                            student.runway_picker_open = !student.runway_picker_open;
+                            transition.changed = true;
+                        }
                     }
                 }
             }
@@ -489,14 +511,18 @@ impl WorkspaceState {
             }
             Intent::ToggleActiveRunway { runway, kind } => {
                 if self.joined_student().is_some() {
-                    let airport_runways = self
-                        .sector
-                        .as_ref()
-                        .and_then(|(_, sector)| sector.airports.get(self.selected))
-                        .map_or(&[][..], |airport| airport.runways.as_slice());
-                    if let Some(student) = self.role.student_interaction_mut() {
-                        transition.changed =
-                            student.active_runways.toggle(&runway, kind, airport_runways);
+                    if let Some(airport) = runway_picker_airport(
+                        self.sector.as_ref(),
+                        self.selected,
+                        self.session.as_deref(),
+                    ) {
+                        if let Some(student) = self.role.student_interaction_mut() {
+                            if student.runways_seeded {
+                                transition.changed = student
+                                    .active_runways_mut_for(&airport.id)
+                                    .toggle(&runway, kind, &airport.runways);
+                            }
+                        }
                     }
                 }
             }
@@ -890,16 +916,21 @@ impl WorkspaceState {
                         }
                     }
                 }
-                let airport_runways = self
-                    .sector
-                    .as_ref()
-                    .and_then(|(_, sector)| sector.airports.get(self.selected))
-                    .map_or(&[][..], |airport| airport.runways.as_slice());
-                if let Some(student) = self.role.student_interaction_mut() {
-                    if !student.runways_seeded {
-                        student.active_runways =
-                            ActiveRunways::from_session_runway(&active_runway, airport_runways);
-                        student.runways_seeded = true;
+                if let Some(picker_airport) = runway_picker_airport(
+                    self.sector.as_ref(),
+                    self.selected,
+                    self.session.as_deref(),
+                ) {
+                    if let Some(student) = self.role.student_interaction_mut() {
+                        if !student.runways_seeded {
+                            student.seed_runways(
+                                &picker_airport.id,
+                                ActiveRunways::from_session_runway(
+                                    &active_runway,
+                                    &picker_airport.runways,
+                                ),
+                            );
+                        }
                     }
                 }
                 transition.changed = true;
@@ -1142,6 +1173,19 @@ impl Transition {
     fn push(&mut self, effect: WorkspaceEffect) {
         self.changed = true;
         self.effects.push(effect);
+    }
+}
+
+fn runway_picker_airport<'a>(
+    sector: Option<&'a (SharedString, Arc<Sector>)>,
+    selected: usize,
+    session: Option<&CachedSession>,
+) -> Option<&'a Airport> {
+    let (_, sector) = sector?;
+    if let Some(icao) = session.and_then(|session| session.state.airport_icao.as_deref()) {
+        sector.find_airport(icao).map(|(_, airport)| airport)
+    } else {
+        sector.airports.get(selected)
     }
 }
 

@@ -44,9 +44,38 @@ pub struct InstructorRoleState {
 
 #[derive(Debug, Default)]
 pub struct StudentInteraction {
-    pub active_runways: ActiveRunways,
+    active_runways_by_airport: Vec<(String, ActiveRunways)>,
     pub runways_seeded: bool,
     pub runway_picker_open: bool,
+}
+
+impl StudentInteraction {
+    #[must_use]
+    pub fn active_runways_for(&self, airport_id: &str) -> Option<&ActiveRunways> {
+        self.active_runways_by_airport
+            .iter()
+            .find(|(id, _)| id.eq_ignore_ascii_case(airport_id))
+            .map(|(_, runways)| runways)
+    }
+
+    pub fn active_runways_mut_for(&mut self, airport_id: &str) -> &mut ActiveRunways {
+        if let Some(index) = self
+            .active_runways_by_airport
+            .iter()
+            .position(|(id, _)| id.eq_ignore_ascii_case(airport_id))
+        {
+            return &mut self.active_runways_by_airport[index].1;
+        }
+        self.active_runways_by_airport
+            .push((airport_id.to_owned(), ActiveRunways::empty()));
+        let last = self.active_runways_by_airport.len() - 1;
+        &mut self.active_runways_by_airport[last].1
+    }
+
+    pub fn seed_runways(&mut self, airport_id: &str, runways: ActiveRunways) {
+        *self.active_runways_mut_for(airport_id) = runways;
+        self.runways_seeded = true;
+    }
 }
 
 #[derive(Debug)]

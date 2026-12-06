@@ -26,6 +26,15 @@ pub struct ActiveRunways {
 }
 
 impl ActiveRunways {
+    /// Returns an empty set of active runways.
+    #[must_use]
+    pub const fn empty() -> Self {
+        Self {
+            dep_runways: Vec::new(),
+            arr_runways: Vec::new(),
+        }
+    }
+
     /// Seeds both `DEP` and `ARR` active runway sets from a session's `active_runway` string.
     ///
     /// Supports single (`"36R"`) and delimited (`"36R, 36L"`, `"36R/36L"`) runway lists.
@@ -134,6 +143,9 @@ impl ActiveRunways {
 
     /// Returns candidate SIDs for `aircraft` filtered by its `assigned_runway`, falling back
     /// to the student's active `DEP` runways when no runway is assigned yet.
+    ///
+    /// When `aircraft` has no `assigned_runway` and no `DEP` runways are active, returns an empty
+    /// list (matching [`Self::active_sid_count`] == `0`).
     #[must_use]
     pub fn sid_candidates_for_aircraft<'a>(
         &self,
@@ -148,6 +160,8 @@ impl ActiveRunways {
             .filter(|runway| !runway.is_empty())
         {
             candidate_sids(&[assigned], &aircraft.flight_plan.route, airport_sids)
+        } else if self.dep_runways.is_empty() {
+            Vec::new()
         } else {
             candidate_sids(&self.dep_runways, &aircraft.flight_plan.route, airport_sids)
         }
@@ -573,5 +587,26 @@ mod tests {
         assert_eq!(assigned_sids, vec!["BASO1D"]);
         assert_eq!(assigned.student.assigned_runway.as_deref(), Some("18L"));
         assert_eq!(unassigned.student.assigned_runway, None);
+
+        // Clearing every DEP runway returns zero fallback SIDs (matching active_sid_count == 0)
+        // while keeping lists::candidate_sids unrestricted for empty slices.
+        active.toggle("36R", RunwayUse::Dep, &runways);
+        active.toggle("36L", RunwayUse::Dep, &runways);
+        assert_eq!(active.active_sid_count(&sids), 0);
+        assert!(active
+            .sid_candidates_for_aircraft(&unassigned, &sids)
+            .is_empty());
+        assert_eq!(
+            active
+                .sid_candidates_for_aircraft(&assigned, &sids)
+                .into_iter()
+                .map(|sid| sid.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["BASO1D"]
+        );
+        assert_eq!(
+            candidate_sids::<&str>(&[], "BASOR M857 GERVI", &sids).len(),
+            sids.len()
+        );
     }
 }

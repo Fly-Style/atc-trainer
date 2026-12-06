@@ -171,14 +171,20 @@ impl<'a> WorkspaceViewModel<'a> {
             state.anchor_error.clone()
         });
         let can_join = state.can_join();
-        let student_interaction = student.and_then(|_| state.role().student_interaction());
-        let runway_button = student_interaction.zip(airport).map(|(interaction, _)| {
-            runway_button_props(&interaction.active_runways, interaction.runway_picker_open)
-        });
+        let student_interaction = student
+            .and_then(|_| state.role().student_interaction())
+            .filter(|interaction| interaction.runways_seeded);
+        let picker_airport = state.runway_picker_airport();
+        let active_runways = state.active_runways();
+        let runway_button = student_interaction
+            .zip(active_runways)
+            .map(|(interaction, active)| {
+                runway_button_props(active, interaction.runway_picker_open)
+            });
         let runway_picker = student_interaction
             .filter(|interaction| interaction.runway_picker_open)
-            .zip(airport)
-            .map(|(interaction, airport)| runway_picker_props(airport, &interaction.active_runways));
+            .zip(picker_airport.zip(active_runways))
+            .map(|(_, (picker_airport, active))| runway_picker_props(picker_airport, active));
         Self {
             error,
             screen: ScreenViewModel::Workspace(MapWorkspaceViewModel {
@@ -423,10 +429,12 @@ mod tests {
             sector,
         };
         use atc_shared::{
-            ids::{PositionId, SessionId, StudentToken},
-            protocol::JoinStudentResponse,
+            ids::{PositionId, SessionHash, SessionId, StudentToken},
+            protocol::{JoinStudentResponse, ServerEvent},
             role::StudentPositionType,
+            session::{SessionState, SessionStatus},
         };
+        use time::OffsetDateTime;
 
         let dir = tempfile::tempdir().unwrap();
         let manifest = dir.path().join("UKBU.isc");
@@ -471,25 +479,63 @@ mod tests {
                 session_id: SessionId::new("sess_1"),
                 position_id: PositionId::new("pos_1"),
                 position_type: StudentPositionType::Gnd,
-                sector_id,
+                sector_id: sector_id.clone(),
                 sector_name: "UKBU".into(),
                 airport_icao: Some("UKBB".into()),
             })),
         });
+
+        // Before the initial WebSocket snapshot seeds active runways, the picker stays hidden
+        // and pre-snapshot edits cannot be accepted and then overwritten.
+        let pre_seed_vm = WorkspaceViewModel::project(&workspace, Bounds::default());
+        let ScreenViewModel::Workspace(pre_seed_ws) = pre_seed_vm.screen else {
+            panic!("expected student workspace");
+        };
+        assert!(pre_seed_ws.toolbar.runway_button.is_none());
+        assert!(pre_seed_ws.toolbar.runway_picker.is_none());
+        assert!(!workspace.apply(WorkspaceIntent::ToggleRunwayPicker).changed);
+        assert!(
+            !workspace
+                .apply(WorkspaceIntent::ToggleActiveRunway {
+                    runway: "18L".into(),
+                    kind: RunwayUse::Dep,
+                })
+                .changed
+        );
+
+        workspace.apply(WorkspaceIntent::ServerEventReceived(Box::new(
+            ServerEvent::SessionState(Box::new(SessionState {
+                session_id: SessionId::new("sess_1"),
+                name: "Test".into(),
+                session_hash: SessionHash::new("join-X"),
+                status: SessionStatus::Running,
+                sector_id,
+                sector_name: "UKBU".into(),
+                airport_icao: Some("UKBB".into()),
+                student_position: None,
+                trainers: Vec::new(),
+                aircraft: Vec::new(),
+                active_runway: "36R".into(),
+                metar: String::new(),
+                server_time: OffsetDateTime::now_utc(),
+                revision: 1,
+            })),
+        )));
 
         let closed_vm = WorkspaceViewModel::project(&workspace, Bounds::default());
         let ScreenViewModel::Workspace(closed_ws) = closed_vm.screen else {
             panic!("expected student workspace");
         };
         let button = closed_ws.toolbar.runway_button.unwrap();
-        assert_eq!(button.label.as_ref(), "RWY: None ▾");
+        assert_eq!(button.label.as_ref(), "RWY: 36R ▾");
         assert!(!button.open);
+        assert!(button.has_active);
         assert!(closed_ws.toolbar.runway_picker.is_none());
 
         workspace.apply(WorkspaceIntent::ToggleRunwayPicker);
         workspace.apply(WorkspaceIntent::ToggleActiveRunway {
             runway: "36R".into(),
-            kind: RunwayUse::Dep,
+            kind: RunwayUse::Arr,
         });
         let open_vm = WorkspaceViewModel::project(&workspace, Bounds::default());
         let ScreenViewModel::Workspace(open_ws) = open_vm.screen else {

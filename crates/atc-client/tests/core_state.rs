@@ -812,4 +812,140 @@ fn student_runway_picker_seeds_locally_toggles_without_server_effects_and_update
             .apply(WorkspaceIntent::DismissRunwayPicker)
             .changed
     );
+
+    // Clearing every DEP runway empties fallback SID candidates for unassigned departures
+    // while preserving explicit assigned_runway filtering.
+    workspace.apply(WorkspaceIntent::ToggleActiveRunway {
+        runway: "36R".into(),
+        kind: RunwayUse::Dep,
+    });
+    workspace.apply(WorkspaceIntent::ToggleActiveRunway {
+        runway: "36L".into(),
+        kind: RunwayUse::Dep,
+    });
+    assert!(workspace.sid_candidates_for_aircraft(&unassigned).is_empty());
+    assert_eq!(
+        workspace
+            .sid_candidates_for_aircraft(&assigned)
+            .into_iter()
+            .map(|sid| sid.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["BASO1D"]
+    );
+}
+
+#[test]
+fn student_runway_picker_isolates_airports_and_waits_for_initial_snapshot_seed() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = dir.path().join("MULTI.isc");
+    let include = dir.path().join("Include");
+    std::fs::create_dir(&include).unwrap();
+    std::fs::write(
+        &manifest,
+        concat!(
+            "[GEO]\n",
+            "F;ukbb.geo\n",
+            "F;zzbb.geo\n",
+            "[RUNWAY]\n",
+            "UKBB;18L;36R;410;422;183;003;N050.21.37.940;E030.54.23.300;N050.19.28.630;E030.54.13.800;\n",
+            "ZZBB;09;27;300;300;090;270;N049.00.00.000;E031.00.00.000;N049.00.00.000;E031.02.00.000;\n",
+        ),
+    )
+    .unwrap();
+    std::fs::write(include.join("ukbb.geo"), "50.34;30.89;50.35;30.90;RUNWAY;\n").unwrap();
+    std::fs::write(include.join("zzbb.geo"), "49.00;31.00;49.01;31.02;RUNWAY;\n").unwrap();
+
+    // Case 1: Unbound two-airport session (airport_icao = None) isolates selections per airport
+    // and rejects pre-snapshot edits before initial seed.
+    let sector = sector::load(&manifest).unwrap();
+    let sector_id = sector.identity.sector_id.clone();
+    let mut unbound = WorkspaceState::new(WorkspaceConfig::default());
+    open_sector(&mut unbound, sector);
+    unbound.apply(WorkspaceIntent::ShowJoinForm);
+    unbound.apply(WorkspaceIntent::SubmitJoin {
+        address_result: Ok("http://127.0.0.1:8080".into()),
+        raw_invitation: "join-X".into(),
+    });
+    unbound.apply(WorkspaceIntent::JoinCompleted {
+        address: "http://127.0.0.1:8080".into(),
+        result: Ok(Box::new(JoinStudentResponse {
+            student_token: StudentToken::new("stu_1"),
+            session_id: SessionId::new("sess_unbound"),
+            position_id: PositionId::new("pos_1"),
+            position_type: StudentPositionType::Gnd,
+            sector_id: sector_id.clone(),
+            sector_name: "MULTI".into(),
+            airport_icao: None,
+        })),
+    });
+
+    // Delayed snapshot: pre-seed toggles are ignored so the initial seed cannot erase user picks.
+    assert!(unbound.active_runways().is_none());
+    assert!(!unbound.apply(WorkspaceIntent::ToggleRunwayPicker).changed);
+    assert!(
+        !unbound
+            .apply(WorkspaceIntent::ToggleActiveRunway {
+                runway: "18L".into(),
+                kind: RunwayUse::Dep,
+            })
+            .changed
+    );
+
+    let mut snap = empty_snapshot();
+    snap.airport_icao = None;
+    snap.active_runway = "36R".into();
+    unbound.apply(WorkspaceIntent::ServerEventReceived(Box::new(
+        ServerEvent::SessionState(Box::new(snap)),
+    )));
+    assert_eq!(unbound.active_runways().unwrap().dep_runways(), &["36R"]);
+
+    // Switch sidebar to ZZBB, enable 09 there, then return to UKBB: 09 must not leak to UKBB.
+    unbound.apply(WorkspaceIntent::SelectAirport(1));
+    assert!(unbound.active_runways().unwrap().dep_runways().is_empty());
+    assert!(
+        unbound
+            .apply(WorkspaceIntent::ToggleActiveRunway {
+                runway: "09".into(),
+                kind: RunwayUse::Dep,
+            })
+            .changed
+    );
+    assert_eq!(unbound.active_runways().unwrap().dep_runways(), &["09"]);
+
+    unbound.apply(WorkspaceIntent::SelectAirport(0));
+    assert_eq!(unbound.active_runways().unwrap().dep_runways(), &["36R"]);
+    assert_eq!(unbound.active_runways().unwrap().arr_runways(), &["36R"]);
+
+    // Case 2: Session bound to UKBB (airport_icao = Some("UKBB")) keeps the picker bound to UKBB
+    // even if another airport is clicked in the sidebar.
+    let sector = sector::load(&manifest).unwrap();
+    let mut bound = WorkspaceState::new(WorkspaceConfig::default());
+    open_sector(&mut bound, sector);
+    bound.apply(WorkspaceIntent::ShowJoinForm);
+    bound.apply(WorkspaceIntent::SubmitJoin {
+        address_result: Ok("http://127.0.0.1:8080".into()),
+        raw_invitation: "join-X".into(),
+    });
+    bound.apply(WorkspaceIntent::JoinCompleted {
+        address: "http://127.0.0.1:8080".into(),
+        result: Ok(Box::new(JoinStudentResponse {
+            student_token: StudentToken::new("stu_2"),
+            session_id: SessionId::new("sess_bound"),
+            position_id: PositionId::new("pos_2"),
+            position_type: StudentPositionType::Gnd,
+            sector_id,
+            sector_name: "MULTI".into(),
+            airport_icao: Some("UKBB".into()),
+        })),
+    });
+
+    let mut bound_snap = empty_snapshot();
+    bound_snap.airport_icao = Some("UKBB".into());
+    bound_snap.active_runway = "36R".into();
+    bound.apply(WorkspaceIntent::ServerEventReceived(Box::new(
+        ServerEvent::SessionState(Box::new(bound_snap)),
+    )));
+    bound.apply(WorkspaceIntent::SelectAirport(1));
+    assert_eq!(bound.active_runways().unwrap().dep_runways(), &["36R"]);
+    assert_eq!(bound.active_runways().unwrap().arr_runways(), &["36R"]);
 }
