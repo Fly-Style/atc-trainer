@@ -177,6 +177,7 @@ fn map_canvas(
     let selected_aircraft = props.selected_aircraft.cloned();
     let selected_route = props.selected_route.take();
     let traffic_source = props.traffic.take();
+    let visibility = props.visibility;
     let has_overlay = props.has_overlay;
     canvas(
         move |bounds, window, _| {
@@ -220,7 +221,8 @@ fn map_canvas(
                         scenario.aircraft.as_slice(),
                     ),
                 };
-                let traffic = traffic::build_render_items(required_airport, airport, aircraft);
+                let traffic =
+                    traffic::build_render_items(required_airport, airport, aircraft, visibility);
                 aircraft::paint_aircraft(
                     traffic,
                     &mut layout,

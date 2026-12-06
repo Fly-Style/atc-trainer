@@ -293,6 +293,7 @@ status = "pushback"
                 cached.state.airport_icao.as_deref(),
                 airport,
                 &cached.state.aircraft,
+                crate::core::visibility::AircraftVisibilityPolicy::all(),
             )
             .collect();
             assert_eq!(items.len(), 2);

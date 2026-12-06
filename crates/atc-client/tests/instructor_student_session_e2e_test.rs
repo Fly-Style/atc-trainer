@@ -282,6 +282,8 @@ async fn instructor_and_student_sync_synthetic_scenario_and_render_matching_traf
     assert_eq!(student_airport_idx, 1);
 
     // 5. Traffic projection, airport filtering, 2-line labels, and colors match on both sides.
+    let instructor_visibility = atc_client::core::visibility::AircraftVisibilityPolicy::all();
+    let student_visibility = atc_client::core::visibility::AircraftVisibilityPolicy::surface();
     let instructor_other_airport = &instructor_sector.airports[0];
     let student_other_airport = &student_sector.airports[0];
     assert_eq!(
@@ -289,6 +291,7 @@ async fn instructor_and_student_sync_synthetic_scenario_and_render_matching_traf
             instructor_session.state.airport_icao.as_deref(),
             instructor_other_airport,
             &instructor_session.state.aircraft,
+            instructor_visibility,
         )
         .count(),
         0
@@ -298,6 +301,7 @@ async fn instructor_and_student_sync_synthetic_scenario_and_render_matching_traf
             student_session.state.airport_icao.as_deref(),
             student_other_airport,
             &student_session.state.aircraft,
+            student_visibility,
         )
         .count(),
         0
@@ -308,12 +312,14 @@ async fn instructor_and_student_sync_synthetic_scenario_and_render_matching_traf
         instructor_session.state.airport_icao.as_deref(),
         instructor_airport,
         &instructor_session.state.aircraft,
+        instructor_visibility,
     )
     .collect();
     let student_items: Vec<_> = traffic::build_render_items(
         student_session.state.airport_icao.as_deref(),
         student_airport,
         &student_session.state.aircraft,
+        student_visibility,
     )
     .collect();
 

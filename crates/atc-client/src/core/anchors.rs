@@ -415,9 +415,14 @@ mod tests {
         .unwrap();
         scenario.aircraft.truncate(1);
         let (_, resolved) = sector.resolve_scenario(&scenario).unwrap();
-        let item = traffic::build_render_items(Some("UKBB"), airport, &resolved.aircraft)
-            .next()
-            .expect("student session still produces aircraft render items");
+        let item = traffic::build_render_items(
+            Some("UKBB"),
+            airport,
+            &resolved.aircraft,
+            crate::core::visibility::AircraftVisibilityPolicy::surface(),
+        )
+        .next()
+        .expect("student session still produces aircraft render items");
         assert_eq!(item.aircraft_model(), atc_shared::AircraftModel::B737);
 
         let admission = JoinStudentResponse {
