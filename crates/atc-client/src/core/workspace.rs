@@ -18,12 +18,13 @@ use super::{
     pushback::OutsideClickButton,
     role::{
         ClientRole, HostedInvitation, HostingState, InstructorInteraction, InstructorRoleState,
-        PendingOp, StudentRoleState,
+        PendingOp, StudentInteraction, StudentRoleState,
     },
+    runways::{ActiveRunways, RunwayUse},
     session::{matches_sector, session_summary, CachedSession, StreamState},
     traffic::TrafficSource,
 };
-use crate::sector::{Airport, Sector};
+use crate::sector::{Airport, Sector, SidProcedure};
 
 #[derive(Debug, Default)]
 pub struct WorkspaceConfig {
@@ -161,6 +162,12 @@ pub enum WorkspaceIntent {
     DismissAircraftMenu,
     ChooseAircraftMenuAction(MenuAction),
     ControlPanelAction(ControlPanelAction),
+    ToggleRunwayPicker,
+    DismissRunwayPicker,
+    ToggleActiveRunway {
+        runway: SharedString,
+        kind: RunwayUse,
+    },
     Key(KeyCommand, Bounds<Pixels>),
 }
 
@@ -263,6 +270,25 @@ impl WorkspaceState {
             self.sector.as_ref().map(|(_, sector)| &sector.identity),
         )
         .then_some(admission)
+    }
+
+    #[must_use]
+    pub fn active_runways(&self) -> Option<&ActiveRunways> {
+        self.joined_student()?;
+        self.role
+            .student_interaction()
+            .map(|interaction| &interaction.active_runways)
+    }
+
+    #[must_use]
+    pub fn sid_candidates_for_aircraft(&self, aircraft: &AircraftState) -> Vec<&SidProcedure> {
+        let airport_sids = self
+            .airport()
+            .map_or(&[][..], |airport| airport.sids.as_slice());
+        match self.active_runways() {
+            Some(active) => active.sid_candidates_for_aircraft(aircraft, airport_sids),
+            None => ActiveRunways::default().sid_candidates_for_aircraft(aircraft, airport_sids),
+        }
     }
 
     pub(crate) fn airport(&self) -> Option<&Airport> {
@@ -445,6 +471,35 @@ impl WorkspaceState {
                 self.error = Some(error.into());
                 transition.changed = true;
             }
+            Intent::ToggleRunwayPicker => {
+                if self.joined_student().is_some() {
+                    if let Some(student) = self.role.student_interaction_mut() {
+                        student.runway_picker_open = !student.runway_picker_open;
+                        transition.changed = true;
+                    }
+                }
+            }
+            Intent::DismissRunwayPicker => {
+                if let Some(student) = self.role.student_interaction_mut() {
+                    if student.runway_picker_open {
+                        student.runway_picker_open = false;
+                        transition.changed = true;
+                    }
+                }
+            }
+            Intent::ToggleActiveRunway { runway, kind } => {
+                if self.joined_student().is_some() {
+                    let airport_runways = self
+                        .sector
+                        .as_ref()
+                        .and_then(|(_, sector)| sector.airports.get(self.selected))
+                        .map_or(&[][..], |airport| airport.runways.as_slice());
+                    if let Some(student) = self.role.student_interaction_mut() {
+                        transition.changed =
+                            student.active_runways.toggle(&runway, kind, airport_runways);
+                    }
+                }
+            }
             Intent::Key(key, map) => return self.apply_key(key, map),
             command => self.interact(command, &mut transition),
         }
@@ -554,6 +609,7 @@ impl WorkspaceState {
                 self.role = ClientRole::Student(StudentRoleState::Admitted {
                     address,
                     admission: *admission,
+                    interaction: StudentInteraction::default(),
                 });
                 transition.push(WorkspaceEffect::CloseJoinFormInputs);
                 transition.push(WorkspaceEffect::FocusWorkspace);
@@ -598,6 +654,8 @@ impl WorkspaceState {
         if self.selected != index {
             if let Some(instructor) = self.role.instructor_mut() {
                 instructor.interaction = InstructorInteraction::default();
+            } else if let Some(student) = self.role.student_interaction_mut() {
+                student.runway_picker_open = false;
             }
         }
         self.selected = index;
@@ -752,7 +810,10 @@ impl WorkspaceState {
         if self.stream != StreamState::Disconnected || self.joined_student().is_none() {
             return;
         }
-        if let ClientRole::Student(StudentRoleState::Admitted { address, admission }) = &self.role {
+        if let ClientRole::Student(StudentRoleState::Admitted {
+            address, admission, ..
+        }) = &self.role
+        {
             self.connect(
                 address.clone(),
                 admission.student_token.as_str().to_owned(),
@@ -805,6 +866,7 @@ impl WorkspaceState {
         match event {
             ServerEvent::SessionState(snapshot) => {
                 let airport = snapshot.airport_icao.clone();
+                let active_runway = snapshot.active_runway.clone();
                 if let Some(instructor) = self.role.instructor_mut() {
                     instructor.interaction.clear_pending_route();
                     instructor.interaction.retain_selection(&snapshot.aircraft);
@@ -826,6 +888,18 @@ impl WorkspaceState {
                                 .into(),
                             );
                         }
+                    }
+                }
+                let airport_runways = self
+                    .sector
+                    .as_ref()
+                    .and_then(|(_, sector)| sector.airports.get(self.selected))
+                    .map_or(&[][..], |airport| airport.runways.as_slice());
+                if let Some(student) = self.role.student_interaction_mut() {
+                    if !student.runways_seeded {
+                        student.active_runways =
+                            ActiveRunways::from_session_runway(&active_runway, airport_runways);
+                        student.runways_seeded = true;
                     }
                 }
                 transition.changed = true;
@@ -1036,6 +1110,11 @@ impl WorkspaceState {
                     || interaction.cancel_route_picking()
                     || interaction.menu_anchor.take().is_some()
                     || interaction.select(None);
+            } else if let Some(student) = self.role.student_interaction_mut() {
+                if student.runway_picker_open {
+                    student.runway_picker_open = false;
+                    transition.changed = true;
+                }
             } else {
                 self.close_join_form(&mut transition);
             }

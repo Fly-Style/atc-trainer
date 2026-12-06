@@ -2,6 +2,7 @@ use atc_client::{
     core::{
         context_menu::MenuAction,
         role::{ClientRole, HostingState, InteractionMode, PendingOp, StudentRoleState},
+        runways::RunwayUse,
         session::StreamState,
         workspace::{
             FileKind, KeyCommand, Transition, WorkspaceConfig, WorkspaceEffect, WorkspaceIntent,
@@ -662,5 +663,153 @@ fn route_picking_workflow_handles_live_edits_escape_and_state_transitions() {
     assert_eq!(
         interaction(&workspace),
         (InteractionMode::Idle, Some(AircraftId::new("ac2")))
+    );
+}
+
+#[test]
+fn student_runway_picker_seeds_locally_toggles_without_server_effects_and_updates_sid_filter() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = dir.path().join("UKBU.isc");
+    let include = dir.path().join("Include");
+    std::fs::create_dir(&include).unwrap();
+    std::fs::write(
+        &manifest,
+        "[GEO]\nF;ukbb.geo\n[RUNWAY]\nUKBB;18L;36R;410;422;183;003;N050.21.37.940;E030.54.23.300;N050.19.28.630;E030.54.13.800;\nUKBB;18R;36L;419;404;183;003;N050.21.07.680;E030.52.53.730;N050.19.14.540;E030.52.45.540;\n",
+    )
+    .unwrap();
+    std::fs::write(
+        include.join("ukbb.geo"),
+        "50.34;30.89;50.35;30.90;RUNWAY;\n",
+    )
+    .unwrap();
+    std::fs::write(
+        include.join("ukbb.sid"),
+        concat!(
+            "UKBB;36R;BASO1R;BASOR;BASOR;\n",
+            "UKBB;36R;KAFE1R;KAFEL;KAFEL;\n",
+            "UKBB;36L;BASO1L;BASOR;BASOR;\n",
+            "UKBB;18L;BASO1D;BASOR;BASOR;\n",
+        ),
+    )
+    .unwrap();
+    let sector = sector::load(&manifest).unwrap();
+    let sector_id = sector.identity.sector_id.clone();
+
+    let mut workspace = WorkspaceState::new(WorkspaceConfig::default());
+    open_sector(&mut workspace, sector);
+
+    // Instructor never has local active runways and ignores runway picker intents.
+    assert!(workspace.active_runways().is_none());
+    let instructor_toggle = workspace.apply(WorkspaceIntent::ToggleRunwayPicker);
+    assert!(!instructor_toggle.changed && instructor_toggle.effects.is_empty());
+
+    // Student joins the session with matching sector.
+    workspace.apply(WorkspaceIntent::ShowJoinForm);
+    workspace.apply(WorkspaceIntent::SubmitJoin {
+        address_result: Ok("http://127.0.0.1:8080".into()),
+        raw_invitation: "join-X".into(),
+    });
+    workspace.apply(WorkspaceIntent::JoinCompleted {
+        address: "http://127.0.0.1:8080".into(),
+        result: Ok(Box::new(JoinStudentResponse {
+            student_token: StudentToken::new("stu_1"),
+            session_id: SessionId::new("sess_abc"),
+            position_id: PositionId::new("pos_1"),
+            position_type: StudentPositionType::Gnd,
+            sector_id,
+            sector_name: "UKBU".into(),
+            airport_icao: Some("UKBB".into()),
+        })),
+    });
+
+    let mut unassigned = sample_aircraft("ac_unassigned", 30.89, 50.34);
+    unassigned.flight_plan.route = "BASOR L984 SUI".into();
+    unassigned.student.assigned_runway = None;
+    let mut assigned = sample_aircraft("ac_assigned", 30.90, 50.35);
+    assigned.flight_plan.route = "BASOR L984 SUI".into();
+    assigned.student.assigned_runway = Some("18L".into());
+
+    let mut snapshot = empty_snapshot();
+    snapshot.airport_icao = Some("UKBB".into());
+    snapshot.active_runway = "36R".into();
+    snapshot.aircraft = vec![unassigned.clone(), assigned.clone()];
+    let snap_transition = workspace.apply(WorkspaceIntent::ServerEventReceived(Box::new(
+        ServerEvent::SessionState(Box::new(snapshot.clone())),
+    )));
+    assert!(snap_transition.changed);
+    assert!(snap_transition.effects.is_empty());
+
+    // Seeded locally from SessionState.active_runway without mutating aircraft.
+    let active = workspace.active_runways().unwrap();
+    assert_eq!(active.dep_runways(), &["36R"]);
+    assert_eq!(active.arr_runways(), &["36R"]);
+    assert_eq!(active.summary_label(), "RWY: 36R ▾");
+
+    let initial_sids: Vec<&str> = workspace
+        .sid_candidates_for_aircraft(&unassigned)
+        .into_iter()
+        .map(|sid| sid.name.as_str())
+        .collect();
+    assert_eq!(initial_sids, vec!["BASO1R", "KAFE1R"]);
+
+    // Opening popover and toggling 36L DEP & ARR emits zero server effects.
+    let open = workspace.apply(WorkspaceIntent::ToggleRunwayPicker);
+    assert!(open.changed && open.effects.is_empty());
+    let add_dep = workspace.apply(WorkspaceIntent::ToggleActiveRunway {
+        runway: "36L".into(),
+        kind: RunwayUse::Dep,
+    });
+    assert!(add_dep.changed && add_dep.effects.is_empty());
+    let add_arr = workspace.apply(WorkspaceIntent::ToggleActiveRunway {
+        runway: "36L".into(),
+        kind: RunwayUse::Arr,
+    });
+    assert!(add_arr.changed && add_arr.effects.is_empty());
+
+    let active = workspace.active_runways().unwrap();
+    assert_eq!(active.summary_label(), "RWY: D 36R,36L · A 36R,36L ▾");
+
+    // Unassigned aircraft SID fallback immediately reflects active DEP runways;
+    // assigned aircraft remains filtered by its own assigned_runway and is never mutated.
+    let updated_sids: Vec<&str> = workspace
+        .sid_candidates_for_aircraft(&unassigned)
+        .into_iter()
+        .map(|sid| sid.name.as_str())
+        .collect();
+    assert_eq!(updated_sids, vec!["BASO1R", "BASO1L", "KAFE1R"]);
+    let assigned_sids: Vec<&str> = workspace
+        .sid_candidates_for_aircraft(&assigned)
+        .into_iter()
+        .map(|sid| sid.name.as_str())
+        .collect();
+    assert_eq!(assigned_sids, vec!["BASO1D"]);
+    assert_eq!(assigned.student.assigned_runway.as_deref(), Some("18L"));
+
+    // Subsequent SessionState snapshots preserve the student's local runway toggles.
+    workspace.apply(WorkspaceIntent::ServerEventReceived(Box::new(
+        ServerEvent::SessionState(Box::new(snapshot)),
+    )));
+    assert_eq!(
+        workspace.active_runways().unwrap().summary_label(),
+        "RWY: D 36R,36L · A 36R,36L ▾"
+    );
+
+    // Escape dismisses the open runway popover cleanly.
+    let esc = workspace.apply(WorkspaceIntent::Key(KeyCommand::Escape, Bounds::default()));
+    assert!(esc.changed && esc.effects.is_empty());
+    let second_esc = workspace.apply(WorkspaceIntent::Key(KeyCommand::Escape, Bounds::default()));
+    assert!(!second_esc.changed && second_esc.effects.is_empty());
+
+    // DismissRunwayPicker is idempotent when closed and closes when open.
+    assert!(
+        !workspace
+            .apply(WorkspaceIntent::DismissRunwayPicker)
+            .changed
+    );
+    assert!(workspace.apply(WorkspaceIntent::ToggleRunwayPicker).changed);
+    assert!(
+        workspace
+            .apply(WorkspaceIntent::DismissRunwayPicker)
+            .changed
     );
 }

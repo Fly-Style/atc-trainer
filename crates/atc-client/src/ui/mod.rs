@@ -5,12 +5,13 @@ use std::{
 
 use gpui::{
     div, prelude::*, App, Bounds, ClickEvent, Entity, EntityId, MouseButton, Pixels, Point,
-    ScrollHandle, Window,
+    ScrollHandle, SharedString, Window,
 };
 
 use crate::core::{
     context_menu::MenuAction,
     control_panel::ControlPanelAction,
+    runways::RunwayUse,
     traffic::TrafficLayout,
     view_model::{ScreenViewModel, WorkspaceViewModel},
 };
@@ -24,7 +25,7 @@ pub(crate) mod text_input;
 pub(crate) mod theme;
 mod toolbar;
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) enum UiEvent {
     OpenSector,
     LoadScenario,
@@ -70,6 +71,12 @@ pub(crate) enum UiEvent {
         position: Point<Pixels>,
         button: MouseButton,
     },
+    ToggleRunwayPicker,
+    DismissRunwayPicker,
+    ToggleActiveRunway {
+        runway: SharedString,
+        kind: RunwayUse,
+    },
 }
 
 type UiCallback = dyn Fn(UiEvent, &mut Window, &mut App);
@@ -88,7 +95,7 @@ impl UiDispatcher {
 
     fn callback(&self, event: UiEvent) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
         let dispatch = self.clone();
-        move |_, window, cx| dispatch.emit(event, window, cx)
+        move |_, window, cx| dispatch.emit(event.clone(), window, cx)
     }
 }
 

@@ -15,6 +15,7 @@ pub(crate) const ROUTE_AMBER: u32 = 0xff_c1_5c;
 pub(crate) const BUTTON_BG: u32 = 0x25_2a_2b;
 pub(crate) const BUTTON_HOVER: u32 = 0x34_3b_3b;
 pub(crate) const BUTTON_DISABLED: u32 = 0x1d_21_22;
+pub(crate) const PILL_CYAN_BG: u32 = 0x1b_33_3c;
 pub(crate) fn error_banner(error: SharedString) -> impl IntoElement {
     div()
         .flex_shrink_0()
