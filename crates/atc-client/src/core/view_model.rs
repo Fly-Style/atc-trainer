@@ -14,6 +14,7 @@ use super::{
     role::{ClientRole, HostingState, InteractionMode, StudentRoleState},
     route::{build_route_overlay, RouteOverlayModel},
     traffic::TrafficSource,
+    visibility::AircraftVisibilityPolicy,
     workspace::WorkspaceState,
 };
 
@@ -81,6 +82,7 @@ pub(crate) struct MapWorkspaceViewModel<'a> {
     pub camera: SectorCamera,
     pub anchor_paint: Option<AnchorPaintMode>,
     pub traffic: Option<TrafficSource>,
+    pub visibility: AircraftVisibilityPolicy,
     pub selected_aircraft: Option<&'a AircraftId>,
     pub selected_route: Option<RouteOverlayModel>,
     pub control_panel: Option<ControlPanelProps>,
@@ -138,6 +140,13 @@ impl<'a> WorkspaceViewModel<'a> {
             context_menu_props(interaction, selected_aircraft_state?, map)
         });
         let traffic = state.traffic();
+        let student_position_type = state
+            .session
+            .as_deref()
+            .and_then(|session| session.state.student_position.as_ref())
+            .map(|position| position.position_type)
+            .or_else(|| student.map(|admission| admission.position_type));
+        let visibility = AircraftVisibilityPolicy::for_role(state.role(), student_position_type);
         let required_airport = traffic.as_ref().and_then(TrafficSource::required_airport);
         let selected_route = interaction.and_then(|interaction| {
             build_route_overlay(
@@ -215,6 +224,7 @@ impl<'a> WorkspaceViewModel<'a> {
                     }
                 }),
                 traffic,
+                visibility,
                 selected_aircraft,
                 selected_route,
                 has_overlay: control_panel.is_some()

@@ -7,7 +7,10 @@ use atc_shared::{
 };
 use gpui::{point, px, size, Bounds, Pixels, Point, Size};
 
-use super::{session::CachedSession, silhouettes::SILHOUETTE_VERTEX_COUNT};
+use super::{
+    session::CachedSession, silhouettes::SILHOUETTE_VERTEX_COUNT,
+    visibility::AircraftVisibilityPolicy,
+};
 use crate::sector::{self, Airport};
 
 /// Typography, padding, and interaction constants for aircraft labels (both roles).
@@ -99,6 +102,7 @@ pub fn build_render_items<'a>(
     required_airport: Option<&str>,
     viewed_airport: &'a Airport,
     aircraft: &'a [AircraftState],
+    visibility: AircraftVisibilityPolicy,
 ) -> impl Iterator<Item = TrafficRenderItem<'a>> + 'a {
     let aircraft = if required_airport.is_none_or(|icao| sector::matches_icao(viewed_airport, icao))
     {
@@ -106,12 +110,15 @@ pub fn build_render_items<'a>(
     } else {
         &[]
     };
-    aircraft.iter().map(move |aircraft| TrafficRenderItem {
-        position_m: viewed_airport
-            .project_geo(aircraft.physical.lat_deg, aircraft.physical.lon_deg),
-        accent_rgb: control_color(aircraft.student.label_control),
-        aircraft,
-    })
+    aircraft
+        .iter()
+        .filter(move |aircraft| visibility.is_visible(aircraft))
+        .map(move |aircraft| TrafficRenderItem {
+            position_m: viewed_airport
+                .project_geo(aircraft.physical.lat_deg, aircraft.physical.lon_deg),
+            accent_rgb: control_color(aircraft.student.label_control),
+            aircraft,
+        })
 }
 
 /// Local per-client screen-space offsets for aircraft labels, keyed by [`AircraftId`].
@@ -525,6 +532,7 @@ mod tests {
 
     use atc_shared::{
         aircraft::{AircraftState, LabelControlState, StudentStatus},
+        ground::GroundState,
         ids::AircraftId,
         scenario::ScenarioFile,
     };
@@ -533,9 +541,9 @@ mod tests {
     use super::{
         build_render_items, clamp_label_offset, control_color, default_label_placement,
         hit_test_label, label_box_dimensions, leader_line_endpoints, placed_label_from_offset,
-        LabelDrag, LabelInteractionOutcome, LabelOffsetStore, RenderedAircraftLabel,
-        LABEL_DRAG_THRESHOLD_PX, LABEL_MAX_OFFSET_PX, LABEL_PRIMARY_FONT_PX,
-        LABEL_SECONDARY_FONT_PX,
+        AircraftVisibilityPolicy, LabelDrag, LabelInteractionOutcome, LabelOffsetStore,
+        RenderedAircraftLabel, LABEL_DRAG_THRESHOLD_PX, LABEL_MAX_OFFSET_PX,
+        LABEL_PRIMARY_FONT_PX, LABEL_SECONDARY_FONT_PX,
     };
     use crate::sector::{self, Sector};
 
@@ -583,9 +591,14 @@ mod tests {
         ] {
             aircraft[0].student.status = status;
             aircraft[0].student.assigned_runway = runway.map(str::to_owned);
-            let item = build_render_items(Some("UKBB"), airport, &aircraft)
-                .next()
-                .unwrap();
+            let item = build_render_items(
+                Some("UKBB"),
+                airport,
+                &aircraft,
+                AircraftVisibilityPolicy::all(),
+            )
+            .next()
+            .unwrap();
             let (first, second) = item.label_lines();
             assert_eq!(
                 (first.as_str(), second.as_str()),
@@ -618,10 +631,59 @@ mod tests {
         ] {
             airport.id = viewed.into();
             assert_eq!(
-                build_render_items(required, airport, &aircraft).count(),
+                build_render_items(required, airport, &aircraft, AircraftVisibilityPolicy::all())
+                    .count(),
                 expected
             );
         }
+    }
+
+    #[test]
+    fn build_render_items_hides_airborne_flight_aircraft_for_ground_visibility_policy() {
+        let sector = sector_with_stand();
+        let airport = &sector.airports[0];
+        let ground = stand_scenario(&sector).pop().unwrap();
+        let mut airborne = ground.clone();
+        airborne.aircraft_id = AircraftId::new("ac_flight");
+        airborne.callsign = "FLT999".into();
+        airborne.physical.ground_state = GroundState::Flight;
+        let traffic = [ground, airborne];
+
+        let ground_ids: Vec<_> = build_render_items(
+            Some("UKBB"),
+            airport,
+            &traffic,
+            AircraftVisibilityPolicy::surface(),
+        )
+        .map(|item| item.aircraft_id().clone())
+        .collect();
+        assert_eq!(ground_ids, vec![AircraftId::new("ac_001")]);
+
+        let instructor_ids: Vec<_> = build_render_items(
+            Some("UKBB"),
+            airport,
+            &traffic,
+            AircraftVisibilityPolicy::all(),
+        )
+        .map(|item| item.aircraft_id().clone())
+        .collect();
+        assert_eq!(
+            instructor_ids,
+            vec![AircraftId::new("ac_001"), AircraftId::new("ac_flight")]
+        );
+
+        let tower_ids: Vec<_> = build_render_items(
+            Some("UKBB"),
+            airport,
+            &traffic,
+            AircraftVisibilityPolicy::tower(),
+        )
+        .map(|item| item.aircraft_id().clone())
+        .collect();
+        assert_eq!(
+            tower_ids,
+            vec![AircraftId::new("ac_001"), AircraftId::new("ac_flight")]
+        );
     }
 
     #[test]
@@ -629,9 +691,14 @@ mod tests {
         let sector = sector_with_stand();
         let aircraft = stand_scenario(&sector);
         let airport = &sector.airports[0];
-        let item = build_render_items(Some("UKBB"), airport, &aircraft)
-            .next()
-            .unwrap();
+        let item = build_render_items(
+            Some("UKBB"),
+            airport,
+            &aircraft,
+            AircraftVisibilityPolicy::all(),
+        )
+        .next()
+        .unwrap();
 
         assert_eq!(item.position_m, airport.stands[0].position);
     }
