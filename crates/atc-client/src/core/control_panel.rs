@@ -442,6 +442,7 @@ mod tests {
                 sector_name: "UKBU".into(),
                 airport_icao: Some("UKBB".into()),
             },
+            interaction: Default::default(),
         })
     }
 

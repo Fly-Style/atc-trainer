@@ -11,6 +11,7 @@ pub mod control_panel;
 pub mod pushback;
 pub mod role;
 pub mod route;
+pub mod runways;
 pub mod workspace;
 
 pub(crate) mod view_model;

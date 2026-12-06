@@ -1,11 +1,16 @@
-use gpui::{div, prelude::*, px, rgb};
+use gpui::{deferred, div, prelude::*, px, rgb};
 
-use crate::core::view_model::{
-    HostBannerProps, ScenarioBarProps, StudentBannerProps, ToolbarProps,
+use crate::core::{
+    runways::{RunwayButtonProps, RunwayPickerProps},
+    view_model::{HostBannerProps, ScenarioBarProps, StudentBannerProps, ToolbarProps},
 };
 
 use super::{
-    theme::{toolbar_button, BORDER, MUTED, PANEL},
+    overlays::runway_picker::render_runway_picker,
+    theme::{
+        toolbar_button, ANCHOR_MAIN, BORDER, BUTTON_BG, BUTTON_HOVER, MUTED, PANEL, PILL_CYAN_BG,
+        TEXT,
+    },
     UiDispatcher, UiEvent,
 };
 
@@ -30,14 +35,23 @@ pub(super) fn render_toolbar(props: &ToolbarProps<'_>, dispatch: &UiDispatcher) 
             )
         })
         .when_some(props.file_name, |bar, name| {
+            let has_runway_button = props.runway_button.is_some();
             bar.child(
                 div()
-                    .flex_1()
+                    .when(!has_runway_button, |label| label.flex_1())
                     .min_w_0()
                     .truncate()
                     .text_color(rgb(MUTED))
                     .child(name.clone()),
             )
+            .when_some(props.runway_button.as_ref(), |bar, button| {
+                bar.child(render_runway_control(
+                    button,
+                    props.runway_picker.as_ref(),
+                    dispatch,
+                ))
+                .child(div().flex_1().min_w_0())
+            })
             .child(
                 toolbar_button("fit", "Fit Airport")
                     .on_click(dispatch.callback(UiEvent::FitAirport)),
@@ -120,4 +134,47 @@ pub(super) fn render_host_banner(
 
 pub(super) fn render_student_banner(props: &StudentBannerProps<'_>) -> gpui::Div {
     banner().text_color(rgb(MUTED)).child(props.summary.clone())
+}
+
+fn render_runway_control(
+    button: &RunwayButtonProps,
+    picker: Option<&RunwayPickerProps>,
+    dispatch: &UiDispatcher,
+) -> impl IntoElement {
+    let toggle_id = if button.open {
+        "runway-picker-toggle-open"
+    } else {
+        "runway-picker-toggle-closed"
+    };
+    let toggle = div()
+        .id(toggle_id)
+        .flex_shrink_0()
+        .px_2()
+        .py_1()
+        .rounded_sm()
+        .border_1()
+        .cursor_pointer()
+        .when(button.open || button.has_active, |el| {
+            el.bg(rgb(PILL_CYAN_BG))
+                .border_color(rgb(ANCHOR_MAIN))
+                .text_color(rgb(ANCHOR_MAIN))
+        })
+        .when(!(button.open || button.has_active), |el| {
+            el.bg(rgb(BUTTON_BG))
+                .border_color(rgb(BORDER))
+                .text_color(rgb(MUTED))
+                .hover(|style| style.bg(rgb(BUTTON_HOVER)).text_color(rgb(TEXT)))
+        })
+        .when(!button.open, |el| {
+            el.on_click(dispatch.callback(UiEvent::ToggleRunwayPicker))
+        })
+        .child(button.label.clone());
+
+    div()
+        .relative()
+        .flex_shrink_0()
+        .child(toggle)
+        .when_some(picker, |wrapper, props| {
+            wrapper.child(deferred(render_runway_picker(props, dispatch)).with_priority(1))
+        })
 }

@@ -8,7 +8,7 @@ use crate::{
     ui::{
         theme::{
             AIRCRAFT_SELECTED, ANCHOR_HOVERED, ANCHOR_MAIN, BORDER, BUTTON_BG, BUTTON_DISABLED,
-            BUTTON_HOVER, MUTED, PANEL, SELECTED, TEXT,
+            BUTTON_HOVER, MUTED, PANEL, PILL_CYAN_BG, SELECTED, TEXT,
         },
         UiDispatcher, UiEvent,
     },
@@ -21,7 +21,6 @@ const BUTTON_DISABLED_BORDER: u32 = 0x2a_2e_2f;
 const BUTTON_DISABLED_TEXT: u32 = 0x6c_75_73;
 const STOP_ACTIVE_BG: u32 = 0x3a_2e_19;
 const STOP_ACTIVE_HOVER_BG: u32 = 0x4a_3a_20;
-const PILL_CYAN_BG: u32 = 0x1b_33_3c;
 const PILL_MUTED_BG: u32 = 0x22_26_27;
 
 const fn pill_colors(tone: GroundStateTone) -> (u32, u32, u32) {

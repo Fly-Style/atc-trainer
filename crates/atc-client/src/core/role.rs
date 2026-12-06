@@ -8,7 +8,7 @@ use atc_shared::{
 };
 use gpui::{Pixels, Point, SharedString};
 
-use super::{pushback::PushbackTarget, route::PendingRouteEdit};
+use super::{pushback::PushbackTarget, route::PendingRouteEdit, runways::ActiveRunways};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PendingOp {
@@ -42,12 +42,49 @@ pub struct InstructorRoleState {
     pub scenario: Option<Arc<ResolvedScenario>>,
 }
 
+#[derive(Debug, Default)]
+pub struct StudentInteraction {
+    active_runways_by_airport: Vec<(String, ActiveRunways)>,
+    pub runways_seeded: bool,
+    pub runway_picker_open: bool,
+}
+
+impl StudentInteraction {
+    #[must_use]
+    pub fn active_runways_for(&self, airport_id: &str) -> Option<&ActiveRunways> {
+        self.active_runways_by_airport
+            .iter()
+            .find(|(id, _)| id.eq_ignore_ascii_case(airport_id))
+            .map(|(_, runways)| runways)
+    }
+
+    pub fn active_runways_mut_for(&mut self, airport_id: &str) -> &mut ActiveRunways {
+        if let Some(index) = self
+            .active_runways_by_airport
+            .iter()
+            .position(|(id, _)| id.eq_ignore_ascii_case(airport_id))
+        {
+            return &mut self.active_runways_by_airport[index].1;
+        }
+        self.active_runways_by_airport
+            .push((airport_id.to_owned(), ActiveRunways::empty()));
+        let last = self.active_runways_by_airport.len() - 1;
+        &mut self.active_runways_by_airport[last].1
+    }
+
+    pub fn seed_runways(&mut self, airport_id: &str, runways: ActiveRunways) {
+        *self.active_runways_mut_for(airport_id) = runways;
+        self.runways_seeded = true;
+    }
+}
+
 #[derive(Debug)]
 pub enum StudentRoleState {
     JoinForm,
     Admitted {
         address: String,
         admission: JoinStudentResponse,
+        interaction: StudentInteraction,
     },
 }
 
@@ -69,6 +106,20 @@ impl ClientRole {
         match self {
             Self::Instructor(instructor) => Some(instructor),
             Self::Student(_) => None,
+        }
+    }
+
+    pub(crate) const fn student_interaction(&self) -> Option<&StudentInteraction> {
+        match self {
+            Self::Student(StudentRoleState::Admitted { interaction, .. }) => Some(interaction),
+            Self::Instructor(_) | Self::Student(StudentRoleState::JoinForm) => None,
+        }
+    }
+
+    pub(crate) const fn student_interaction_mut(&mut self) -> Option<&mut StudentInteraction> {
+        match self {
+            Self::Student(StudentRoleState::Admitted { interaction, .. }) => Some(interaction),
+            Self::Instructor(_) | Self::Student(StudentRoleState::JoinForm) => None,
         }
     }
 }
