@@ -8,6 +8,7 @@ pub mod role;
 pub mod session;
 pub mod aircraft;
 pub mod ground;
+pub mod performance;
 pub mod sector;
 pub mod scenario;
 pub mod protocol;
@@ -17,6 +18,9 @@ pub use ids::*;
 pub use role::*;
 pub use session::*;
 pub use aircraft::*;
+pub use performance::{
+    AircraftPerformance, A320_PERFORMANCE, B737_800_PERFORMANCE, B77W_PERFORMANCE, C172_PERFORMANCE,
+};
 pub use ground::{
     AnchorCapability, AnchorSpeedClass, GroundAnchor, GroundState, PushbackPlan,
     bounded_corner_fillet_polyline,
