@@ -288,7 +288,8 @@ fn handle_trainer_command(
             let (emit, from) = {
                 let mut rec = lock_session(arc)?;
                 let idx = aircraft_index(&rec, &aircraft_id)?;
-                let from = transfers::initiate_inbound_transfer(&mut rec, idx, &from_position)?;
+                let from =
+                    transfers::initiate_inbound_transfer(&mut rec, idx, from_position.as_str())?;
                 (prepare_aircraft_updated(&mut rec, idx), from)
             };
             emit.finish(
@@ -459,7 +460,7 @@ fn handle_student_command(
         StudentCommand::SelectPosition { callsign } => {
             let (actor, log, selected) = {
                 let mut rec = lock_session(arc)?;
-                let selected = transfers::select_position(&mut rec, &callsign)?;
+                let selected = transfers::select_position(&mut rec, callsign.as_str())?;
                 (student_actor_label(&rec), Arc::clone(&rec.log), selected)
             };
             log.write(actor, None, "select_position", selected);
@@ -476,6 +477,19 @@ fn handle_student_command(
                 )
             };
             emit.finish(actor, "assume_aircraft", result);
+        }
+        StudentCommand::ReleaseAircraft { aircraft_id } => {
+            let (actor, result, emit) = {
+                let mut rec = lock_session(arc)?;
+                let idx = aircraft_index(&rec, &aircraft_id)?;
+                let result = transfers::release_aircraft(&mut rec, idx)?;
+                (
+                    student_actor_label(&rec),
+                    result,
+                    prepare_aircraft_updated(&mut rec, idx),
+                )
+            };
+            emit.finish(actor, "release_aircraft", result);
         }
         StudentCommand::UpdateAircraft {
             aircraft_id,
@@ -549,8 +563,11 @@ fn handle_student_command(
             let (actor, target, emit) = {
                 let mut rec = lock_session(arc)?;
                 let idx = aircraft_index(&rec, &aircraft_id)?;
-                let target =
-                    transfers::initiate_outbound_transfer(&mut rec, idx, &target_position)?;
+                let target = transfers::initiate_outbound_transfer(
+                    &mut rec,
+                    idx,
+                    target_position.as_str(),
+                )?;
                 (
                     student_actor_label(&rec),
                     target,
@@ -597,14 +614,6 @@ fn apply_student_changes(
         Some(None) => Some(None),
         None => None,
     };
-    if changes.label_control.is_some() && student.pending_transfer.is_some() {
-        return Err(AppError::BadRequest(
-            "cannot alter label_control while a transfer is pending".into(),
-        ));
-    }
-    if let Some(label_control) = changes.label_control {
-        student.label_control = label_control;
-    }
     if let Some(status) = changes.status {
         student.status = status;
     }

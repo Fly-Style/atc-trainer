@@ -1,62 +1,43 @@
-use std::borrow::Cow;
-
 use atc_shared::aircraft::{LabelControlState, PendingTransfer};
+use atc_shared::ids::AtcCallsign;
 use atc_shared::role::StudentPositionType;
-use atc_shared::session::{fallback_atc_positions, AtcPosition};
+use atc_shared::session::AtcPosition;
 
 use crate::error::AppError;
 use crate::sessions::SessionRecord;
 
-/// Resolve a callsign case-insensitively against the session's authoritative `[ATC]` catalog,
-/// falling back to the standard airport list when `[ATC]` is empty.
+/// Resolve a callsign case-insensitively against the session's authoritative `[ATC]` catalog.
 fn resolve_atc_position<'a>(
     rec: &'a SessionRecord,
     raw: &str,
-) -> Result<Cow<'a, AtcPosition>, AppError> {
+) -> Result<&'a AtcPosition, AppError> {
     let wanted = raw.trim();
     if wanted.is_empty() {
         return Err(AppError::BadRequest(
             "ATC position callsign must not be empty".into(),
         ));
     }
-    if let Some(found) = rec
-        .atc_positions
+    rec.atc_positions
         .iter()
-        .find(|pos| pos.callsign.eq_ignore_ascii_case(wanted))
-    {
-        return Ok(Cow::Borrowed(found));
-    }
-    if rec.atc_positions.is_empty() {
-        if let Some(icao) = rec.airport_icao.as_deref() {
-            if let Some(found) = fallback_atc_positions(icao)
-                .into_iter()
-                .find(|pos| pos.callsign.eq_ignore_ascii_case(wanted))
-            {
-                return Ok(Cow::Owned(found));
-            }
-        }
-    }
-    Err(AppError::BadRequest(format!(
-        "Unknown ATC position {wanted}"
-    )))
+        .find(|pos| pos.callsign.as_str().eq_ignore_ascii_case(wanted))
+        .ok_or_else(|| AppError::BadRequest(format!("Unknown ATC position {wanted}")))
 }
 
 fn resolve_emulated_neighbor<'a>(
-    emulated_neighbors: &'a [String],
+    emulated_neighbors: &'a [AtcCallsign],
     raw: &str,
-) -> Result<&'a str, AppError> {
+) -> Result<&'a AtcCallsign, AppError> {
     let wanted = raw.trim();
     emulated_neighbors
         .iter()
-        .find(|pos| pos.eq_ignore_ascii_case(wanted))
-        .map(String::as_str)
+        .find(|pos| pos.as_str().eq_ignore_ascii_case(wanted))
         .ok_or_else(|| AppError::BadRequest(format!("Neighbor position {wanted} is not online")))
 }
 
-fn is_emulated(emulated_neighbors: &[String], callsign: &str) -> bool {
+fn is_emulated(emulated_neighbors: &[AtcCallsign], callsign: &AtcCallsign) -> bool {
     emulated_neighbors
         .iter()
-        .any(|pos| pos.eq_ignore_ascii_case(callsign))
+        .any(|pos| pos.as_str().eq_ignore_ascii_case(callsign.as_str()))
 }
 
 fn cancel_pending_transfers_for_offline_neighbors(rec: &mut SessionRecord) {
@@ -86,7 +67,10 @@ fn cancel_pending_transfers_for_offline_neighbors(rec: &mut SessionRecord) {
 /// Updates `student_position.{position_callsign, frequency_mhz, position_type}`, removes
 /// any colliding entry from `emulated_neighbors` (auto-canceling pending transfers with
 /// that callsign), and queues incremental `SessionUpdated` + affected `AircraftUpdated` events.
-pub(super) fn select_position(rec: &mut SessionRecord, callsign: &str) -> Result<String, AppError> {
+pub(super) fn select_position(
+    rec: &mut SessionRecord,
+    callsign: &str,
+) -> Result<AtcCallsign, AppError> {
     if rec.student_position.is_none() {
         return Err(AppError::StudentPositionMissing);
     }
@@ -94,7 +78,7 @@ pub(super) fn select_position(rec: &mut SessionRecord, callsign: &str) -> Result
         let matched = resolve_atc_position(rec, callsign)?;
         (matched.callsign.clone(), matched.frequency_mhz.clone())
     };
-    let derived_type = StudentPositionType::from_callsign(&canonical);
+    let derived_type = StudentPositionType::from_callsign(canonical.as_str());
 
     let updated_position = {
         let pos = rec
@@ -109,7 +93,7 @@ pub(super) fn select_position(rec: &mut SessionRecord, callsign: &str) -> Result
 
     let before_neighbors = rec.emulated_neighbors.len();
     rec.emulated_neighbors
-        .retain(|neighbor| !neighbor.eq_ignore_ascii_case(&canonical));
+        .retain(|neighbor| !neighbor.as_str().eq_ignore_ascii_case(canonical.as_str()));
     let neighbors_changed = rec.emulated_neighbors.len() != before_neighbors;
     let emulated_delta = neighbors_changed.then(|| rec.emulated_neighbors.clone());
 
@@ -127,27 +111,28 @@ pub(super) fn select_position(rec: &mut SessionRecord, callsign: &str) -> Result
 /// any pending transfers whose neighbor was taken offline.
 pub(super) fn set_emulated_neighbors(
     rec: &mut SessionRecord,
-    positions: &[String],
+    positions: &[AtcCallsign],
 ) -> Result<usize, AppError> {
     let student_callsign = rec
         .student_position
         .as_ref()
-        .and_then(|pos| pos.position_callsign.as_deref());
+        .and_then(|pos| pos.position_callsign.as_ref())
+        .map(AtcCallsign::as_str);
 
-    let mut normalized = Vec::with_capacity(positions.len());
+    let mut normalized: Vec<AtcCallsign> = Vec::with_capacity(positions.len());
     for raw in positions {
-        let matched = resolve_atc_position(rec, raw)?;
-        let callsign = matched.callsign.as_str();
-        if student_callsign.is_some_and(|student| student.eq_ignore_ascii_case(callsign)) {
+        let matched = resolve_atc_position(rec, raw.as_str())?;
+        let callsign = &matched.callsign;
+        if student_callsign.is_some_and(|student| student.eq_ignore_ascii_case(callsign.as_str())) {
             return Err(AppError::BadRequest(format!(
                 "Cannot emulate student's active position {callsign}"
             )));
         }
         if !normalized
             .iter()
-            .any(|existing: &String| existing.eq_ignore_ascii_case(callsign))
+            .any(|existing| existing.as_str().eq_ignore_ascii_case(callsign.as_str()))
         {
-            normalized.push(callsign.to_owned());
+            normalized.push(callsign.clone());
         }
     }
 
@@ -172,6 +157,21 @@ pub(super) fn assume_aircraft(
     student.label_control = LabelControlState::Assumed;
     student.transferred_to = None;
     Ok("assumed")
+}
+
+/// Student releases an `Assumed` aircraft that has no pending transfer back to `Free`.
+pub(super) fn release_aircraft(
+    rec: &mut SessionRecord,
+    idx: usize,
+) -> Result<&'static str, AppError> {
+    let student = &mut rec.aircraft[idx].student;
+    if student.label_control != LabelControlState::Assumed || student.pending_transfer.is_some() {
+        return Err(AppError::BadRequest(
+            "Aircraft can only be released when Assumed with no pending transfer".into(),
+        ));
+    }
+    student.label_control = LabelControlState::Free;
+    Ok("released")
 }
 
 /// Student accepts an inbound transfer offer from an emulated neighbor.
@@ -246,8 +246,8 @@ pub(super) fn initiate_outbound_transfer(
     rec: &mut SessionRecord,
     idx: usize,
     target_position: &str,
-) -> Result<String, AppError> {
-    let canonical = resolve_emulated_neighbor(&rec.emulated_neighbors, target_position)?.to_owned();
+) -> Result<AtcCallsign, AppError> {
+    let canonical = resolve_emulated_neighbor(&rec.emulated_neighbors, target_position)?.clone();
     let student = &mut rec.aircraft[idx].student;
     if student.label_control != LabelControlState::Assumed || student.pending_transfer.is_some() {
         return Err(AppError::BadRequest(
@@ -278,8 +278,8 @@ pub(super) fn initiate_inbound_transfer(
     rec: &mut SessionRecord,
     idx: usize,
     from_position: &str,
-) -> Result<String, AppError> {
-    let canonical = resolve_emulated_neighbor(&rec.emulated_neighbors, from_position)?.to_owned();
+) -> Result<AtcCallsign, AppError> {
+    let canonical = resolve_emulated_neighbor(&rec.emulated_neighbors, from_position)?.clone();
     let student = &mut rec.aircraft[idx].student;
     if student.label_control == LabelControlState::Assumed || student.pending_transfer.is_some() {
         return Err(AppError::BadRequest(
@@ -309,7 +309,7 @@ pub(super) fn cancel_inbound_transfer(
 pub(super) fn accept_outbound_transfer(
     rec: &mut SessionRecord,
     idx: usize,
-) -> Result<String, AppError> {
+) -> Result<AtcCallsign, AppError> {
     let student = &mut rec.aircraft[idx].student;
     let target = match student.pending_transfer.take() {
         Some(PendingTransfer::Outbound { to_position }) => to_position,
@@ -352,11 +352,14 @@ mod tests {
     use tokio::sync::broadcast;
 
     use crate::commands::{handle_student_command, handle_trainer_command};
+    use crate::config::ServerConfig;
     use crate::error::AppError;
     use crate::logging::SessionLog;
-    use crate::sessions::SessionRecord;
+    use crate::sessions::{SessionRecord, SessionRegistry, SessionSeed};
+    use atc_shared::ids::AtcCallsign;
+    use atc_shared::session::SessionCatalog;
 
-    fn sample_session(with_atc: bool) -> Arc<Mutex<SessionRecord>> {
+    fn sample_session() -> Arc<Mutex<SessionRecord>> {
         let (broadcaster, _) = broadcast::channel(16);
         let file = atc_shared::scenario::ScenarioFile::from_toml_str(include_str!(
             "../../../../docs/scenario-gnd-36-medium.toml"
@@ -380,28 +383,24 @@ mod tests {
         ac2.student.assigned_runway = Some("36R".into());
         ac2.student.scratchpad = Some("TWY A".into());
 
-        let atc_positions = if with_atc {
-            vec![
-                AtcPosition {
-                    callsign: "UKBB_DEL".into(),
-                    frequency_mhz: "130.275".into(),
-                },
-                AtcPosition {
-                    callsign: "UKBB_GND".into(),
-                    frequency_mhz: "118.050".into(),
-                },
-                AtcPosition {
-                    callsign: "UKBB_1_TWR".into(),
-                    frequency_mhz: "119.300".into(),
-                },
-                AtcPosition {
-                    callsign: "UKBU_CTR".into(),
-                    frequency_mhz: "136.400".into(),
-                },
-            ]
-        } else {
-            Vec::new()
-        };
+        let atc_positions = vec![
+            AtcPosition {
+                callsign: "UKBB_DEL".into(),
+                frequency_mhz: "130.275".into(),
+            },
+            AtcPosition {
+                callsign: "UKBB_GND".into(),
+                frequency_mhz: "118.050".into(),
+            },
+            AtcPosition {
+                callsign: "UKBB_1_TWR".into(),
+                frequency_mhz: "119.300".into(),
+            },
+            AtcPosition {
+                callsign: "UKBU_CTR".into(),
+                frequency_mhz: "136.400".into(),
+            },
+        ];
 
         Arc::new(Mutex::new(SessionRecord {
             anchors: Vec::new(),
@@ -440,7 +439,7 @@ mod tests {
 
     #[test]
     fn select_position_updates_callsign_frequency_type_and_clears_colliding_neighbor() {
-        let arc = sample_session(true);
+        let arc = sample_session();
         let mut rx = arc.lock().unwrap().broadcaster.subscribe();
 
         // Unknown / empty position is rejected without mutating revision.
@@ -466,7 +465,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             arc.lock().unwrap().emulated_neighbors,
-            ["UKBB_DEL", "UKBB_1_TWR"]
+            [AtcCallsign::new("UKBB_DEL"), AtcCallsign::new("UKBB_1_TWR")]
         );
         handle_trainer_command(
             &arc,
@@ -500,10 +499,13 @@ mod tests {
         {
             let rec = arc.lock().unwrap();
             let pos = rec.student_position.as_ref().unwrap();
-            assert_eq!(pos.position_callsign.as_deref(), Some("UKBB_DEL"));
+            assert_eq!(
+                pos.position_callsign.as_ref().map(AtcCallsign::as_str),
+                Some("UKBB_DEL")
+            );
             assert_eq!(pos.frequency_mhz.as_deref(), Some("130.275"));
             assert_eq!(pos.position_type, StudentPositionType::Del);
-            assert_eq!(rec.emulated_neighbors, ["UKBB_1_TWR"]);
+            assert_eq!(rec.emulated_neighbors, [AtcCallsign::new("UKBB_1_TWR")]);
             assert_eq!(rec.aircraft[0].student.pending_transfer, None);
             assert_eq!(
                 rec.aircraft[1].student.pending_transfer,
@@ -523,12 +525,13 @@ mod tests {
             update
                 .student_position
                 .as_ref()
-                .and_then(|p| p.position_callsign.as_deref()),
+                .and_then(|p| p.position_callsign.as_ref())
+                .map(AtcCallsign::as_str),
             Some("UKBB_DEL")
         );
         assert_eq!(
             update.emulated_neighbors.as_deref(),
-            Some(&["UKBB_1_TWR".to_owned()][..])
+            Some(&[AtcCallsign::new("UKBB_1_TWR")][..])
         );
         let ev2 = rx.try_recv().unwrap();
         assert!(matches!(
@@ -556,9 +559,33 @@ mod tests {
         );
     }
 
-    #[test]
-    fn select_position_uses_airport_fallback_when_atc_catalog_is_empty() {
-        let arc = sample_session(false);
+    #[tokio::test]
+    async fn select_position_uses_airport_fallback_when_atc_catalog_is_empty() {
+        let registry = SessionRegistry::new();
+        let arc = registry
+            .create_seeded(
+                &ServerConfig::test_default(),
+                "fallback-test".into(),
+                TrainerId::new("tr_1"),
+                None,
+                Some(SessionSeed {
+                    airport_icao: Some("UKBB".into()),
+                    aircraft: Vec::new(),
+                    active_runway: "36R".into(),
+                    metar: String::new(),
+                }),
+                SessionCatalog::default(),
+            )
+            .unwrap();
+        arc.lock().unwrap().student_position = Some(StudentPosition {
+            position_id: PositionId::new("pos_1"),
+            position_type: StudentPositionType::Gnd,
+            position_callsign: None,
+            frequency_mhz: None,
+            occupied: true,
+            connection_state: ConnectionState::Connected,
+        });
+
         handle_student_command(
             &arc,
             StudentCommand::SelectPosition {
@@ -568,14 +595,17 @@ mod tests {
         .unwrap();
         let rec = arc.lock().unwrap();
         let pos = rec.student_position.as_ref().unwrap();
-        assert_eq!(pos.position_callsign.as_deref(), Some("UKBB_GND"));
+        assert_eq!(
+            pos.position_callsign.as_ref().map(AtcCallsign::as_str),
+            Some("UKBB_GND")
+        );
         assert_eq!(pos.position_type, StudentPositionType::Gnd);
         assert!(pos.frequency_mhz.is_some());
     }
 
     #[test]
     fn set_emulated_neighbors_rejects_student_position_and_auto_cancels_offline_transfers() {
-        let arc = sample_session(true);
+        let arc = sample_session();
         handle_student_command(
             &arc,
             StudentCommand::SelectPosition {
@@ -608,7 +638,10 @@ mod tests {
             ));
             let rec = arc.lock().unwrap();
             assert_eq!(rec.revision, before_rev);
-            assert_eq!(rec.emulated_neighbors, ["UKBB_DEL", "UKBB_1_TWR"]);
+            assert_eq!(
+                rec.emulated_neighbors,
+                [AtcCallsign::new("UKBB_DEL"), AtcCallsign::new("UKBB_1_TWR")]
+            );
         }
 
         // Start inbound transfer from UKBB_DEL on ac_1 and outbound transfer to UKBB_1_TWR on ac_2.
@@ -666,7 +699,7 @@ mod tests {
 
     #[test]
     fn transfer_state_machine_enforces_every_legal_and_illegal_transition() {
-        let arc = sample_session(true);
+        let arc = sample_session();
         let id = AircraftId::new("ac_1");
         let (phys_before, marks_before) = {
             let rec = arc.lock().unwrap();
@@ -692,9 +725,13 @@ mod tests {
         .unwrap();
 
         // --- State: Free ---
-        // Illegal in Free: AcceptTransfer, RejectTransfer, InitiateTransfer, CancelTransfer,
-        // CancelInboundTransfer, AcceptOutboundTransfer, RejectOutboundTransfer, offline inbound.
+        // Illegal in Free: ReleaseAircraft, AcceptTransfer, RejectTransfer, InitiateTransfer,
+        // CancelTransfer, CancelInboundTransfer, AcceptOutboundTransfer, RejectOutboundTransfer,
+        // offline inbound.
         for cmd in [
+            StudentCommand::ReleaseAircraft {
+                aircraft_id: id.clone(),
+            },
             StudentCommand::AcceptTransfer {
                 aircraft_id: id.clone(),
             },
@@ -751,10 +788,14 @@ mod tests {
                 from_position: "UKBB_DEL".into(),
             })
         );
-        // Illegal in PendingInbound: AssumeAircraft, InitiateTransfer, CancelTransfer,
-        // duplicate InitiateInboundTransfer, AcceptOutboundTransfer, RejectOutboundTransfer.
+        // Illegal in PendingInbound: AssumeAircraft, ReleaseAircraft, InitiateTransfer,
+        // CancelTransfer, duplicate InitiateInboundTransfer, AcceptOutboundTransfer,
+        // RejectOutboundTransfer.
         for cmd in [
             StudentCommand::AssumeAircraft {
+                aircraft_id: id.clone(),
+            },
+            StudentCommand::ReleaseAircraft {
                 aircraft_id: id.clone(),
             },
             StudentCommand::InitiateTransfer {
@@ -858,6 +899,30 @@ mod tests {
         assert_eq!(arc.lock().unwrap().aircraft[0].student.transferred_to, None);
 
         // --- State: Assumed ---
+        // Legal: Assumed -> ReleaseAircraft -> Free -> AssumeAircraft -> Assumed
+        handle_student_command(
+            &arc,
+            StudentCommand::ReleaseAircraft {
+                aircraft_id: id.clone(),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            arc.lock().unwrap().aircraft[0].student.label_control,
+            LabelControlState::Free
+        );
+        handle_student_command(
+            &arc,
+            StudentCommand::AssumeAircraft {
+                aircraft_id: id.clone(),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            arc.lock().unwrap().aircraft[0].student.label_control,
+            LabelControlState::Assumed
+        );
+
         // Illegal in Assumed: AssumeAircraft, AcceptTransfer, RejectTransfer, CancelTransfer,
         // InitiateTransfer to offline neighbor, InitiateInboundTransfer, CancelInboundTransfer,
         // AcceptOutboundTransfer, RejectOutboundTransfer.
@@ -914,10 +979,14 @@ mod tests {
             },
         )
         .unwrap();
-        // Illegal in PendingOutbound: AssumeAircraft, AcceptTransfer, RejectTransfer,
-        // duplicate InitiateTransfer, InitiateInboundTransfer, CancelInboundTransfer.
+        // Illegal in PendingOutbound: AssumeAircraft, ReleaseAircraft, AcceptTransfer,
+        // RejectTransfer, duplicate InitiateTransfer, InitiateInboundTransfer,
+        // CancelInboundTransfer.
         for cmd in [
             StudentCommand::AssumeAircraft {
+                aircraft_id: id.clone(),
+            },
+            StudentCommand::ReleaseAircraft {
                 aircraft_id: id.clone(),
             },
             StudentCommand::AcceptTransfer {
@@ -1016,18 +1085,25 @@ mod tests {
                 LabelControlState::Transferred
             );
             assert_eq!(
-                rec.aircraft[0].student.transferred_to.as_deref(),
+                rec.aircraft[0]
+                    .student
+                    .transferred_to
+                    .as_ref()
+                    .map(AtcCallsign::as_str),
                 Some("UKBB_1_TWR")
             );
             assert_eq!(rec.aircraft[0].student.pending_transfer, None);
         }
 
         // --- State: Transferred ---
-        // Illegal in Transferred: AssumeAircraft, AcceptTransfer, RejectTransfer,
+        // Illegal in Transferred: AssumeAircraft, ReleaseAircraft, AcceptTransfer, RejectTransfer,
         // InitiateTransfer, CancelTransfer, CancelInboundTransfer, AcceptOutboundTransfer,
         // RejectOutboundTransfer.
         for cmd in [
             StudentCommand::AssumeAircraft {
+                aircraft_id: id.clone(),
+            },
+            StudentCommand::ReleaseAircraft {
                 aircraft_id: id.clone(),
             },
             StudentCommand::AcceptTransfer {
@@ -1094,7 +1170,11 @@ mod tests {
                 LabelControlState::Transferred
             );
             assert_eq!(
-                rec.aircraft[0].student.transferred_to.as_deref(),
+                rec.aircraft[0]
+                    .student
+                    .transferred_to
+                    .as_ref()
+                    .map(AtcCallsign::as_str),
                 Some("UKBB_1_TWR")
             );
             assert_eq!(rec.aircraft[0].student.pending_transfer, None);
@@ -1125,7 +1205,11 @@ mod tests {
                 LabelControlState::Transferred
             );
             assert_eq!(
-                rec.aircraft[0].student.transferred_to.as_deref(),
+                rec.aircraft[0]
+                    .student
+                    .transferred_to
+                    .as_ref()
+                    .map(AtcCallsign::as_str),
                 Some("UKBB_1_TWR")
             );
         }

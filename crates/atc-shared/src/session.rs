@@ -1,5 +1,6 @@
 use crate::aircraft::AircraftState;
-use crate::ids::{PositionId, SectorId, SessionHash, SessionId, TrainerId};
+use crate::ground::GroundAnchor;
+use crate::ids::{AtcCallsign, PositionId, SectorId, SessionHash, SessionId, TrainerId};
 use crate::role::StudentPositionType;
 use crate::validation::is_valid_atc_callsign;
 use serde::{Deserialize, Serialize};
@@ -25,8 +26,15 @@ pub enum ConnectionState {
 /// ATC station parsed from a sector package `[ATC]` section or synthesized fallback.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AtcPosition {
-    pub callsign: String,
+    pub callsign: AtcCallsign,
     pub frequency_mhz: String,
+}
+
+/// Static airport/sector catalogs attached to a session at creation time.
+#[derive(Debug, Clone, Default)]
+pub struct SessionCatalog {
+    pub anchors: Vec<GroundAnchor>,
+    pub atc_positions: Vec<AtcPosition>,
 }
 
 /// Standard airport fallback `[ATC]` positions synthesized when a sector package
@@ -45,7 +53,7 @@ pub fn fallback_atc_positions(airport_icao: &str) -> Vec<AtcPosition> {
     ]
     .into_iter()
     .map(|(suffix, frequency_mhz)| AtcPosition {
-        callsign: format!("{icao}_{suffix}"),
+        callsign: AtcCallsign::new(format!("{icao}_{suffix}")),
         frequency_mhz: frequency_mhz.to_owned(),
     })
     .collect()
@@ -56,7 +64,7 @@ pub struct StudentPosition {
     pub position_id: PositionId,
     pub position_type: StudentPositionType,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub position_callsign: Option<String>,
+    pub position_callsign: Option<AtcCallsign>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frequency_mhz: Option<String>,
     pub occupied: bool,
@@ -93,7 +101,7 @@ pub struct SessionState {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub atc_positions: Vec<AtcPosition>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub emulated_neighbors: Vec<String>,
+    pub emulated_neighbors: Vec<AtcCallsign>,
     pub student_position: Option<StudentPosition>,
     pub trainers: Vec<TrainerInfo>,
     pub aircraft: Vec<AircraftState>,

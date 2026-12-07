@@ -3,7 +3,10 @@ use std::{
     rc::Rc,
 };
 
-use atc_shared::{aircraft::StudentStatus, ids::AircraftId};
+use atc_shared::{
+    aircraft::StudentStatus,
+    ids::{AircraftId, AtcCallsign},
+};
 use gpui::{
     div, prelude::*, App, Bounds, ClickEvent, Entity, EntityId, MouseButton, Pixels, Point,
     ScrollHandle, SharedString, Window,
@@ -14,6 +17,7 @@ use crate::core::{
     control_panel::ControlPanelAction,
     lists::{EditableListCell, ListFilter, TrafficListKind},
     runways::RunwayUse,
+    student_menu::StudentMenuAction,
     traffic::TrafficLayout,
     view_model::{ScreenViewModel, WorkspaceViewModel},
 };
@@ -38,6 +42,8 @@ pub(crate) enum UiEvent {
     ShowJoinForm,
     CloseJoinForm,
     SubmitJoin,
+    SelectLoginPosition(AtcCallsign),
+    ConfirmPositionLogin,
     CopyAddress,
     CopyInvitation,
     MapMouseDown {
@@ -65,6 +71,7 @@ pub(crate) enum UiEvent {
     ControlPanelAction(ControlPanelAction),
     DismissAircraftMenu,
     ChooseAircraftMenuAction(MenuAction),
+    ChooseStudentMenuAction(StudentMenuAction),
     ChoosePushbackHeading {
         target_index: usize,
         heading: u16,
@@ -150,6 +157,9 @@ pub(crate) fn render_workspace(
             view.error,
             dispatch,
         )),
+        ScreenViewModel::PositionLogin(props) => root.child(
+            overlays::position_login::render_position_login(props, view.error, dispatch),
+        ),
         ScreenViewModel::Workspace(props) => {
             let sidebar = props.sector.map(|sector| {
                 sidebar::render_sidebar(&sector.airports, props.selected, widgets.scroll, dispatch)

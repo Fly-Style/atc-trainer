@@ -137,7 +137,13 @@ mod tests {
             name: expected.name.clone(),
             sector_id: SectorId::new("sector-other"),
         };
-        let host = host::prepare("127.0.0.1:0", &expected, None, Vec::new(), Vec::new()).unwrap();
+        let host = host::prepare(
+            "127.0.0.1:0",
+            &expected,
+            None,
+            atc_shared::session::SessionCatalog::default(),
+        )
+        .unwrap();
         let listener = tokio::net::TcpListener::from_std(host.listener).unwrap();
         let server = tokio::spawn(async move { axum::serve(listener, host.router).await });
         let address = host.info.address;
@@ -248,8 +254,10 @@ status = "pushback"
             "127.0.0.1:0",
             &sector.identity,
             Some(resolved.clone()),
-            airport.ground_anchors().unwrap(),
-            sector.atc_positions.clone(),
+            atc_shared::session::SessionCatalog {
+                anchors: airport.ground_anchors().unwrap(),
+                atc_positions: sector.atc_positions.clone(),
+            },
         )
         .unwrap();
         let listener = tokio::net::TcpListener::from_std(host.listener).unwrap();
@@ -330,7 +338,13 @@ status = "pushback"
             name: "Test sector".into(),
             sector_id: SectorId::new("sector-auth-test"),
         };
-        let host = host::prepare("127.0.0.1:0", &expected, None, Vec::new(), Vec::new()).unwrap();
+        let host = host::prepare(
+            "127.0.0.1:0",
+            &expected,
+            None,
+            atc_shared::session::SessionCatalog::default(),
+        )
+        .unwrap();
         let listener = tokio::net::TcpListener::from_std(host.listener).unwrap();
         let server = tokio::spawn(async move { axum::serve(listener, host.router).await });
 

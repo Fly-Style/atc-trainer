@@ -219,10 +219,12 @@ async fn instructor_and_student_sync_synthetic_scenario_and_render_matching_traf
     let info = host::spawn(
         instructor_sector.identity.clone(),
         Some(resolved.clone()),
-        instructor_sector.airports[instructor_airport_idx]
-            .ground_anchors()
-            .unwrap(),
-        instructor_sector.atc_positions.clone(),
+        atc_shared::session::SessionCatalog {
+            anchors: instructor_sector.airports[instructor_airport_idx]
+                .ground_anchors()
+                .unwrap(),
+            atc_positions: instructor_sector.atc_positions.clone(),
+        },
     )
     .unwrap()
     .await
@@ -511,8 +513,10 @@ async fn scenario_resolution_and_student_join_report_clear_errors_on_mismatch_an
     let info = host::spawn(
         coast_sector.identity.clone(),
         Some(resolved),
-        coast_sector.airports[airport_idx].ground_anchors().unwrap(),
-        coast_sector.atc_positions.clone(),
+        atc_shared::session::SessionCatalog {
+            anchors: coast_sector.airports[airport_idx].ground_anchors().unwrap(),
+            atc_positions: coast_sector.atc_positions.clone(),
+        },
     )
     .unwrap()
     .await

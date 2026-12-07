@@ -15,6 +15,7 @@ use crate::sector::{self, Airport, SidProcedure};
 
 use super::{
     runways::{ActiveRunways, RunwayUse},
+    transfers::{control_visual_state, ControlVisualState},
     visibility::AircraftVisibilityPolicy,
 };
 
@@ -219,7 +220,7 @@ pub struct DepartureRow {
     pub flight_rules: FlightRuleType,
     pub sid_match: SidMatch,
     pub status: StudentStatus,
-    pub label_control: LabelControlState,
+    pub control_state: ControlVisualState,
     pub selected: bool,
 }
 
@@ -235,7 +236,7 @@ pub struct ArrivalRow {
     pub wake: WakeTurbulenceCategory,
     pub flight_rules: FlightRuleType,
     pub status: StudentStatus,
-    pub label_control: LabelControlState,
+    pub control_state: ControlVisualState,
     pub selected: bool,
 }
 
@@ -408,7 +409,7 @@ pub fn build_lists(
                     flight_rules: entry.flight_plan.flight_rules,
                     sid_match: sid_status(entry, &viewed_airport.sids),
                     status: entry.student.status,
-                    label_control: entry.student.label_control,
+                    control_state: control_visual_state(&entry.student),
                     selected,
                 });
             }
@@ -427,7 +428,7 @@ pub fn build_lists(
                     wake: entry.wake_turbulence,
                     flight_rules: entry.flight_plan.flight_rules,
                     status: entry.student.status,
-                    label_control: entry.student.label_control,
+                    control_state: control_visual_state(&entry.student),
                     selected,
                 });
             }
@@ -444,8 +445,10 @@ fn matches_airport_icao(airport: &Airport, icao: &str) -> bool {
 const fn matches_filter(aircraft: &AircraftState, filter: ListFilter) -> bool {
     match filter {
         ListFilter::All => true,
-        // Pending transfers will also satisfy Mine once transfer state lands in Story 1/3.
-        ListFilter::Mine => matches!(aircraft.student.label_control, LabelControlState::Assumed),
+        ListFilter::Mine => {
+            matches!(aircraft.student.label_control, LabelControlState::Assumed)
+                || aircraft.student.pending_transfer.is_some()
+        }
     }
 }
 
@@ -1504,6 +1507,53 @@ mod tests {
         assert_eq!(
             options[1].detail.as_ref().map(AsRef::as_ref),
             Some("36R · BASOR")
+        );
+    }
+
+    #[test]
+    fn mine_filter_includes_pending_transfers_and_projects_transfer_accents() {
+        use crate::core::transfers::ControlVisualState;
+        use atc_shared::{aircraft::PendingTransfer, ids::AtcCallsign};
+
+        let sector = test_sector_with_sids();
+        let airport = &sector.airports[0];
+
+        let mut inbound =
+            make_aircraft("ac_in", "INB1", GroundState::Cleared, "ZZAA", "EGLL", 50.0, 10.0);
+        inbound.student.pending_transfer = Some(PendingTransfer::Inbound {
+            from_position: AtcCallsign::new("ZZAA_DEL"),
+        });
+
+        let mut outbound =
+            make_aircraft("ac_out", "OUT1", GroundState::TaxiOut, "ZZAA", "EGLL", 50.0, 10.0);
+        outbound.student.label_control = LabelControlState::Assumed;
+        outbound.student.pending_transfer = Some(PendingTransfer::Outbound {
+            to_position: AtcCallsign::new("ZZAA_TWR"),
+        });
+
+        let free = make_aircraft("ac_free", "FRE1", GroundState::New, "ZZAA", "EGLL", 50.0, 10.0);
+
+        let lists = build_lists(
+            Some("ZZAA"),
+            airport,
+            &[inbound, outbound, free],
+            AircraftVisibilityPolicy::surface(),
+            ListFilter::Mine,
+            ListFilter::All,
+            None,
+        );
+        assert_eq!(lists.total_departures, 3);
+        let projected: Vec<_> = lists
+            .departures
+            .iter()
+            .map(|row| (row.callsign.as_str(), row.control_state))
+            .collect();
+        assert_eq!(
+            projected,
+            vec![
+                ("INB1", ControlVisualState::PendingInbound),
+                ("OUT1", ControlVisualState::PendingOutbound),
+            ]
         );
     }
 }

@@ -12,7 +12,7 @@ use atc_shared::scenario::{
     AnchorLookupError, ResolvedScenario, ScenarioFile, ScenarioValidationError, StandLookupError,
 };
 use atc_shared::{
-    ids::SectorId,
+    ids::{AtcCallsign, SectorId},
     sector::SectorIdentity,
     session::{fallback_atc_positions, AtcPosition},
     validation::{is_valid_atc_callsign, is_valid_atc_frequency},
@@ -559,7 +559,7 @@ fn load_atc_positions(
             for fallback in fallback_atc_positions(base_icao) {
                 if !positions
                     .iter()
-                    .any(|existing| existing.callsign.eq_ignore_ascii_case(&fallback.callsign))
+                    .any(|existing| existing.callsign.as_str().eq_ignore_ascii_case(fallback.callsign.as_str()))
                 {
                     positions.push(fallback);
                 }
@@ -580,12 +580,12 @@ fn push_atc_position(positions: &mut Vec<AtcPosition>, record: &str) {
     }
     if positions
         .iter()
-        .any(|existing| existing.callsign.eq_ignore_ascii_case(raw_callsign))
+        .any(|existing| existing.callsign.as_str().eq_ignore_ascii_case(raw_callsign))
     {
         return;
     }
     positions.push(AtcPosition {
-        callsign: raw_callsign.to_ascii_uppercase(),
+        callsign: AtcCallsign::new(raw_callsign.to_ascii_uppercase()),
         frequency_mhz: raw_frequency.to_owned(),
     });
 }
@@ -2352,23 +2352,24 @@ mod tests {
         assert!(sector
             .atc_positions
             .iter()
-            .any(|pos| pos.callsign == "UKBU_CTR" && pos.frequency_mhz == "136.400"));
+            .any(|pos| pos.callsign.as_str() == "UKBU_CTR" && pos.frequency_mhz == "136.400"));
         assert!(sector
             .atc_positions
             .iter()
-            .any(|pos| pos.callsign == "UKBB_DEL" && pos.frequency_mhz == "130.275"));
+            .any(|pos| pos.callsign.as_str() == "UKBB_DEL" && pos.frequency_mhz == "130.275"));
         assert!(sector
             .atc_positions
             .iter()
-            .any(|pos| pos.callsign == "UKBB_GND" && pos.frequency_mhz == "118.050"));
+            .any(|pos| pos.callsign.as_str() == "UKBB_GND" && pos.frequency_mhz == "118.050"));
         assert!(sector
             .atc_positions
             .iter()
-            .any(|pos| pos.callsign == "UKBB_1_TWR" && pos.frequency_mhz == "119.300"));
+            .any(|pos| pos.callsign.as_str() == "UKBB_1_TWR" && pos.frequency_mhz == "119.300"));
         assert!(!sector
             .atc_positions
             .iter()
-            .any(|pos| pos.callsign == "UKBB_2_APP" || pos.callsign == "UKBB_A_GND"));
+            .any(|pos| pos.callsign.as_str() == "UKBB_2_APP"
+                || pos.callsign.as_str() == "UKBB_A_GND"));
     }
 
     #[test]

@@ -104,6 +104,8 @@ impl WorkspaceController {
             UiEvent::HostSession => Intent::HostSessionRequested,
             UiEvent::ShowJoinForm => Intent::ShowJoinForm,
             UiEvent::CloseJoinForm => Intent::CloseJoinForm,
+            UiEvent::SelectLoginPosition(callsign) => Intent::SelectLoginPosition(callsign),
+            UiEvent::ConfirmPositionLogin => Intent::ConfirmPositionLogin,
             UiEvent::CopyAddress => Intent::CopyHostAddress,
             UiEvent::CopyInvitation => Intent::CopyHostJoinString,
             UiEvent::CancelPushback => Intent::CancelPushback,
@@ -150,6 +152,7 @@ impl WorkspaceController {
             UiEvent::ClearListCellValue => Intent::ClearListCellValue,
             UiEvent::DismissAircraftMenu => Intent::DismissAircraftMenu,
             UiEvent::ChooseAircraftMenuAction(action) => Intent::ChooseAircraftMenuAction(action),
+            UiEvent::ChooseStudentMenuAction(action) => Intent::ChooseStudentMenuAction(action),
             UiEvent::ChoosePushbackHeading {
                 target_index,
                 heading,

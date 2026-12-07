@@ -2,12 +2,11 @@ use std::{path::PathBuf, sync::Arc};
 
 use atc_shared::{
     aircraft::{AircraftState, FlightRuleType, LabelControlState, StudentStatus},
-    ids::{AircraftId, SessionId},
+    ids::{AircraftId, AtcCallsign, SessionId},
     protocol::{JoinStudentResponse, ServerEvent, StudentCommand, TrainerCommand},
     scenario::ResolvedScenario,
     sector::SectorIdentity,
-    session::AtcPosition,
-    GroundAnchor,
+    session::SessionCatalog,
 };
 use gpui::{Bounds, Pixels, Point, SharedString};
 
@@ -28,7 +27,9 @@ use super::{
     },
     runways::{ActiveRunways, RunwayUse},
     session::{matches_sector, session_summary, CachedSession, StreamState},
+    student_menu::{StudentMenuAction, StudentMenuOutcome},
     traffic::TrafficSource,
+    transfers::{effective_atc_positions, preselect_login_position},
     visibility::AircraftVisibilityPolicy,
 };
 use crate::sector::{Airport, Sector, SidProcedure};
@@ -84,8 +85,7 @@ pub struct HostStartedPayload {
 pub struct StartHostEffect {
     pub identity: SectorIdentity,
     pub scenario: Option<Arc<ResolvedScenario>>,
-    pub anchors: Vec<GroundAnchor>,
-    pub atc_positions: Vec<AtcPosition>,
+    pub catalog: SessionCatalog,
 }
 
 #[derive(Debug)]
@@ -135,6 +135,8 @@ pub enum WorkspaceIntent {
         address: String,
         result: Result<Box<JoinStudentResponse>, String>,
     },
+    SelectLoginPosition(AtcCallsign),
+    ConfirmPositionLogin,
     CopyHostAddress,
     CopyHostJoinString,
     WebSocketConnected,
@@ -170,6 +172,7 @@ pub enum WorkspaceIntent {
     },
     DismissAircraftMenu,
     ChooseAircraftMenuAction(MenuAction),
+    ChooseStudentMenuAction(StudentMenuAction),
     ControlPanelAction(ControlPanelAction),
     ToggleRunwayPicker,
     DismissRunwayPicker,
@@ -268,7 +271,10 @@ impl WorkspaceState {
             .as_deref()
             .and_then(|session| session.state.student_position.as_ref())
             .map(|position| position.position_type)
-            .or_else(|| self.joined_student().map(|admission| admission.position_type));
+            .or_else(|| {
+                self.admitted_student()
+                    .map(|admission| admission.position_type)
+            });
         AircraftVisibilityPolicy::for_role(&self.role, student_position_type)
     }
 
@@ -279,7 +285,9 @@ impl WorkspaceState {
             ClientRole::Student(StudentRoleState::Admitted { interaction, .. }) => {
                 interaction.selected_aircraft.as_ref()
             }
-            ClientRole::Student(StudentRoleState::JoinForm) => None,
+            ClientRole::Student(
+                StudentRoleState::JoinForm | StudentRoleState::SelectPosition { .. },
+            ) => None,
         }
     }
 
@@ -310,15 +318,34 @@ impl WorkspaceState {
                 ClientRole::Instructor(instructor) => {
                     matches!(instructor.hosting, HostingState::Local)
                 }
-                ClientRole::Student(StudentRoleState::Admitted { .. }) => {
-                    self.joined_student().is_none()
-                }
+                ClientRole::Student(
+                    StudentRoleState::Admitted { .. } | StudentRoleState::SelectPosition { .. },
+                ) => self.admitted_student().is_none(),
                 ClientRole::Student(StudentRoleState::JoinForm) => false,
             }
     }
 
     pub(crate) fn can_join(&self) -> bool {
         self.role.instructor().is_some() && self.can_open()
+    }
+
+    /// Returns the student's admission response once the local sector matches, including while
+    /// on the post-join Position Login screen.
+    pub(crate) fn admitted_student(&self) -> Option<&JoinStudentResponse> {
+        let admission = match &self.role {
+            ClientRole::Student(
+                StudentRoleState::Admitted { admission, .. }
+                | StudentRoleState::SelectPosition { admission, .. },
+            ) => admission,
+            ClientRole::Instructor(_) | ClientRole::Student(StudentRoleState::JoinForm) => {
+                return None;
+            }
+        };
+        matches_sector(
+            admission,
+            self.sector.as_ref().map(|(_, sector)| &sector.identity),
+        )
+        .then_some(admission)
     }
 
     #[must_use]
@@ -506,6 +533,12 @@ impl WorkspaceState {
             {
                 self.finish_join(address, result, &mut transition);
             }
+            Intent::SelectLoginPosition(callsign) => {
+                self.select_login_position(&callsign, &mut transition);
+            }
+            Intent::ConfirmPositionLogin => {
+                self.confirm_position_login(&mut transition);
+            }
             Intent::CopyHostAddress | Intent::CopyHostJoinString => {
                 if let Some(InstructorRoleState {
                     hosting: HostingState::Hosting(invitation),
@@ -530,6 +563,12 @@ impl WorkspaceState {
                 self.set_stream(StreamState::Disconnected);
                 if let Some(instructor) = self.role.instructor_mut() {
                     instructor.interaction.clear_pending_route();
+                } else if let ClientRole::Student(StudentRoleState::SelectPosition {
+                    submitting,
+                    ..
+                }) = &mut self.role
+                {
+                    *submitting = false;
                 }
                 self.error = Some(
                     error
@@ -541,6 +580,12 @@ impl WorkspaceState {
             Intent::CommandSendFailed(error) => {
                 if let Some(instructor) = self.role.instructor_mut() {
                     instructor.interaction.clear_pending_route();
+                } else if let ClientRole::Student(StudentRoleState::SelectPosition {
+                    submitting,
+                    ..
+                }) = &mut self.role
+                {
+                    *submitting = false;
                 }
                 self.error = Some(error.into());
                 transition.changed = true;
@@ -790,6 +835,7 @@ impl WorkspaceState {
                 instructor.interaction = InstructorInteraction::default();
             } else if let Some(student) = self.role.student_interaction_mut() {
                 student.runway_picker_open = false;
+                student.dismiss_menu();
                 student.edit_hint = None;
                 if student.active_cell_editor.take().is_some() {
                     transition.push(WorkspaceEffect::CloseListCellInput);
@@ -849,8 +895,10 @@ impl WorkspaceState {
         transition.push(WorkspaceEffect::StartHost(Box::new(StartHostEffect {
             identity: sector.identity.clone(),
             scenario: instructor.scenario.clone(),
-            anchors,
-            atc_positions: sector.atc_positions.clone(),
+            catalog: SessionCatalog {
+                anchors,
+                atc_positions: sector.atc_positions.clone(),
+            },
         })));
     }
 
@@ -947,12 +995,17 @@ impl WorkspaceState {
     }
 
     fn connect_student(&mut self, transition: &mut Transition) {
-        if self.stream != StreamState::Disconnected || self.joined_student().is_none() {
+        if self.stream != StreamState::Disconnected || self.admitted_student().is_none() {
             return;
         }
-        if let ClientRole::Student(StudentRoleState::Admitted {
-            address, admission, ..
-        }) = &self.role
+        if let ClientRole::Student(
+            StudentRoleState::Admitted {
+                address, admission, ..
+            }
+            | StudentRoleState::SelectPosition {
+                address, admission, ..
+            },
+        ) = &self.role
         {
             self.connect(
                 address.clone(),
@@ -960,6 +1013,164 @@ impl WorkspaceState {
                 admission.session_id.clone(),
                 transition,
             );
+        }
+    }
+
+    fn select_login_position(&mut self, callsign: &AtcCallsign, transition: &mut Transition) {
+        let Some(session) = self.session.as_deref() else {
+            return;
+        };
+        let ClientRole::Student(StudentRoleState::SelectPosition {
+            selected_callsign,
+            submitting,
+            ..
+        }) = &mut self.role
+        else {
+            return;
+        };
+        if *submitting {
+            return;
+        }
+        let catalog = effective_atc_positions(
+            &session.state.atc_positions,
+            session.state.airport_icao.as_deref(),
+        );
+        let Some(canonical) = catalog
+            .iter()
+            .find(|pos| pos.callsign.as_str().eq_ignore_ascii_case(callsign.as_str()))
+            .map(|pos| pos.callsign.clone())
+        else {
+            return;
+        };
+        if selected_callsign.as_ref() != Some(&canonical) {
+            *selected_callsign = Some(canonical);
+            self.error = None;
+            transition.changed = true;
+        }
+    }
+
+    fn confirm_position_login(&mut self, transition: &mut Transition) {
+        let Some(session) = self.session.as_deref() else {
+            return;
+        };
+        let catalog = effective_atc_positions(
+            &session.state.atc_positions,
+            session.state.airport_icao.as_deref(),
+        );
+        let ClientRole::Student(StudentRoleState::SelectPosition {
+            selected_callsign,
+            submitting,
+            ..
+        }) = &mut self.role
+        else {
+            return;
+        };
+        if *submitting {
+            return;
+        }
+        let Some(callsign) = selected_callsign.as_ref().and_then(|chosen| {
+            catalog
+                .iter()
+                .find(|pos| pos.callsign.as_str().eq_ignore_ascii_case(chosen.as_str()))
+                .map(|pos| pos.callsign.clone())
+        }) else {
+            return;
+        };
+        *submitting = true;
+        self.error = None;
+        transition.push(WorkspaceEffect::SendStudentCommand(Box::new(
+            StudentCommand::SelectPosition { callsign },
+        )));
+    }
+
+    fn sync_student_position_state(&mut self, transition: &mut Transition) {
+        let Some(session) = self.session.as_deref() else {
+            return;
+        };
+        let Some(student_position) = session.state.student_position.as_ref() else {
+            return;
+        };
+        let airport_icao = session.state.airport_icao.as_deref();
+        let atc_positions = &session.state.atc_positions;
+
+        if student_position.position_callsign.is_none() {
+            let catalog = effective_atc_positions(atc_positions, airport_icao);
+            if catalog.is_empty() {
+                return;
+            }
+            let position_type = student_position.position_type;
+            match &mut self.role {
+                ClientRole::Student(StudentRoleState::SelectPosition {
+                    selected_callsign,
+                    submitting,
+                    ..
+                }) => {
+                    *submitting = false;
+                    let still_valid = selected_callsign.as_ref().is_some_and(|chosen| {
+                        catalog
+                            .iter()
+                            .any(|pos| pos.callsign.as_str().eq_ignore_ascii_case(chosen.as_str()))
+                    });
+                    if !still_valid {
+                        *selected_callsign =
+                            preselect_login_position(&catalog, airport_icao, position_type);
+                    }
+                }
+                ClientRole::Student(StudentRoleState::Admitted { .. }) => {
+                    let prev = std::mem::replace(
+                        &mut self.role,
+                        ClientRole::Student(StudentRoleState::JoinForm),
+                    );
+                    if let ClientRole::Student(StudentRoleState::Admitted {
+                        address,
+                        admission,
+                        mut interaction,
+                    }) = prev
+                    {
+                        interaction.dismiss_menu();
+                        interaction.runway_picker_open = false;
+                        if interaction.active_cell_editor.take().is_some() {
+                            transition.push(WorkspaceEffect::CloseListCellInput);
+                        }
+                        self.role = ClientRole::Student(StudentRoleState::SelectPosition {
+                            address,
+                            admission,
+                            selected_callsign: preselect_login_position(
+                                &catalog,
+                                airport_icao,
+                                position_type,
+                            ),
+                            submitting: false,
+                            interaction,
+                        });
+                        transition.changed = true;
+                    }
+                }
+                ClientRole::Instructor(_) | ClientRole::Student(StudentRoleState::JoinForm) => {}
+            }
+        } else if matches!(
+            self.role,
+            ClientRole::Student(StudentRoleState::SelectPosition { .. })
+        ) {
+            let prev = std::mem::replace(
+                &mut self.role,
+                ClientRole::Student(StudentRoleState::JoinForm),
+            );
+            if let ClientRole::Student(StudentRoleState::SelectPosition {
+                address,
+                admission,
+                interaction,
+                ..
+            }) = prev
+            {
+                self.role = ClientRole::Student(StudentRoleState::Admitted {
+                    address,
+                    admission,
+                    interaction,
+                });
+                self.error = None;
+                transition.push(WorkspaceEffect::FocusWorkspace);
+            }
         }
     }
 
@@ -994,9 +1205,25 @@ impl WorkspaceState {
 
     fn update_summary(&mut self) {
         let summary = session_summary(self.session.as_deref(), self.stream);
-        self.summary = match self.joined_student() {
+        self.summary = match self.admitted_student() {
             Some(admission) => {
-                format!("Joined as Student · {} · {summary}", admission.sector_name).into()
+                if let Some(pos) = self
+                    .session
+                    .as_deref()
+                    .and_then(|session| session.state.student_position.as_ref())
+                    .filter(|pos| pos.position_callsign.is_some())
+                {
+                    let callsign = pos
+                        .position_callsign
+                        .as_ref()
+                        .map_or("", AtcCallsign::as_str);
+                    match pos.frequency_mhz.as_deref().filter(|freq| !freq.is_empty()) {
+                        Some(freq) => format!("STUDENT · {callsign} · {freq} · {summary}").into(),
+                        None => format!("STUDENT · {callsign} · {summary}").into(),
+                    }
+                } else {
+                    format!("Joined as Student · {} · {summary}", admission.sector_name).into()
+                }
             }
             None => summary,
         };
@@ -1010,12 +1237,13 @@ impl WorkspaceState {
                 if let Some(instructor) = self.role.instructor_mut() {
                     instructor.interaction.clear_pending_route();
                     instructor.interaction.retain_selection(&snapshot.aircraft);
-                } else if let Some(student) = self.role.student_interaction_mut() {
+                } else if let Some(student) = self.role.student_interaction_any_mut() {
                     if student.retain_selection(&snapshot.aircraft) {
                         transition.push(WorkspaceEffect::CloseListCellInput);
                     }
                 }
                 self.session = Some(Arc::new(CachedSession::from_snapshot(*snapshot)));
+                self.sync_student_position_state(transition);
                 self.update_summary();
                 if let Some(icao) = airport {
                     if let Some((_, sector)) = &self.sector {
@@ -1039,7 +1267,7 @@ impl WorkspaceState {
                     self.selected,
                     self.session.as_deref(),
                 ) {
-                    if let Some(student) = self.role.student_interaction_mut() {
+                    if let Some(student) = self.role.student_interaction_any_mut() {
                         if !student.runways_seeded {
                             student.seed_runways(
                                 &picker_airport.id,
@@ -1056,6 +1284,12 @@ impl WorkspaceState {
             ServerEvent::CommandRejected(rejected) => {
                 if let Some(instructor) = self.role.instructor_mut() {
                     instructor.interaction.clear_pending_route();
+                } else if let ClientRole::Student(StudentRoleState::SelectPosition {
+                    submitting,
+                    ..
+                }) = &mut self.role
+                {
+                    *submitting = false;
                 }
                 self.error = Some(format!("Command rejected: {}", rejected.message).into());
                 transition.changed = true;
@@ -1068,15 +1302,31 @@ impl WorkspaceState {
                 let session = Arc::make_mut(session);
                 let count = session.state.aircraft.len();
                 transition.changed = session.apply_event(&other);
+                let mut refresh_summary = count != session.state.aircraft.len();
                 if transition.changed {
                     match &other {
+                        ServerEvent::SessionUpdated(payload) => {
+                            if payload
+                                .emulated_neighbors
+                                .as_ref()
+                                .is_some_and(Vec::is_empty)
+                            {
+                                if let Some(student) = self.role.student_interaction_mut() {
+                                    student.transfer_submenu_open = false;
+                                }
+                            }
+                            if payload.student_position.is_some() {
+                                self.sync_student_position_state(transition);
+                                refresh_summary = true;
+                            }
+                        }
                         ServerEvent::AircraftUpdated(payload) => {
                             if let Some(instructor) = self.role.instructor_mut() {
                                 instructor.interaction.reconcile_pending_route(&payload.aircraft);
                                 instructor
                                     .interaction
                                     .retain_selection(&session.state.aircraft);
-                            } else if let Some(student) = self.role.student_interaction_mut() {
+                            } else if let Some(student) = self.role.student_interaction_any_mut() {
                                 if student.retain_selection(&session.state.aircraft) {
                                     transition.push(WorkspaceEffect::CloseListCellInput);
                                 }
@@ -1087,7 +1337,7 @@ impl WorkspaceState {
                                 instructor
                                     .interaction
                                     .retain_selection(&session.state.aircraft);
-                            } else if let Some(student) = self.role.student_interaction_mut() {
+                            } else if let Some(student) = self.role.student_interaction_any_mut() {
                                 if student.retain_selection(&session.state.aircraft) {
                                     transition.push(WorkspaceEffect::CloseListCellInput);
                                 }
@@ -1096,7 +1346,7 @@ impl WorkspaceState {
                         _ => {}
                     }
                 }
-                if count != session.state.aircraft.len() {
+                if refresh_summary {
                     self.update_summary();
                 }
             }
@@ -1180,6 +1430,7 @@ impl WorkspaceState {
         let had_editor = student.active_cell_editor.is_some();
         student.selected_aircraft = Some(aircraft_id.clone());
         student.runway_picker_open = false;
+        student.dismiss_menu();
 
         if is_vfr && matches!(cell, EditableListCell::Sid | EditableListCell::Climb) {
             student.active_cell_editor = None;
@@ -1348,25 +1599,83 @@ impl WorkspaceState {
 
     fn interact(&mut self, intent: WorkspaceIntent, transition: &mut Transition) {
         use WorkspaceIntent as Intent;
-        if let Intent::SelectAircraft(id) = &intent {
-            if self.joined_student().is_some() {
-                let visibility = self.visibility_policy();
-                let valid = id.as_ref().is_none_or(|id| {
-                    self.aircraft()
-                        .iter()
-                        .any(|entry| &entry.aircraft_id == id && visibility.is_visible(entry))
-                });
-                if valid {
-                    if let Some(student) = self.role.student_interaction_mut() {
-                        let had_editor = student.active_cell_editor.is_some();
-                        transition.changed = student.select(id.clone());
-                        if had_editor {
-                            transition.push(WorkspaceEffect::CloseListCellInput);
+        if self.joined_student().is_some() {
+            match intent {
+                Intent::SelectAircraft(id) => {
+                    let visibility = self.visibility_policy();
+                    let valid = id.as_ref().is_none_or(|id| {
+                        self.aircraft()
+                            .iter()
+                            .any(|entry| &entry.aircraft_id == id && visibility.is_visible(entry))
+                    });
+                    if valid {
+                        if let Some(student) = self.role.student_interaction_mut() {
+                            let had_editor = student.active_cell_editor.is_some();
+                            transition.changed = student.select(id);
+                            if had_editor {
+                                transition.push(WorkspaceEffect::CloseListCellInput);
+                            }
                         }
                     }
                 }
-                return;
+                Intent::OpenAircraftMenu {
+                    aircraft_id,
+                    anchor,
+                } => {
+                    let visibility = self.visibility_policy();
+                    let valid_id = aircraft_id.filter(|id| {
+                        self.aircraft()
+                            .iter()
+                            .any(|entry| &entry.aircraft_id == id && visibility.is_visible(entry))
+                    });
+                    if let Some(student) = self.role.student_interaction_mut() {
+                        if let Some(id) = valid_id {
+                            let had_editor = student.active_cell_editor.is_some();
+                            student.selected_aircraft = Some(id);
+                            student.runway_picker_open = false;
+                            student.active_cell_editor = None;
+                            student.edit_hint = None;
+                            student.menu_anchor = Some(anchor);
+                            student.transfer_submenu_open = false;
+                            if had_editor {
+                                transition.push(WorkspaceEffect::CloseListCellInput);
+                            }
+                            transition.push(WorkspaceEffect::FocusWorkspace);
+                            transition.push(WorkspaceEffect::CancelPointerGesture);
+                        } else {
+                            transition.changed = student.dismiss_menu();
+                        }
+                    }
+                }
+                Intent::DismissAircraftMenu => {
+                    if let Some(student) = self.role.student_interaction_mut() {
+                        transition.changed = student.dismiss_menu();
+                    }
+                }
+                Intent::ChooseStudentMenuAction(action) => {
+                    let visibility = self.visibility_policy();
+                    let session = self.session.as_deref();
+                    let emulated_neighbors = session
+                        .map_or(&[][..], |session| session.state.emulated_neighbors.as_slice());
+                    if let Some(student) = self.role.student_interaction_mut() {
+                        let selected = student.selected_aircraft.as_ref().and_then(|id| {
+                            session.and_then(|session| {
+                                session.state.aircraft.iter().find(|entry| {
+                                    &entry.aircraft_id == id && visibility.is_visible(entry)
+                                })
+                            })
+                        });
+                        let outcome =
+                            student.choose_menu_action(action, selected, emulated_neighbors);
+                        transition.changed = !matches!(outcome, StudentMenuOutcome::Ignored);
+                        if let StudentMenuOutcome::DispatchCommand(command) = outcome {
+                            transition.push(WorkspaceEffect::SendStudentCommand(Box::new(command)));
+                        }
+                    }
+                }
+                _ => {}
             }
+            return;
         }
         let airport = self
             .sector
@@ -1494,6 +1803,11 @@ impl WorkspaceState {
         if matches!(key, KeyCommand::Enter) {
             if matches!(self.role, ClientRole::Student(StudentRoleState::JoinForm)) {
                 transition.effects.push(WorkspaceEffect::SubmitJoinForm);
+            } else if matches!(
+                self.role,
+                ClientRole::Student(StudentRoleState::SelectPosition { .. })
+            ) {
+                self.confirm_position_login(&mut transition);
             } else if self.joined_student().is_some() {
                 let is_text_editor = self
                     .role
@@ -1525,6 +1839,8 @@ impl WorkspaceState {
                 if student.active_cell_editor.take().is_some() {
                     transition.push(WorkspaceEffect::CloseListCellInput);
                     transition.push(WorkspaceEffect::FocusWorkspace);
+                } else if student.dismiss_menu() {
+                    transition.changed = true;
                 } else if student.runway_picker_open {
                     student.runway_picker_open = false;
                     transition.changed = true;

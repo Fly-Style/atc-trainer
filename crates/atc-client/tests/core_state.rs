@@ -5,6 +5,7 @@ use atc_client::{
         role::{ClientRole, HostingState, InteractionMode, PendingOp, StudentRoleState},
         runways::RunwayUse,
         session::StreamState,
+        student_menu::StudentMenuAction,
         workspace::{
             FileKind, KeyCommand, Transition, WorkspaceConfig, WorkspaceEffect, WorkspaceIntent,
             WorkspaceState,
@@ -20,7 +21,7 @@ use atc_shared::{
         WakeTurbulenceCategory,
     },
     ground::GroundState,
-    ids::{AircraftId, ConnectionId, PositionId, SectorId, SessionHash, SessionId, StudentToken},
+    ids::{AircraftId, AtcCallsign, ConnectionId, PositionId, SectorId, SessionHash, SessionId, StudentToken},
     protocol::{
         AircraftEventPayload, AircraftRemovedPayload, CommandRejectedPayload, HelloPayload,
         JoinStudentResponse, ServerEvent, SessionUpdatedPayload, StudentCommand, TrainerCommand,
@@ -140,12 +141,13 @@ fn reducer_applies_session_updated_partial() {
             .state
             .student_position
             .as_ref()
-            .and_then(|p| p.position_callsign.as_deref()),
+            .and_then(|p| p.position_callsign.as_ref())
+            .map(AtcCallsign::as_str),
         Some("UKBB_DEL")
     );
     assert_eq!(
         session.state.emulated_neighbors,
-        ["UKBB_GND", "UKBB_1_TWR"]
+        [AtcCallsign::new("UKBB_GND"), AtcCallsign::new("UKBB_1_TWR")]
     );
     assert_eq!(session.state.revision, 12);
 
@@ -164,7 +166,8 @@ fn reducer_applies_session_updated_partial() {
             .state
             .student_position
             .as_ref()
-            .and_then(|p| p.position_callsign.as_deref()),
+            .and_then(|p| p.position_callsign.as_ref())
+            .map(AtcCallsign::as_str),
         Some("UKBB_DEL")
     );
     assert!(session.state.emulated_neighbors.is_empty());
@@ -340,7 +343,8 @@ fn hosting_uses_the_scenario_airport_and_rejects_a_broken_anchor_catalog() {
             let [WorkspaceEffect::StartHost(start)] = transition.effects.as_slice() else {
                 panic!("expected hosting to start");
             };
-            assert_eq!(start.anchors.len(), 1);
+            assert_eq!(start.catalog.anchors.len(), 1);
+            assert!(!start.catalog.atc_positions.is_empty());
             assert!(!workspace.can_open());
         }
     }
@@ -1348,7 +1352,7 @@ fn instructor_dep_arr_lists_select_aircraft_and_stay_strictly_read_only() {
         Some(&AircraftId::new("ac_1"))
     );
 
-    // Every student inline-edit intent is strictly ignored in instructor mode.
+    // Every student inline-edit and transfer/login intent is strictly ignored in instructor mode.
     for intent in [
         WorkspaceIntent::OpenListCellEditor {
             list: TrafficListKind::Departures,
@@ -1359,9 +1363,244 @@ fn instructor_dep_arr_lists_select_aircraft_and_stay_strictly_read_only() {
         WorkspaceIntent::ChooseListStatusOption(StudentStatus::TaxiOut),
         WorkspaceIntent::SubmitListCellInput("A50".into()),
         WorkspaceIntent::ClearListCellValue,
+        WorkspaceIntent::SelectLoginPosition(AtcCallsign::new("UKBB_GND")),
+        WorkspaceIntent::ConfirmPositionLogin,
+        WorkspaceIntent::ChooseStudentMenuAction(StudentMenuAction::Assume),
     ] {
         let transition = workspace.apply(intent);
         assert!(!transition.changed);
         assert!(transition.effects.is_empty());
     }
+}
+
+#[test]
+fn student_position_login_gates_workspace_and_student_menu_drives_transfers() {
+    use atc_shared::{
+        aircraft::PendingTransfer,
+        session::{AtcPosition, ConnectionState, StudentPosition},
+    };
+
+    let sector = sector_with_anchors(false);
+    let sector_id = sector.identity.sector_id.clone();
+
+    let mut workspace = WorkspaceState::new(WorkspaceConfig::default());
+    open_sector(&mut workspace, sector);
+    workspace.apply(WorkspaceIntent::ShowJoinForm);
+    workspace.apply(WorkspaceIntent::SubmitJoin {
+        address_result: Ok("http://127.0.0.1:8080".into()),
+        raw_invitation: "join-X".into(),
+    });
+    workspace.apply(WorkspaceIntent::JoinCompleted {
+        address: "http://127.0.0.1:8080".into(),
+        result: Ok(Box::new(JoinStudentResponse {
+            student_token: StudentToken::new("stu_1"),
+            session_id: SessionId::new("sess_login"),
+            position_id: PositionId::new("pos_1"),
+            position_type: StudentPositionType::Gnd,
+            sector_id,
+            sector_name: "test".into(),
+            airport_icao: Some("BBBB".into()),
+        })),
+    });
+
+    let mut free_ac = sample_aircraft("ac_free", 0.005, 0.005);
+    free_ac.physical.ground_state = GroundState::New;
+    let mut airborne_ac = sample_aircraft("ac_air", 0.005, 0.005);
+    airborne_ac.physical.ground_state = GroundState::Flight;
+    let mut assumed_ac = sample_aircraft("ac_assumed", 0.005, 0.005);
+    assumed_ac.student.label_control = LabelControlState::Assumed;
+    let mut outbound_ac = sample_aircraft("ac_out", 0.005, 0.005);
+    outbound_ac.student.label_control = LabelControlState::Assumed;
+    outbound_ac.student.pending_transfer = Some(PendingTransfer::Outbound {
+        to_position: AtcCallsign::new("BBBB_TWR"),
+    });
+
+    let mut snapshot = empty_snapshot();
+    snapshot.airport_icao = Some("BBBB".into());
+    snapshot.atc_positions = vec![
+        AtcPosition {
+            callsign: AtcCallsign::new("BBBB_DEL"),
+            frequency_mhz: "121.600".into(),
+        },
+        AtcPosition {
+            callsign: AtcCallsign::new("BBBB_GND"),
+            frequency_mhz: "121.700".into(),
+        },
+        AtcPosition {
+            callsign: AtcCallsign::new("BBBB_TWR"),
+            frequency_mhz: "118.100".into(),
+        },
+    ];
+    snapshot.emulated_neighbors = vec![AtcCallsign::new("BBBB_TWR")];
+    snapshot.student_position = Some(StudentPosition {
+        position_id: PositionId::new("pos_1"),
+        position_type: StudentPositionType::Gnd,
+        position_callsign: None,
+        frequency_mhz: None,
+        occupied: true,
+        connection_state: ConnectionState::Connected,
+    });
+    snapshot.aircraft = vec![free_ac, airborne_ac, assumed_ac, outbound_ac];
+
+    workspace.apply(WorkspaceIntent::ServerEventReceived(Box::new(
+        ServerEvent::SessionState(Box::new(snapshot)),
+    )));
+    assert!(matches!(
+        workspace.role(),
+        ClientRole::Student(StudentRoleState::SelectPosition {
+            selected_callsign: Some(callsign),
+            submitting: false,
+            ..
+        }) if callsign.as_str() == "BBBB_GND"
+    ));
+
+    // Workspace interactions are blocked while on the Position Login screen.
+    for blocked in [
+        WorkspaceIntent::SelectAircraft(Some(AircraftId::new("ac_free"))),
+        WorkspaceIntent::OpenAircraftMenu {
+            aircraft_id: Some(AircraftId::new("ac_free")),
+            anchor: point(px(10.0), px(10.0)),
+        },
+        WorkspaceIntent::ChooseStudentMenuAction(StudentMenuAction::Assume),
+        WorkspaceIntent::ToggleRunwayPicker,
+    ] {
+        let transition = workspace.apply(blocked);
+        assert!(!transition.changed);
+        assert!(transition.effects.is_empty());
+    }
+
+    // Pressing Enter on PositionLogin dispatches SelectPosition for the selected callsign.
+    let confirm = workspace.apply(WorkspaceIntent::Key(KeyCommand::Enter, Bounds::default()));
+    assert!(confirm.effects.iter().any(|effect| matches!(
+        effect,
+        WorkspaceEffect::SendStudentCommand(cmd)
+            if matches!(
+                cmd.as_ref(),
+                StudentCommand::SelectPosition { callsign } if callsign.as_str() == "BBBB_GND"
+            )
+    )));
+
+    // Server confirms login -> enters live workspace.
+    let ack = workspace.apply(WorkspaceIntent::ServerEventReceived(Box::new(
+        ServerEvent::SessionUpdated(Box::new(SessionUpdatedPayload {
+            status: None,
+            active_runway: None,
+            student_position: Some(StudentPosition {
+                position_id: PositionId::new("pos_1"),
+                position_type: StudentPositionType::Gnd,
+                position_callsign: Some(AtcCallsign::new("BBBB_GND")),
+                frequency_mhz: Some("121.700".into()),
+                occupied: true,
+                connection_state: ConnectionState::Connected,
+            }),
+            emulated_neighbors: None,
+            revision: 2,
+        })),
+    )));
+    assert!(ack
+        .effects
+        .iter()
+        .any(|effect| matches!(effect, WorkspaceEffect::FocusWorkspace)));
+    assert!(matches!(
+        workspace.role(),
+        ClientRole::Student(StudentRoleState::Admitted { .. })
+    ));
+
+    // Ground student cannot open menu on hidden airborne aircraft.
+    let hidden_menu = workspace.apply(WorkspaceIntent::OpenAircraftMenu {
+        aircraft_id: Some(AircraftId::new("ac_air")),
+        anchor: point(px(50.0), px(50.0)),
+    });
+    assert!(!hidden_menu.changed);
+    assert!(hidden_menu.effects.is_empty());
+
+    // Free aircraft -> Assume.
+    workspace.apply(WorkspaceIntent::OpenAircraftMenu {
+        aircraft_id: Some(AircraftId::new("ac_free")),
+        anchor: point(px(50.0), px(50.0)),
+    });
+    // Instructor MenuAction is strictly ignored for students.
+    assert!(workspace
+        .apply(WorkspaceIntent::ChooseAircraftMenuAction(
+            MenuAction::ClearanceReceived
+        ))
+        .effects
+        .is_empty());
+    let assume = workspace.apply(WorkspaceIntent::ChooseStudentMenuAction(
+        StudentMenuAction::Assume,
+    ));
+    assert!(assume.effects.iter().any(|effect| matches!(
+        effect,
+        WorkspaceEffect::SendStudentCommand(cmd)
+            if matches!(
+                cmd.as_ref(),
+                StudentCommand::AssumeAircraft { aircraft_id }
+                    if aircraft_id == &AircraftId::new("ac_free")
+            )
+    )));
+
+    // Assumed aircraft -> toggle transfer submenu, reject offline neighbor, send to online neighbor.
+    workspace.apply(WorkspaceIntent::OpenAircraftMenu {
+        aircraft_id: Some(AircraftId::new("ac_assumed")),
+        anchor: point(px(60.0), px(60.0)),
+    });
+    let toggled = workspace.apply(WorkspaceIntent::ChooseStudentMenuAction(
+        StudentMenuAction::ToggleTransferSubmenu,
+    ));
+    assert!(toggled.changed && toggled.effects.is_empty());
+    let offline = workspace.apply(WorkspaceIntent::ChooseStudentMenuAction(
+        StudentMenuAction::InitiateTransfer(AtcCallsign::new("BBBB_DEL")),
+    ));
+    assert!(offline.effects.is_empty());
+
+    workspace.apply(WorkspaceIntent::OpenAircraftMenu {
+        aircraft_id: Some(AircraftId::new("ac_assumed")),
+        anchor: point(px(60.0), px(60.0)),
+    });
+    let initiate = workspace.apply(WorkspaceIntent::ChooseStudentMenuAction(
+        StudentMenuAction::InitiateTransfer(AtcCallsign::new("BBBB_TWR")),
+    ));
+    assert!(initiate.effects.iter().any(|effect| matches!(
+        effect,
+        WorkspaceEffect::SendStudentCommand(cmd)
+            if matches!(
+                cmd.as_ref(),
+                StudentCommand::InitiateTransfer { aircraft_id, target_position }
+                    if aircraft_id == &AircraftId::new("ac_assumed")
+                        && target_position.as_str() == "BBBB_TWR"
+            )
+    )));
+
+    // PendingOutbound -> CancelTransfer, and Escape dismisses open menu without deselecting.
+    workspace.apply(WorkspaceIntent::OpenAircraftMenu {
+        aircraft_id: Some(AircraftId::new("ac_out")),
+        anchor: point(px(70.0), px(70.0)),
+    });
+    workspace.apply(WorkspaceIntent::Key(KeyCommand::Escape, Bounds::default()));
+    let ClientRole::Student(StudentRoleState::Admitted { interaction, .. }) = workspace.role()
+    else {
+        panic!("expected admitted student");
+    };
+    assert!(interaction.menu_anchor.is_none());
+    assert_eq!(
+        interaction.selected_aircraft.as_ref(),
+        Some(&AircraftId::new("ac_out"))
+    );
+
+    workspace.apply(WorkspaceIntent::OpenAircraftMenu {
+        aircraft_id: Some(AircraftId::new("ac_out")),
+        anchor: point(px(70.0), px(70.0)),
+    });
+    let cancel = workspace.apply(WorkspaceIntent::ChooseStudentMenuAction(
+        StudentMenuAction::CancelTransfer,
+    ));
+    assert!(cancel.effects.iter().any(|effect| matches!(
+        effect,
+        WorkspaceEffect::SendStudentCommand(cmd)
+            if matches!(
+                cmd.as_ref(),
+                StudentCommand::CancelTransfer { aircraft_id }
+                    if aircraft_id == &AircraftId::new("ac_out")
+            )
+    )));
 }

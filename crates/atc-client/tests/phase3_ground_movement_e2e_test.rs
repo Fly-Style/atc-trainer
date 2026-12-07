@@ -126,8 +126,10 @@ impl HostedSession {
             "127.0.0.1:0",
             &identity,
             Some(scenario),
-            anchors,
-            Vec::new(),
+            atc_shared::session::SessionCatalog {
+                anchors,
+                atc_positions: Vec::new(),
+            },
         )
         .unwrap();
         let listener = tokio::net::TcpListener::from_std(listener).unwrap();
