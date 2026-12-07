@@ -1236,7 +1236,7 @@ mod tests {
         // Instructor and Tower see both ground and airborne traffic in their respective lists.
         for policy in [
             AircraftVisibilityPolicy::all(),
-            AircraftVisibilityPolicy::tower(),
+            AircraftVisibilityPolicy::tower(Some(airport.reference_lon_lat)),
         ] {
             let lists = build_lists(
                 Some("ZZAA"),

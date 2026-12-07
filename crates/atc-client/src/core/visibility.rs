@@ -2,17 +2,25 @@ use atc_shared::{aircraft::AircraftState, ground::GroundState, role::StudentPosi
 
 use super::role::ClientRole;
 
+/// Horizontal limit of the `TWR` aerodrome visibility envelope.
+pub const TOWER_RANGE_NM: f64 = 15.0;
+/// Altitude limit of the `TWR` aerodrome visibility envelope.
+pub const TOWER_CEILING_FT: f32 = 5_000.0;
+
 /// Pluggable role/position visibility rule shared by the map canvas and DEP/ARR lists.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum AircraftVisibilityPolicy {
     /// Instructors always see all aircraft (surface and airborne).
     All,
     /// Delivery / Ground (`DEL` / `GND`): shows surface traffic and hides airborne
     /// `GroundState::Flight` aircraft on both the map canvas and DEP/ARR lists.
     SurfaceOnly,
-    /// Tower (`TWR`): shows both surface and airborne traffic (extensible hook for
-    /// future Phases 6–8 aerodrome/approach/area visibility rules).
-    Tower,
+    /// Tower (`TWR`): shows surface and airborne traffic within [`TOWER_RANGE_NM`] of the
+    /// aerodrome reference and at or below [`TOWER_CEILING_FT`].
+    Tower {
+        /// `[lon_deg, lat_deg]` of the aerodrome. Without it, only the altitude limit applies.
+        aerodrome_lon_lat: Option<[f64; 2]>,
+    },
 }
 
 impl AircraftVisibilityPolicy {
@@ -27,24 +35,31 @@ impl AircraftVisibilityPolicy {
     }
 
     #[must_use]
-    pub const fn tower() -> Self {
-        Self::Tower
+    pub const fn tower(aerodrome_lon_lat: Option<[f64; 2]>) -> Self {
+        Self::Tower { aerodrome_lon_lat }
     }
 
     #[must_use]
-    pub const fn for_position_type(position_type: StudentPositionType) -> Self {
+    pub const fn for_position_type(
+        position_type: StudentPositionType,
+        aerodrome_lon_lat: Option<[f64; 2]>,
+    ) -> Self {
         match position_type {
             StudentPositionType::Del | StudentPositionType::Gnd => Self::SurfaceOnly,
-            StudentPositionType::Twr => Self::Tower,
+            StudentPositionType::Twr => Self::tower(aerodrome_lon_lat),
         }
     }
 
     #[must_use]
-    pub const fn for_role(role: &ClientRole, position_type: Option<StudentPositionType>) -> Self {
+    pub const fn for_role(
+        role: &ClientRole,
+        position_type: Option<StudentPositionType>,
+        aerodrome_lon_lat: Option<[f64; 2]>,
+    ) -> Self {
         match role {
             ClientRole::Instructor(_) => Self::All,
             ClientRole::Student(_) => match position_type {
-                Some(kind) => Self::for_position_type(kind),
+                Some(kind) => Self::for_position_type(kind, aerodrome_lon_lat),
                 None => Self::SurfaceOnly,
             },
         }
@@ -52,12 +67,27 @@ impl AircraftVisibilityPolicy {
 
     /// Returns whether `aircraft` is visible under this role/position policy.
     #[must_use]
-    pub const fn is_visible(self, aircraft: &AircraftState) -> bool {
+    pub fn is_visible(self, aircraft: &AircraftState) -> bool {
         match self {
-            Self::All | Self::Tower => true,
+            Self::All => true,
             Self::SurfaceOnly => !matches!(aircraft.physical.ground_state, GroundState::Flight),
+            Self::Tower { aerodrome_lon_lat } => {
+                let physical = &aircraft.physical;
+                physical.altitude_ft <= TOWER_CEILING_FT
+                    && aerodrome_lon_lat.is_none_or(|aerodrome| {
+                        distance_nm(aerodrome, [physical.lon_deg, physical.lat_deg])
+                            <= TOWER_RANGE_NM
+                    })
+            }
         }
     }
+}
+
+// Local flat-earth distance: accurate to well under 0.1 NM at aerodrome range.
+fn distance_nm([from_lon, from_lat]: [f64; 2], [to_lon, to_lat]: [f64; 2]) -> f64 {
+    let east = ((to_lon - from_lon + 180.0).rem_euclid(360.0) - 180.0)
+        * from_lat.midpoint(to_lat).to_radians().cos();
+    (to_lat - from_lat).hypot(east) * 60.0
 }
 
 #[cfg(test)]
@@ -124,34 +154,37 @@ mod tests {
     fn for_role_selects_expected_policy_for_instructor_ground_and_tower() {
         let instructor = ClientRole::Instructor(InstructorRoleState::default());
         let student = ClientRole::Student(StudentRoleState::JoinForm);
+        let aerodrome = Some([30.0, 50.0]);
 
         assert_eq!(
-            AircraftVisibilityPolicy::for_role(&instructor, Some(StudentPositionType::Gnd)),
+            AircraftVisibilityPolicy::for_role(&instructor, Some(StudentPositionType::Twr), aerodrome),
             AircraftVisibilityPolicy::All
         );
         assert_eq!(
-            AircraftVisibilityPolicy::for_role(&student, Some(StudentPositionType::Del)),
+            AircraftVisibilityPolicy::for_role(&student, Some(StudentPositionType::Del), aerodrome),
             AircraftVisibilityPolicy::SurfaceOnly
         );
         assert_eq!(
-            AircraftVisibilityPolicy::for_role(&student, Some(StudentPositionType::Gnd)),
+            AircraftVisibilityPolicy::for_role(&student, Some(StudentPositionType::Gnd), aerodrome),
             AircraftVisibilityPolicy::SurfaceOnly
         );
         assert_eq!(
-            AircraftVisibilityPolicy::for_role(&student, None),
+            AircraftVisibilityPolicy::for_role(&student, None, aerodrome),
             AircraftVisibilityPolicy::SurfaceOnly
         );
         assert_eq!(
-            AircraftVisibilityPolicy::for_role(&student, Some(StudentPositionType::Twr)),
-            AircraftVisibilityPolicy::Tower
+            AircraftVisibilityPolicy::for_role(&student, Some(StudentPositionType::Twr), aerodrome),
+            AircraftVisibilityPolicy::Tower {
+                aerodrome_lon_lat: aerodrome
+            }
         );
     }
 
     #[test]
-    fn instructor_and_tower_policies_show_surface_and_airborne_aircraft() {
+    fn instructor_and_tower_policies_show_surface_and_airborne_aircraft_near_the_aerodrome() {
         for policy in [
             AircraftVisibilityPolicy::all(),
-            AircraftVisibilityPolicy::tower(),
+            AircraftVisibilityPolicy::tower(Some([0.0, 0.0])),
         ] {
             for state in [
                 GroundState::New,
@@ -172,6 +205,47 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn aircraft_at(lat_deg: f64, lon_deg: f64, altitude_ft: f32) -> AircraftState {
+        let mut aircraft = sample_aircraft(GroundState::Flight);
+        aircraft.physical.lat_deg = lat_deg;
+        aircraft.physical.lon_deg = lon_deg;
+        aircraft.physical.altitude_ft = altitude_ft;
+        aircraft
+    }
+
+    #[test]
+    fn tower_policy_shows_traffic_inside_the_15_nm_and_5000_ft_aerodrome_envelope() {
+        // One minute of latitude is one nautical mile.
+        let aerodrome = [30.0, 50.0];
+        let tower = AircraftVisibilityPolicy::tower(Some(aerodrome));
+        let surface = AircraftVisibilityPolicy::surface();
+        let all = AircraftVisibilityPolicy::all();
+
+        let inside = aircraft_at(50.0 + 14.9 / 60.0, 30.0, 5_000.0);
+        let too_far = aircraft_at(50.0 + 15.1 / 60.0, 30.0, 2_000.0);
+        let too_high = aircraft_at(50.0, 30.0, 5_001.0);
+        let east_inside = aircraft_at(50.0, 30.0 + 14.9 / 60.0 / 50.0_f64.to_radians().cos(), 1_500.0);
+        let east_too_far =
+            aircraft_at(50.0, 30.0 + 15.1 / 60.0 / 50.0_f64.to_radians().cos(), 1_500.0);
+
+        assert!(tower.is_visible(&inside));
+        assert!(tower.is_visible(&east_inside));
+        assert!(!tower.is_visible(&too_far));
+        assert!(!tower.is_visible(&east_too_far));
+        assert!(!tower.is_visible(&too_high));
+        for aircraft in [&inside, &too_far, &too_high, &east_too_far] {
+            assert!(all.is_visible(aircraft));
+            assert!(!surface.is_visible(aircraft));
+        }
+    }
+
+    #[test]
+    fn tower_policy_without_an_aerodrome_reference_filters_only_by_altitude() {
+        let tower = AircraftVisibilityPolicy::tower(None);
+        assert!(tower.is_visible(&aircraft_at(0.0, 0.0, 4_900.0)));
+        assert!(!tower.is_visible(&aircraft_at(0.0, 0.0, 6_000.0)));
     }
 
     #[test]

@@ -1,7 +1,7 @@
 use gpui::{point, px, Bounds, Pixels, Point};
 
 const FIT_FRACTION: f64 = 0.88;
-const MIN_ZOOM: f64 = 0.25;
+const MIN_ZOOM: f64 = 0.05;
 const MAX_ZOOM: f64 = 32.0;
 
 #[derive(Clone, Copy)]
@@ -158,7 +158,7 @@ mod tests {
         assert_eq!(camera.layout(bounds, viewport).project(point), cursor);
 
         // Even a wheel step that reaches the zoom limit must preserve the anchor.
-        for (factor, expected_scale) in [(1.5, 1.5), (10_000.0, 32.0), (0.0001, 0.25)] {
+        for (factor, expected_scale) in [(1.5, 1.5), (10_000.0, 32.0), (0.0001, 0.05)] {
             camera.zoom(factor, cursor, viewport);
             let after = camera.layout(bounds, viewport);
             let [x, y] = after.project(point);

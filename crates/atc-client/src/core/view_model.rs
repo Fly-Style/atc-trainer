@@ -6,6 +6,7 @@ use gpui::{Bounds, Pixels, SharedString};
 use crate::sector::{Airport, Sector};
 
 use super::{
+    airspace::{airspace_paint, airspace_toggles, AirspacePaint, AirspaceToggleProps},
     anchors::{supports_pushback, supports_taxi, visible_anchors, AnchorPaintMode},
     camera::{project_map_point, viewport, MapBounds, SectorCamera},
     context_menu::{context_menu_props_for_session, ContextMenuProps},
@@ -57,6 +58,7 @@ pub(crate) struct ToolbarProps<'a> {
     pub transfers_button: Option<TransfersButtonProps>,
     pub list_buttons: Option<[ListToggleButtonProps; 2]>,
     pub flight_plan_button: Option<FlightPlanButtonProps>,
+    pub airspace_buttons: [Option<AirspaceToggleProps>; 2],
     pub host: Option<HostButtonProps>,
     pub join: bool,
 }
@@ -130,6 +132,7 @@ pub(crate) struct MapWorkspaceViewModel<'a> {
     pub selected: usize,
     pub airport_bounds: Option<MapBounds>,
     pub camera: SectorCamera,
+    pub airspace: AirspacePaint,
     pub anchor_paint: Option<AnchorPaintMode>,
     pub traffic: Option<TrafficSource>,
     pub visibility: AircraftVisibilityPolicy,
@@ -374,6 +377,16 @@ impl<'a> WorkspaceViewModel<'a> {
         } else {
             (None, None)
         };
+        let (airspace_buttons, airspace) = state
+            .sector
+            .as_ref()
+            .zip(airport)
+            .map_or(([None, None], AirspacePaint::default()), |((_, sector), airport)| {
+                (
+                    airspace_toggles(sector, airport, state.airspace),
+                    airspace_paint(sector, airport, state.airspace),
+                )
+            });
         let metar = session_metar(session);
         Self {
             error,
@@ -390,6 +403,7 @@ impl<'a> WorkspaceViewModel<'a> {
                     transfers_button,
                     list_buttons,
                     flight_plan_button,
+                    airspace_buttons,
                     host: host_button(instructor, file_name.is_some(), can_join),
                     join: can_join,
                 },
@@ -440,6 +454,7 @@ impl<'a> WorkspaceViewModel<'a> {
                 selected: state.selected,
                 airport_bounds: state.airport_bounds,
                 camera: state.camera,
+                airspace,
                 anchor_paint: instructor.map(|_| {
                     if picking_pushback {
                         AnchorPaintMode::PickingPushback {
@@ -1311,10 +1326,12 @@ mod tests {
                 revision: 2,
             })),
         )));
-        assert_eq!(
+        assert!(matches!(
             workspace.visibility_policy(),
-            AircraftVisibilityPolicy::tower()
-        );
+            AircraftVisibilityPolicy::Tower {
+                aerodrome_lon_lat: Some(_)
+            }
+        ));
         let ws_vm = WorkspaceViewModel::project(
             &workspace,
             Bounds::new(point(px(0.0), px(0.0)), size(px(800.0), px(600.0))),
@@ -1619,6 +1636,70 @@ mod tests {
         assert_eq!(hud.header.as_ref(), "TRANSFERS (2)");
         assert_eq!(hud.from_student[0].callsign.as_ref(), "WZZ915");
         assert_eq!(hud.to_student[0].callsign.as_ref(), "AUI5101");
+    }
+
+    #[test]
+    fn toolbar_toggles_turn_ctr_boundaries_and_vfr_points_on_and_off_on_the_map() {
+        use crate::{
+            core::{
+                airspace::AirspaceLayer,
+                workspace::{WorkspaceConfig, WorkspaceIntent, WorkspaceState},
+            },
+            sector,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let manifest = dir.path().join("TEST.isc");
+        let include = dir.path().join("Include");
+        std::fs::create_dir(&include).unwrap();
+        std::fs::write(
+            &manifest,
+            "[GEO]\nF;zzbb.geo\n[ARTCC LOW]\nT;ZZBB_CTR;50.4;30.8;\nT;ZZBB_CTR;50.4;31.0;\nT;ZZBB_CTR;50.2;31.0;\nT;ZZBB_CTR;50.4;30.8;\n",
+        )
+        .unwrap();
+        std::fs::write(include.join("zzbb.geo"), "50.34;30.89;50.35;30.90;RUNWAY;\n").unwrap();
+        std::fs::write(include.join("zzbb.vfi"), "BRAVO;3000;50.40;30.95;\n").unwrap();
+
+        let mut workspace = WorkspaceState::new(WorkspaceConfig::default());
+        workspace.apply(WorkspaceIntent::StartSectorLoad(manifest.clone()));
+        workspace.apply(WorkspaceIntent::SectorLoaded {
+            file_name: "TEST.isc".into(),
+            result: Ok(Box::new(sector::load(&manifest).unwrap())),
+        });
+        let project = |workspace: &WorkspaceState| {
+            let ScreenViewModel::Workspace(map) =
+                WorkspaceViewModel::project(workspace, Bounds::default()).screen
+            else {
+                panic!("expected workspace");
+            };
+            (
+                map.toolbar.airspace_buttons.map(|b| b.map(|b| (b.layer, b.active))),
+                map.airspace,
+            )
+        };
+
+        let (buttons, paint) = project(&workspace);
+        assert_eq!(
+            buttons,
+            [
+                Some((AirspaceLayer::CtrBoundaries, true)),
+                Some((AirspaceLayer::VfrPoints, true)),
+            ]
+        );
+        assert!(paint.ctr_boundaries && paint.vfr_points);
+
+        assert!(
+            workspace
+                .apply(WorkspaceIntent::ToggleAirspaceLayer(AirspaceLayer::CtrBoundaries))
+                .changed
+        );
+        let (_, paint) = project(&workspace);
+        assert!(!paint.ctr_boundaries && paint.vfr_points);
+
+        workspace.apply(WorkspaceIntent::ToggleAirspaceLayer(AirspaceLayer::VfrPoints));
+        let (buttons, paint) = project(&workspace);
+        assert_eq!(buttons.map(|b| b.map(|(_, active)| active)), [Some(false), Some(false)]);
+        assert!(!paint.ctr_boundaries && !paint.vfr_points);
     }
 
     #[test]

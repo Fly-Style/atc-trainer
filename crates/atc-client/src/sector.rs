@@ -42,6 +42,27 @@ pub struct Sector {
     pub identity: SectorIdentity,
     pub airports: Vec<Airport>,
     pub atc_positions: Vec<AtcPosition>,
+    pub airspace_boundaries: Vec<AirspaceBoundary>,
+}
+
+/// A named `[ARTCC LOW]` boundary, such as a CTR, TMA or ATZ.
+#[derive(Debug, PartialEq)]
+pub struct AirspaceBoundary {
+    pub name: String,
+    /// `[lon_deg, lat_deg]` vertices. A closed boundary does not repeat its first vertex.
+    pub vertices: Vec<[f64; 2]>,
+    pub closed: bool,
+}
+
+/// A VFR reporting point from the airport's `<icao>.vfi` file.
+#[derive(Debug, PartialEq)]
+pub struct VfrPoint {
+    pub name: String,
+    pub lat_deg: f64,
+    pub lon_deg: f64,
+    /// East and north offsets in metres, relative to the airport origin.
+    pub position: [f64; 2],
+    pub altitude_ft: Option<u32>,
 }
 
 impl Sector {
@@ -108,6 +129,8 @@ pub struct Airport {
     pub id: String,
     /// Projection reference `[lon_deg, lat_deg]` from the airport's first line segment.
     pub origin_lon_lat: [f64; 2],
+    /// Aerodrome reference `[lon_deg, lat_deg]` at the center of the linework bounding box.
+    pub reference_lon_lat: [f64; 2],
     scale_x: f64,
     pub lines: Vec<Line>,
     pub fills: Vec<Fill>,
@@ -115,6 +138,7 @@ pub struct Airport {
     pub stands: Vec<Stand>,
     pub runways: Vec<RunwayEnd>,
     pub sids: Vec<SidProcedure>,
+    pub vfr_points: Vec<VfrPoint>,
     pub anchors: Result<Vec<Anchor>, AnchorFileError>,
 }
 
@@ -298,6 +322,7 @@ pub fn load(path: &Path) -> Result<Sector, SectorError> {
     let mut label_records = Vec::new();
     let mut sid_records = Vec::new();
     let mut atc_records = Vec::new();
+    let mut boundary_records = Vec::new();
     let mut section = "";
     let mut info_rows = 0;
 
@@ -329,6 +354,8 @@ pub fn load(path: &Path) -> Result<Sector, SectorError> {
             sid_records.push((line, record));
         } else if section.eq_ignore_ascii_case("[ATC]") {
             atc_records.push((line, record));
+        } else if section.eq_ignore_ascii_case("[ARTCC LOW]") {
+            boundary_records.push((line, record));
         }
         let kind = if section.eq_ignore_ascii_case("[GEO]") {
             Geometry::Linework
@@ -383,6 +410,7 @@ pub fn load(path: &Path) -> Result<Sector, SectorError> {
                 anchors: anchors::load(&package.join("anchors"), &id, layout_icao(&id)),
                 id,
                 origin_lon_lat,
+                reference_lon_lat: origin_lon_lat,
                 scale_x,
                 lines,
                 fills: Vec::new(),
@@ -390,6 +418,7 @@ pub fn load(path: &Path) -> Result<Sector, SectorError> {
                 stands: Vec::new(),
                 runways: Vec::new(),
                 sids: Vec::new(),
+                vfr_points: Vec::new(),
             });
         }
     }
@@ -412,10 +441,15 @@ pub fn load(path: &Path) -> Result<Sector, SectorError> {
     }
     load_labels(&mut files, &roots, path, label_records, &mut airports)?;
     load_sids(&mut files, &roots, path, sid_records, &mut airports)?;
+    load_vfr_points(&mut files, &roots, path, &mut airports)?;
     let mut atc_positions = load_atc_positions(&mut files, &roots, path, atc_records, &airports)?;
     atc_positions.shrink_to_fit();
+    let mut airspace_boundaries =
+        load_airspace_boundaries(&mut files, &roots, path, boundary_records)?;
+    airspace_boundaries.shrink_to_fit();
     for airport in &mut airports {
         project(airport);
+        airport.reference_lon_lat = linework_center(airport);
         airport.lines.shrink_to_fit();
         airport.fills.shrink_to_fit();
         for fill in &mut airport.fills {
@@ -425,6 +459,7 @@ pub fn load(path: &Path) -> Result<Sector, SectorError> {
         airport.stands.shrink_to_fit();
         airport.runways.shrink_to_fit();
         airport.sids.shrink_to_fit();
+        airport.vfr_points.shrink_to_fit();
     }
     let name = path
         .file_stem()
@@ -435,6 +470,7 @@ pub fn load(path: &Path) -> Result<Sector, SectorError> {
         identity: files.identity(manifest.as_bytes(), name),
         airports,
         atc_positions,
+        airspace_boundaries,
     })
 }
 
@@ -517,9 +553,14 @@ fn load_sids(
     // mirroring <icao>.gts discovery and falling back to base ICAO for layout variants.
     let mut candidate = String::new();
     for airport in airports {
-        if let Some(source) =
-            discover_sid_file(&files.package, roots, &airport.id, manifest, &mut candidate)?
-        {
+        if let Some(source) = discover_airport_file(
+            &files.package,
+            roots,
+            &airport.id,
+            [".sid", ".SID"],
+            manifest,
+            &mut candidate,
+        )? {
             if let Ok(contents) = files.read(&source) {
                 for (_, row) in records(contents) {
                     attach_sid(std::slice::from_mut(airport), row);
@@ -528,6 +569,125 @@ fn load_sids(
         }
     }
     Ok(())
+}
+
+fn load_vfr_points(
+    files: &mut PackageFiles,
+    roots: &[PathBuf],
+    manifest: &Path,
+    airports: &mut [Airport],
+) -> Result<(), SectorError> {
+    let mut candidate = String::new();
+    for airport in airports {
+        if let Some(source) = discover_airport_file(
+            &files.package,
+            roots,
+            &airport.id,
+            [".vfi", ".VFI"],
+            manifest,
+            &mut candidate,
+        )? {
+            if let Ok(contents) = files.read(&source) {
+                for (_, row) in records(contents) {
+                    push_vfr_point(airport, row);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn push_vfr_point(airport: &mut Airport, record: &str) {
+    let mut fields = record.split(';').map(str::trim);
+    let (Some(name), Some(altitude), Some(lat), Some(lon)) =
+        (fields.next(), fields.next(), fields.next(), fields.next())
+    else {
+        return;
+    };
+    let Some(position) = coordinates(lat, lon).filter(|_| !name.is_empty()) else {
+        return;
+    };
+    airport.vfr_points.push(VfrPoint {
+        name: name.to_owned(),
+        lat_deg: position[1],
+        lon_deg: position[0],
+        position,
+        altitude_ft: altitude.parse().ok(),
+    });
+}
+
+fn load_airspace_boundaries(
+    files: &mut PackageFiles,
+    roots: &[PathBuf],
+    manifest: &Path,
+    declarations: Vec<(usize, &str)>,
+) -> Result<Vec<AirspaceBoundary>, SectorError> {
+    let mut boundaries = Vec::new();
+    let mut inline = None;
+    for (line, record) in declarations {
+        let Some(value) = include_reference(record) else {
+            push_boundary_vertex(&mut boundaries, &mut inline, record);
+            continue;
+        };
+        finish_boundary(&mut boundaries, inline.take());
+        let reference = relative_path(value, manifest, line)?;
+        if let Some(source) = optional_include(&files.package, roots, &reference, manifest)? {
+            if let Ok(contents) = files.read(&source) {
+                let mut current = None;
+                for (_, row) in records(contents) {
+                    push_boundary_vertex(&mut boundaries, &mut current, row);
+                }
+                finish_boundary(&mut boundaries, current);
+            }
+        }
+    }
+    finish_boundary(&mut boundaries, inline);
+    Ok(boundaries)
+}
+
+fn push_boundary_vertex(
+    boundaries: &mut Vec<AirspaceBoundary>,
+    current: &mut Option<AirspaceBoundary>,
+    record: &str,
+) {
+    let mut fields = record.split(';').map(str::trim);
+    let (Some(_tag), Some(name), Some(lat), Some(lon)) =
+        (fields.next(), fields.next(), fields.next(), fields.next())
+    else {
+        return;
+    };
+    let Some(vertex) = coordinates(lat, lon).filter(|_| !name.is_empty()) else {
+        return;
+    };
+    if let Some(boundary) = current
+        .as_mut()
+        .filter(|boundary| boundary.name.eq_ignore_ascii_case(name))
+    {
+        boundary.vertices.push(vertex);
+        return;
+    }
+    finish_boundary(boundaries, current.take());
+    *current = Some(AirspaceBoundary {
+        name: name.to_owned(),
+        vertices: vec![vertex],
+        closed: false,
+    });
+}
+
+fn finish_boundary(boundaries: &mut Vec<AirspaceBoundary>, boundary: Option<AirspaceBoundary>) {
+    let Some(mut boundary) = boundary else {
+        return;
+    };
+    if boundary.vertices.len() > 3 && boundary.vertices.first() == boundary.vertices.last() {
+        boundary.vertices.pop();
+        boundary.closed = true;
+    }
+    // FIR files can repeat a shared boundary, and a manifest can include a file twice.
+    if boundary.vertices.len() < 2 || boundaries.contains(&boundary) {
+        return;
+    }
+    boundary.vertices.shrink_to_fit();
+    boundaries.push(boundary);
 }
 
 fn load_atc_positions(
@@ -590,20 +750,21 @@ fn push_atc_position(positions: &mut Vec<AtcPosition>, record: &str) {
     });
 }
 
-fn discover_sid_file(
+fn discover_airport_file(
     package: &Path,
     roots: &[PathBuf],
     airport_id: &str,
+    [lower_ext, upper_ext]: [&str; 2],
     manifest: &Path,
     candidate: &mut String,
 ) -> Result<Option<PathBuf>, SectorError> {
     let stems = [Some(airport_id), layout_icao(airport_id)];
     for stem in stems.into_iter().flatten() {
         for (lowercase_stem, ext) in [
-            (true, ".sid"),
-            (false, ".sid"),
-            (false, ".SID"),
-            (true, ".SID"),
+            (true, lower_ext),
+            (false, lower_ext),
+            (false, upper_ext),
+            (true, upper_ext),
         ] {
             candidate.clear();
             candidate.push_str(stem);
@@ -1164,6 +1325,23 @@ fn angle(value: &str, positive: u8, negative: u8, limit: f64) -> Option<f64> {
     (-limit..=limit).contains(&degrees).then_some(degrees)
 }
 
+/// Converts the center of the projected linework back to degrees, so that the
+/// bounding box stays correct for an airport across the anti-meridian.
+fn linework_center(airport: &Airport) -> [f64; 2] {
+    let mut points = airport.lines.iter().flat_map(|line| [line.start, line.end]);
+    let Some(first) = points.next() else {
+        return airport.origin_lon_lat;
+    };
+    let (min, max) = points.fold((first, first), |(min, max), [x, y]| {
+        ([min[0].min(x), min[1].min(y)], [max[0].max(x), max[1].max(y)])
+    });
+    let [lon, lat] = airport.origin_lon_lat;
+    [
+        (lon + min[0].midpoint(max[0]) / airport.scale_x + 180.0).rem_euclid(360.0) - 180.0,
+        lat + min[1].midpoint(max[1]) / METRES_PER_DEGREE,
+    ]
+}
+
 fn project_position([lon, lat]: [f64; 2], scale_x: f64, [x, y]: [f64; 2]) -> [f64; 2] {
     // shortcut: local metric projection at airport scale, use a regional projection for wider charts.
     let longitude_delta = (x - lon + 180.0).rem_euclid(360.0) - 180.0;
@@ -1188,6 +1366,9 @@ fn project(airport: &mut Airport) {
     }
     for stand in &mut airport.stands {
         stand.position = project(stand.position);
+    }
+    for point in &mut airport.vfr_points {
+        point.position = project(point.position);
     }
     if let Ok(anchors) = &mut airport.anchors {
         for anchor in anchors {
@@ -2284,7 +2465,203 @@ mod tests {
     }
 
     #[test]
-    fn local_ukbu_sector_smoke_loads_runways_and_sids_when_present() {
+    fn airport_reference_is_the_linework_center_also_across_the_anti_meridian() {
+        let directory = tempfile::tempdir().unwrap();
+        let include = directory.path().join("Include");
+        fs::create_dir(&include).unwrap();
+        let manifest = directory.path().join("PACIFIC.isc");
+        fs::write(&manifest, "[GEO]\nF;zzaa.geo\nF;zzbb.geo\n").unwrap();
+        fs::write(include.join("zzaa.geo"), "50.00;30.00;50.02;30.04;RUNWAY;\n").unwrap();
+        fs::write(
+            include.join("zzbb.geo"),
+            "-16.00;179.99;-16.02;-179.97;RUNWAY;\n",
+        )
+        .unwrap();
+
+        let sector = load(&manifest).unwrap();
+        let [lon, lat] = sector.find_airport("ZZAA").unwrap().1.reference_lon_lat;
+        assert!((lon - 30.02).abs() < 1e-9 && (lat - 50.01).abs() < 1e-9);
+        let [lon, lat] = sector.find_airport("ZZBB").unwrap().1.reference_lon_lat;
+        assert!((lon + 179.99).abs() < 1e-9 && (lat + 16.01).abs() < 1e-9);
+    }
+
+    fn vertex(lat: &str, lon: &str) -> [f64; 2] {
+        coordinates(lat, lon).unwrap()
+    }
+
+    #[test]
+    fn parses_artcc_low_boundaries_from_includes_and_inline_rows() {
+        let (directory, manifest) = multi_airport_fixture();
+        let artcc = directory.path().join("Include/Artificial/Airspaces/artcc");
+        fs::create_dir_all(&artcc).unwrap();
+        fs::write(
+            artcc.join("low.artcc"),
+            concat!(
+                "// ZZBB: ALPHA_CTR\r\n",
+                "T;ALPHA_CTR;N050.05.00.000;E009.55.00.000;\r\n",
+                "T;ALPHA_CTR;N050.05.00.000;E010.05.00.000;\r\n",
+                "// T;ALPHA_CTR;N051.00.00.000;E011.00.00.000;\r\n",
+                "T;ALPHA_CTR;N049.55.00.000;E010.05.00.000;\r\n",
+                "T;ALPHA_CTR;N050.05.00.000;E009.55.00.000;\r\n",
+                "\r\n",
+                "T;BRAVO TMA EAST;N050.20.00.000;E010.20.00.000;\r\n",
+                "T;BRAVO TMA EAST;N050.25.00.000;E010.30.00.000;extra;\r\n",
+                "T;BRAVO TMA EAST;N050.20.00.000;E010.40.00.000;\r\n",
+                "T;BROKEN;N0XX;E010;\r\n",
+                "T;SOLO;N050.00.00.000;E010.00.00.000;\r\n",
+            ),
+        )
+        .unwrap();
+
+        let without_section = load(&manifest).unwrap();
+        assert!(without_section.airspace_boundaries.is_empty());
+
+        let mut data = fs::read_to_string(&manifest).unwrap();
+        data.push_str(concat!(
+            "[ARTCC LOW]\r\n",
+            "F;/Airspaces/artcc/low.artcc\r\n",
+            "F;/Airspaces/artcc/missing_l.artcc\r\n",
+            "F;/Airspaces/artcc/low.artcc\r\n",
+            "T;ATZ_ZZAA;S033.00.00.000;W071.00.00.000;\r\n",
+            "T;ATZ_ZZAA;S033.01.00.000;W071.01.00.000;\r\n",
+        ));
+        fs::write(&manifest, data).unwrap();
+
+        let sector = load(&manifest).unwrap();
+        assert_eq!(
+            sector.airspace_boundaries,
+            vec![
+                AirspaceBoundary {
+                    name: "ALPHA_CTR".into(),
+                    vertices: vec![
+                        vertex("N050.05.00.000", "E009.55.00.000"),
+                        vertex("N050.05.00.000", "E010.05.00.000"),
+                        vertex("N049.55.00.000", "E010.05.00.000"),
+                    ],
+                    closed: true,
+                },
+                AirspaceBoundary {
+                    name: "BRAVO TMA EAST".into(),
+                    vertices: vec![
+                        vertex("N050.20.00.000", "E010.20.00.000"),
+                        vertex("N050.25.00.000", "E010.30.00.000"),
+                        vertex("N050.20.00.000", "E010.40.00.000"),
+                    ],
+                    closed: false,
+                },
+                AirspaceBoundary {
+                    name: "ATZ_ZZAA".into(),
+                    vertices: vec![
+                        vertex("S033.00.00.000", "W071.00.00.000"),
+                        vertex("S033.01.00.000", "W071.01.00.000"),
+                    ],
+                    closed: false,
+                },
+            ]
+        );
+
+        let before = sector.identity.clone();
+        fs::write(
+            artcc.join("low.artcc"),
+            "T;ALPHA_CTR;N050.05.00.000;E009.55.00.000;\r\nT;ALPHA_CTR;N050.06.00.000;E010.05.00.000;\r\n",
+        )
+        .unwrap();
+        let after = load(&manifest).unwrap().identity;
+        assert_ne!(before.sector_id, after.sector_id);
+        assert_eq!(before.name, after.name);
+    }
+
+    #[test]
+    fn discovers_airport_vfr_points_and_leaves_airports_without_vfi_empty() {
+        let (directory, manifest) = multi_airport_fixture();
+        let include = directory.path().join("Include/Artificial");
+        fs::write(
+            include.join("zzbb.vfi"),
+            concat!(
+                "// Reporting points\r\n",
+                "BRAVO;3000;N050.02.00.000;E010.01.00.000;\r\n",
+                "KILO;;N050.03.00.000;E009.57.00.000;\r\n",
+                "BROKEN;3000;N0XX;E010;\r\n",
+            ),
+        )
+        .unwrap();
+
+        let sector = load(&manifest).unwrap();
+        let zzbb = sector.find_airport("ZZBB").unwrap().1;
+        let bravo = vertex("N050.02.00.000", "E010.01.00.000");
+        let kilo = vertex("N050.03.00.000", "E009.57.00.000");
+        assert_eq!(
+            zzbb.vfr_points,
+            vec![
+                VfrPoint {
+                    name: "BRAVO".into(),
+                    lat_deg: bravo[1],
+                    lon_deg: bravo[0],
+                    position: zzbb.project_geo(bravo[1], bravo[0]),
+                    altitude_ft: Some(3000),
+                },
+                VfrPoint {
+                    name: "KILO".into(),
+                    lat_deg: kilo[1],
+                    lon_deg: kilo[0],
+                    position: zzbb.project_geo(kilo[1], kilo[0]),
+                    altitude_ft: None,
+                },
+            ]
+        );
+        assert!(sector.find_airport("ZZAA").unwrap().1.vfr_points.is_empty());
+
+        let before = sector.identity.clone();
+        fs::write(
+            include.join("zzbb.vfi"),
+            "BRAVO;2500;N050.02.00.000;E010.01.00.000;\r\n",
+        )
+        .unwrap();
+        assert_ne!(
+            load(&manifest).unwrap().identity.sector_id,
+            before.sector_id
+        );
+    }
+
+    #[test]
+    fn layout_variant_airport_discovers_base_icao_vfi_and_ignores_corrupt_files() {
+        let (directory, manifest) = fixture();
+        let include = directory.path().join("Include/Fixture");
+        fs::write(include.join("zzxy.vfi"), [0xFF, 0xFE]).unwrap();
+        assert!(load(&manifest).unwrap().airports[0].vfr_points.is_empty());
+
+        let airport_dir = include.join("Airports");
+        let data = fs::read_to_string(&manifest)
+            .unwrap()
+            .replace("zzxy.", "zzxy_layout.");
+        for extension in ["geo", "tfl"] {
+            fs::rename(
+                airport_dir.join(format!("zzxy.{extension}")),
+                airport_dir.join(format!("zzxy_layout.{extension}")),
+            )
+            .unwrap();
+        }
+        fs::write(&manifest, data).unwrap();
+        fs::write(
+            include.join("zzxy.vfi"),
+            "ECHO;1500;S033.00.30.000;W070.59.30.000;\r\n",
+        )
+        .unwrap();
+
+        let sector = load(&manifest).unwrap();
+        let airport = sector.find_airport("ZZXY").unwrap().1;
+        assert_eq!(airport.id, "ZZXY_LAYOUT");
+        let names: Vec<_> = airport
+            .vfr_points
+            .iter()
+            .map(|point| point.name.as_str())
+            .collect();
+        assert_eq!(names, ["ECHO"]);
+        assert!(airport.vfr_points[0].lat_deg < 0.0 && airport.vfr_points[0].lon_deg < 0.0);
+    }
+
+    #[test]
+    fn local_ukbu_sector_smoke_loads_runways_sids_boundaries_and_vfr_points_when_present() {
         let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ukbu-aurora/UKBU.isc");
         if !manifest.exists() {
             return;
@@ -2370,6 +2747,43 @@ mod tests {
             .iter()
             .any(|pos| pos.callsign.as_str() == "UKBB_2_APP"
                 || pos.callsign.as_str() == "UKBB_A_GND"));
+
+        // [ARTCC LOW] boundaries from all four FIR files, with identical duplicates merged.
+        let boundary = |name: &str| {
+            sector
+                .airspace_boundaries
+                .iter()
+                .filter(|boundary| boundary.name == name)
+                .collect::<Vec<_>>()
+        };
+        let boryspil = boundary("BORYSPIL_CTR");
+        assert_eq!(boryspil.len(), 1);
+        assert!(boryspil[0].closed);
+        assert_eq!(boryspil[0].vertices.len(), 6);
+        for name in [
+            "KHARKIV_CTR",
+            "ODESA_CTR",
+            "LVIV_CTR",
+            "UZHHOROD_CTR EAST",
+            "CTR_UKHK",
+        ] {
+            assert_eq!(boundary(name).len(), 1, "{name}");
+        }
+
+        // VFR reporting points are discovered per airport and stay empty without a .vfi file.
+        let ukbb_points: Vec<_> = ukbb
+            .vfr_points
+            .iter()
+            .map(|point| (point.name.as_str(), point.altitude_ft))
+            .collect();
+        assert_eq!(ukbb_points.len(), 7);
+        assert!(ukbb_points.contains(&("BRAVO", Some(3000))));
+        let ukhh = sector.find_airport("UKHH").unwrap().1;
+        assert!(ukhh
+            .vfr_points
+            .iter()
+            .any(|point| point.name == "HOTEL" && point.altitude_ft == Some(2500)));
+        assert!(sector.find_airport("UKBE").unwrap().1.vfr_points.is_empty());
     }
 
     #[test]

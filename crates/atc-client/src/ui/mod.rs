@@ -13,6 +13,7 @@ use gpui::{
 };
 
 use crate::core::{
+    airspace::AirspaceLayer,
     context_menu::MenuAction,
     control_panel::ControlPanelAction,
     lists::{EditableListCell, ListFilter, TrafficListKind},
@@ -100,6 +101,7 @@ pub(crate) enum UiEvent {
     CloseTrafficList(TrafficListKind),
     ToggleTrafficListCollapsed(TrafficListKind),
     ToggleFlightPlan,
+    ToggleAirspaceLayer(AirspaceLayer),
     OpenFlightPlan,
     CloseFlightPlan,
     SetTrafficListFilter {

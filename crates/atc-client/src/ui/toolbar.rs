@@ -1,6 +1,7 @@
 use gpui::{deferred, div, prelude::*, px, rgb, Entity, FontWeight, SharedString};
 
 use crate::core::{
+    airspace::{AirspaceLayer, AirspaceToggleProps},
     flight_plan::FlightPlanButtonProps,
     lists::{ListToggleButtonProps, TrafficListKind},
     runways::{RunwayButtonProps, RunwayPickerProps},
@@ -18,7 +19,8 @@ use super::{
     text_input::TextInput,
     theme::{
         toolbar_button, AIRCRAFT_SELECTED, ANCHOR_MAIN, BORDER, BUTTON_BG, BUTTON_HOVER,
-        HINT_AMBER_BG, MUTED, PANEL, PILL_CYAN_BG, ROUTE_AMBER, SELECTED, TEXT,
+        CTR_BOUNDARY, HINT_AMBER_BG, MUTED, PANEL, PILL_CYAN_BG, ROUTE_AMBER, SELECTED, TEXT,
+        VFR_POINT,
     },
     UiDispatcher, UiEvent,
 };
@@ -104,6 +106,13 @@ pub(super) fn render_toolbar(
             .when_some(props.flight_plan_button, |bar, button| {
                 bar.child(render_flight_plan_toggle_button(button, dispatch))
             })
+            .children(
+                props
+                    .airspace_buttons
+                    .iter()
+                    .flatten()
+                    .map(|button| render_airspace_toggle_button(*button, dispatch)),
+            )
             .child(
                 toolbar_button("fit", "Fit Airport")
                     .on_click(dispatch.callback(UiEvent::FitAirport)),
@@ -290,6 +299,37 @@ fn render_flight_plan_toggle_button(
         })
         .on_click(dispatch.callback(UiEvent::ToggleFlightPlan))
         .child("FPL")
+}
+
+fn render_airspace_toggle_button(
+    button: AirspaceToggleProps,
+    dispatch: &UiDispatcher,
+) -> impl IntoElement {
+    let (id, label, color) = match button.layer {
+        AirspaceLayer::CtrBoundaries => ("toggle-ctr-boundaries", "CTR", CTR_BOUNDARY),
+        AirspaceLayer::VfrPoints => ("toggle-vfr-points", "VFR", VFR_POINT),
+    };
+    div()
+        .id(id)
+        .flex_shrink_0()
+        .px_2()
+        .py_1()
+        .rounded_sm()
+        .border_1()
+        .cursor_pointer()
+        .when(button.active, |el| {
+            el.bg(rgb(BUTTON_BG))
+                .border_color(rgb(color))
+                .text_color(rgb(color))
+        })
+        .when(!button.active, |el| {
+            el.bg(rgb(BUTTON_BG))
+                .border_color(rgb(BORDER))
+                .text_color(rgb(MUTED))
+                .hover(|style| style.bg(rgb(BUTTON_HOVER)))
+        })
+        .on_click(dispatch.callback(UiEvent::ToggleAirspaceLayer(button.layer)))
+        .child(label)
 }
 
 fn render_list_toggle_button(

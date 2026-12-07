@@ -1,5 +1,6 @@
 mod aircraft;
 mod airport;
+mod airspace;
 mod anchors;
 mod route;
 
@@ -216,6 +217,7 @@ fn map_canvas(
     let selected = props.selected;
     let camera = props.camera;
     let map_bounds = props.airport_bounds;
+    let airspace = props.airspace;
     let anchor_paint = props.anchor_paint;
     let selected_aircraft = props.selected_aircraft.cloned();
     let selected_route = props.selected_route.take();
@@ -241,7 +243,10 @@ fn map_canvas(
             let transform = camera.layout(map_bounds, viewport(bounds));
             let project = |position| project_map_point(transform, bounds.origin, position);
             let anchors = anchor_paint.map_or(&[][..], |_| airport_anchors(Some(airport)));
-            airport::paint_airport(
+            if airspace.ctr_boundaries {
+                airspace::paint_ctr_boundaries(sector, airport, project, window);
+            }
+            let airport_labels = airport::paint_airport(
                 airport,
                 anchors,
                 anchor_paint.unwrap_or(AnchorPaintMode::Normal),
@@ -250,6 +255,9 @@ fn map_canvas(
                 window,
                 cx,
             );
+            if airspace.vfr_points {
+                airspace::paint_vfr_points(airport, project, bounds, airport_labels, window, cx);
+            }
             if let Some(route) = &selected_route {
                 route::paint_route(route, project, bounds, window, cx);
             }
