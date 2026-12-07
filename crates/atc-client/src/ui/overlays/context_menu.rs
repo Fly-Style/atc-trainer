@@ -4,21 +4,25 @@ use crate::core::{
     view_model::AircraftMenuProps,
 };
 use crate::ui::{
+    text_input::TextInput,
     theme::{
         AIRCRAFT_SELECTED, ANCHOR_MAIN, BORDER, LIST_ROW_HOVER, MUTED, PANEL, ROUTE_AMBER,
         SELECTED, TEXT,
     },
     UiDispatcher, UiEvent,
 };
-use gpui::{div, prelude::*, px, rgb, Bounds, Pixels, SharedString};
+use gpui::{div, prelude::*, px, rgb, Bounds, Entity, MouseButton, Pixels, SharedString};
+
+use super::traffic_lists::render_cell_editor_body;
 
 pub(crate) fn render_context_menu(
     props: &AircraftMenuProps,
+    cell_input: Option<&Entity<TextInput>>,
     dispatch: &UiDispatcher,
 ) -> impl IntoElement {
     match props {
         AircraftMenuProps::Instructor(instructor) => render_instructor_menu(instructor, dispatch),
-        AircraftMenuProps::Student(student) => render_student_menu(student, dispatch),
+        AircraftMenuProps::Student(student) => render_student_menu(student, cell_input, dispatch),
     }
 }
 
@@ -41,6 +45,9 @@ fn menu_shell(
         .border_1()
         .border_color(rgb(BORDER))
         .bg(rgb(PANEL))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
         .on_mouse_down_out({
             let dispatch = dispatch.clone();
             move |_, window, cx| dispatch.emit(UiEvent::DismissAircraftMenu, window, cx)
@@ -111,6 +118,7 @@ fn render_instructor_menu(
 
 fn render_student_menu(
     props: &StudentMenuProps,
+    cell_input: Option<&Entity<TextInput>>,
     dispatch: &UiDispatcher,
 ) -> gpui::Stateful<gpui::Div> {
     menu_shell(props.bounds, props.header.clone(), dispatch).children(
@@ -122,7 +130,11 @@ fn render_student_menu(
                 StudentMenuRowTone::AccentCyan => ANCHOR_MAIN,
                 StudentMenuRowTone::Muted => MUTED,
             };
-            div()
+            let expanded = props
+                .active_editor
+                .as_ref()
+                .filter(|editor| editor.row_index == index);
+            let row_el = div()
                 .id(("student-menu-row", index))
                 .flex()
                 .items_center()
@@ -130,6 +142,9 @@ fn render_student_menu(
                 .gap_2()
                 .h(ROW_HEIGHT)
                 .flex_shrink_0()
+                .when(row.section_break, |el| {
+                    el.border_t_1().border_color(rgb(BORDER))
+                })
                 .when(row.indented, |el| {
                     el.pl(px(20.0)).pr_3().bg(rgb(LIST_ROW_HOVER))
                 })
@@ -150,6 +165,23 @@ fn render_student_menu(
                     el.cursor_pointer()
                         .hover(|style| style.bg(rgb(SELECTED)))
                         .on_click(dispatch.callback(UiEvent::ChooseStudentMenuAction(action)))
+                });
+            div()
+                .flex()
+                .flex_col()
+                .flex_shrink_0()
+                .child(row_el)
+                .when_some(expanded, |container, editor| {
+                    container.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .border_t_1()
+                            .border_b_1()
+                            .border_color(rgb(BORDER))
+                            .bg(rgb(LIST_ROW_HOVER))
+                            .child(render_cell_editor_body(&editor.body, cell_input, dispatch)),
+                    )
                 })
         }),
     )

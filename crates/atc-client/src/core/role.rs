@@ -9,7 +9,7 @@ use atc_shared::{
 use gpui::{Pixels, Point, SharedString};
 
 use super::{
-    lists::{ActiveCellEditor, TrafficListKind},
+    lists::{ActiveCellEditor, MarkEditorHost, TrafficListKind},
     pushback::PushbackTarget,
     route::PendingRouteEdit,
     runways::ActiveRunways,
@@ -104,8 +104,26 @@ impl StudentInteraction {
         changed
     }
 
-    pub const fn dismiss_menu(&mut self) -> bool {
-        let changed = self.menu_anchor.take().is_some() || self.transfer_submenu_open;
+    #[must_use]
+    pub const fn has_map_menu_editor(&self) -> bool {
+        matches!(
+            self.active_cell_editor,
+            Some(ActiveCellEditor {
+                host: MarkEditorHost::MapMenu,
+                ..
+            })
+        )
+    }
+
+    pub fn dismiss_menu(&mut self) -> bool {
+        let closed_map_editor = if self.has_map_menu_editor() {
+            self.active_cell_editor = None;
+            true
+        } else {
+            false
+        };
+        let changed =
+            self.menu_anchor.take().is_some() || self.transfer_submenu_open || closed_map_editor;
         self.transfer_submenu_open = false;
         changed
     }

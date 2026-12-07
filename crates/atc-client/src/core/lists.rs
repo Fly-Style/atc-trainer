@@ -7,7 +7,10 @@ use atc_shared::{
     ground::GroundState,
     ids::AircraftId,
     protocol::StudentAircraftChanges,
-    validation::{is_valid_assigned_altitude, is_valid_squawk, validate_scratchpad},
+    validation::{
+        is_valid_assigned_altitude, is_valid_squawk, validate_assigned_identifier,
+        validate_scratchpad,
+    },
 };
 use gpui::SharedString;
 
@@ -21,9 +24,6 @@ use super::{
 
 /// Non-blocking cue surfaced when a student clicks an editable cell on a non-`Assumed` row.
 pub const ASSUME_TO_EDIT_HINT: &str = "Assume aircraft to edit";
-
-/// Maximum length of a free-text runway or SID identifier when sector data is absent.
-const MAX_IDENTIFIER_CHARS: usize = 16;
 
 /// Operational traffic list overlay selector.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -164,12 +164,19 @@ impl EditableListCell {
     }
 }
 
-/// Active inline cell editor state owned by [`StudentInteraction`](super::role::StudentInteraction).
+/// Where an active inline student mark editor is anchored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MarkEditorHost {
+    List(TrafficListKind),
+    MapMenu,
+}
+
+/// Active inline mark editor state owned by [`StudentInteraction`](super::role::StudentInteraction).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActiveCellEditor {
     pub aircraft_id: AircraftId,
     pub error: Option<SharedString>,
-    pub list: TrafficListKind,
+    pub host: MarkEditorHost,
     pub cell: EditableListCell,
 }
 
@@ -605,13 +612,7 @@ pub fn parse_short_identifier(raw: &str) -> Result<Option<String>, &'static str>
     if trimmed.is_empty() || trimmed == "---" {
         return Ok(None);
     }
-    if !trimmed.is_ascii() || trimmed.bytes().any(|b| b.is_ascii_control()) {
-        return Err("Use plain ASCII letters and digits");
-    }
-    if trimmed.len() > MAX_IDENTIFIER_CHARS {
-        return Err("Must be 16 characters or fewer");
-    }
-    Ok(Some(trimmed.to_ascii_uppercase()))
+    validate_assigned_identifier(raw).map(|value| Some(value.to_ascii_uppercase()))
 }
 
 /// Builds a normalized [`StudentAircraftChanges`] payload from a text-input inline cell edit.
@@ -682,10 +683,36 @@ pub const fn status_choices_for_list(list: TrafficListKind) -> &'static [Student
             StudentStatus::Pushback,
             StudentStatus::Startup,
             StudentStatus::TaxiOut,
+            StudentStatus::DepReady,
             StudentStatus::Lineup,
             StudentStatus::Takeoff,
         ],
-        TrafficListKind::Arrivals => &[StudentStatus::None, StudentStatus::TaxiIn],
+        TrafficListKind::Arrivals => &[
+            StudentStatus::None,
+            StudentStatus::TaxiIn,
+            StudentStatus::Parked,
+        ],
+    }
+}
+
+/// Ordered `StudentStatus` options offered in the map context menu for an aircraft bucket.
+#[must_use]
+pub const fn status_choices_for_bucket(bucket: ListBucket) -> &'static [StudentStatus] {
+    match bucket {
+        ListBucket::Departure => status_choices_for_list(TrafficListKind::Departures),
+        ListBucket::Arrival => status_choices_for_list(TrafficListKind::Arrivals),
+        ListBucket::Both | ListBucket::None => &[
+            StudentStatus::None,
+            StudentStatus::Cleared,
+            StudentStatus::Pushback,
+            StudentStatus::Startup,
+            StudentStatus::TaxiOut,
+            StudentStatus::DepReady,
+            StudentStatus::Lineup,
+            StudentStatus::Takeoff,
+            StudentStatus::TaxiIn,
+            StudentStatus::Parked,
+        ],
     }
 }
 
@@ -779,7 +806,115 @@ pub(crate) fn list_toggle_buttons(
     ]
 }
 
-/// Projects the active inline cell editor popover props for an `Assumed` aircraft.
+/// Projects the inline mark editor body (dropdown options, status choices, or text input) for
+/// an `Assumed` aircraft.
+#[must_use]
+pub(crate) fn cell_editor_body_props(
+    cell: EditableListCell,
+    error: Option<&SharedString>,
+    aircraft: &AircraftState,
+    airport: Option<&Airport>,
+    active_runways: Option<&ActiveRunways>,
+    sid_candidates: &[&SidProcedure],
+    status_choices: &[StudentStatus],
+) -> Option<CellEditorBodyProps> {
+    if aircraft.student.label_control != LabelControlState::Assumed {
+        return None;
+    }
+    let uses_text = match cell {
+        EditableListCell::Climb | EditableListCell::Squawk | EditableListCell::Remarks => true,
+        EditableListCell::Runway => airport.is_none_or(|airport| airport.runways.is_empty()),
+        EditableListCell::Sid => airport.is_none_or(|airport| airport.sids.is_empty()),
+        EditableListCell::Status => false,
+    };
+    if uses_text {
+        return Some(CellEditorBodyProps::TextInput {
+            error: error.cloned(),
+        });
+    }
+    match cell {
+        EditableListCell::Runway => {
+            let airport = airport?;
+            let assigned = trimmed_non_empty(aircraft.student.assigned_runway.as_deref());
+            let mut options = Vec::with_capacity(airport.runways.len() + 1);
+            options.push(CellOptionProps {
+                label: "— Clear".into(),
+                detail: None,
+                value: None,
+                active: assigned.is_none(),
+            });
+            for runway in &airport.runways {
+                let is_dep = active_runways
+                    .is_some_and(|active| active.is_active(&runway.name, RunwayUse::Dep));
+                let is_arr = active_runways
+                    .is_some_and(|active| active.is_active(&runway.name, RunwayUse::Arr));
+                let detail = match (is_dep, is_arr) {
+                    (true, true) => Some("DEP · ARR".into()),
+                    (true, false) => Some("DEP".into()),
+                    (false, true) => Some("ARR".into()),
+                    (false, false) => runway
+                        .course_deg
+                        .map(|course| format!("{course:03}°").into()),
+                };
+                options.push(CellOptionProps {
+                    label: runway.name.clone().into(),
+                    detail,
+                    value: Some(runway.name.clone()),
+                    active: assigned
+                        .is_some_and(|current| current.eq_ignore_ascii_case(&runway.name)),
+                });
+            }
+            Some(CellEditorBodyProps::Options {
+                options,
+                empty_notice: None,
+            })
+        }
+        EditableListCell::Sid => {
+            let assigned = trimmed_non_empty(aircraft.student.assigned_sid.as_deref());
+            let mut options = Vec::with_capacity(sid_candidates.len() + 1);
+            options.push(CellOptionProps {
+                label: "— Clear".into(),
+                detail: None,
+                value: None,
+                active: assigned.is_none(),
+            });
+            for sid in sid_candidates {
+                let detail = if sid.exit_fix.is_empty() {
+                    Some(sid.runway.clone().into())
+                } else {
+                    Some(format!("{} · {}", sid.runway, sid.exit_fix).into())
+                };
+                options.push(CellOptionProps {
+                    label: sid.name.clone().into(),
+                    detail,
+                    value: Some(sid.name.clone()),
+                    active: assigned.is_some_and(|current| current.eq_ignore_ascii_case(&sid.name)),
+                });
+            }
+            let empty_notice = sid_candidates
+                .is_empty()
+                .then_some("No active DEP runways or matching SIDs.");
+            Some(CellEditorBodyProps::Options {
+                options,
+                empty_notice,
+            })
+        }
+        EditableListCell::Status => {
+            let options = status_choices
+                .iter()
+                .map(|&status| StatusOptionProps {
+                    label: status.short_label().unwrap_or("— Clear"),
+                    status,
+                    active: aircraft.student.status == status,
+                })
+                .collect();
+            Some(CellEditorBodyProps::Status(options))
+        }
+        EditableListCell::Climb | EditableListCell::Squawk | EditableListCell::Remarks => None,
+    }
+}
+
+/// Projects the active inline cell editor popover props for an `Assumed` aircraft in DEP/ARR lists.
 #[must_use]
 pub(crate) fn cell_editor_props(
     editor: &ActiveCellEditor,
@@ -788,100 +923,21 @@ pub(crate) fn cell_editor_props(
     active_runways: Option<&ActiveRunways>,
     sid_candidates: &[&SidProcedure],
 ) -> Option<CellEditorProps> {
-    if aircraft.student.label_control != LabelControlState::Assumed {
+    let MarkEditorHost::List(list) = editor.host else {
         return None;
-    }
-    let body = if cell_uses_text_input(editor.cell, airport) {
-        CellEditorBodyProps::TextInput {
-            error: editor.error.clone(),
-        }
-    } else {
-        match editor.cell {
-            EditableListCell::Runway => {
-                let assigned = trimmed_non_empty(aircraft.student.assigned_runway.as_deref());
-                let mut options = Vec::with_capacity(airport.runways.len() + 1);
-                options.push(CellOptionProps {
-                    label: "— Clear".into(),
-                    detail: None,
-                    value: None,
-                    active: assigned.is_none(),
-                });
-                for runway in &airport.runways {
-                    let is_dep = active_runways
-                        .is_some_and(|active| active.is_active(&runway.name, RunwayUse::Dep));
-                    let is_arr = active_runways
-                        .is_some_and(|active| active.is_active(&runway.name, RunwayUse::Arr));
-                    let detail = match (is_dep, is_arr) {
-                        (true, true) => Some("DEP · ARR".into()),
-                        (true, false) => Some("DEP".into()),
-                        (false, true) => Some("ARR".into()),
-                        (false, false) => runway
-                            .course_deg
-                            .map(|course| format!("{course:03}°").into()),
-                    };
-                    options.push(CellOptionProps {
-                        label: runway.name.clone().into(),
-                        detail,
-                        value: Some(runway.name.clone()),
-                        active: assigned
-                            .is_some_and(|current| current.eq_ignore_ascii_case(&runway.name)),
-                    });
-                }
-                CellEditorBodyProps::Options {
-                    options,
-                    empty_notice: None,
-                }
-            }
-            EditableListCell::Sid => {
-                let assigned = trimmed_non_empty(aircraft.student.assigned_sid.as_deref());
-                let mut options = Vec::with_capacity(sid_candidates.len() + 1);
-                options.push(CellOptionProps {
-                    label: "— Clear".into(),
-                    detail: None,
-                    value: None,
-                    active: assigned.is_none(),
-                });
-                for sid in sid_candidates {
-                    let detail = if sid.exit_fix.is_empty() {
-                        Some(sid.runway.clone().into())
-                    } else {
-                        Some(format!("{} · {}", sid.runway, sid.exit_fix).into())
-                    };
-                    options.push(CellOptionProps {
-                        label: sid.name.clone().into(),
-                        detail,
-                        value: Some(sid.name.clone()),
-                        active: assigned
-                            .is_some_and(|current| current.eq_ignore_ascii_case(&sid.name)),
-                    });
-                }
-                let empty_notice = sid_candidates
-                    .is_empty()
-                    .then_some("No active DEP runways or matching SIDs.");
-                CellEditorBodyProps::Options {
-                    options,
-                    empty_notice,
-                }
-            }
-            EditableListCell::Status => {
-                let options = status_choices_for_list(editor.list)
-                    .iter()
-                    .map(|&status| StatusOptionProps {
-                        label: status.short_label().unwrap_or("— Clear"),
-                        status,
-                        active: aircraft.student.status == status,
-                    })
-                    .collect();
-                CellEditorBodyProps::Status(options)
-            }
-            EditableListCell::Climb | EditableListCell::Squawk | EditableListCell::Remarks => {
-                return None;
-            }
-        }
     };
+    let body = cell_editor_body_props(
+        editor.cell,
+        editor.error.as_ref(),
+        aircraft,
+        Some(airport),
+        active_runways,
+        sid_candidates,
+        status_choices_for_list(list),
+    )?;
 
     Some(CellEditorProps {
-        list: editor.list,
+        list,
         aircraft_id: editor.aircraft_id.clone(),
         callsign: aircraft.callsign.clone().into(),
         cell: editor.cell,
@@ -1471,16 +1527,32 @@ mod tests {
     #[test]
     fn cell_editor_props_gates_on_assumed_and_uses_sid_candidates() {
         use super::{
-            cell_editor_props, ActiveCellEditor, CellEditorBodyProps, EditableListCell,
+            cell_editor_props, status_choices_for_bucket, status_choices_for_list,
+            ActiveCellEditor, CellEditorBodyProps, EditableListCell, MarkEditorHost,
             TrafficListKind,
         };
+
+        assert!(status_choices_for_list(TrafficListKind::Departures)
+            .contains(&StudentStatus::DepReady));
+        assert!(!status_choices_for_list(TrafficListKind::Departures)
+            .contains(&StudentStatus::Parked));
+        assert_eq!(
+            status_choices_for_list(TrafficListKind::Arrivals),
+            &[
+                StudentStatus::None,
+                StudentStatus::TaxiIn,
+                StudentStatus::Parked,
+            ]
+        );
+        assert!(status_choices_for_bucket(ListBucket::Both).contains(&StudentStatus::DepReady));
+        assert!(status_choices_for_bucket(ListBucket::Both).contains(&StudentStatus::Parked));
 
         let sector = test_sector_with_sids();
         let airport = &sector.airports[0];
         let mut aircraft =
             make_aircraft("ac_1", "DEP1", GroundState::Cleared, "ZZAA", "EGLL", 50.0, 10.0);
         let editor = ActiveCellEditor {
-            list: TrafficListKind::Departures,
+            host: MarkEditorHost::List(TrafficListKind::Departures),
             aircraft_id: aircraft.aircraft_id.clone(),
             cell: EditableListCell::Sid,
             error: None,
@@ -1508,6 +1580,13 @@ mod tests {
             options[1].detail.as_ref().map(AsRef::as_ref),
             Some("36R · BASOR")
         );
+
+        // MapMenu-hosted editors do not project into the DEP/ARR list overlay.
+        let map_editor = ActiveCellEditor {
+            host: MarkEditorHost::MapMenu,
+            ..editor
+        };
+        assert!(cell_editor_props(&map_editor, &aircraft, airport, None, &candidates).is_none());
     }
 
     #[test]

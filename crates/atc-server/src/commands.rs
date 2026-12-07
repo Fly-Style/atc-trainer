@@ -17,7 +17,8 @@ use atc_shared::protocol::{
 use atc_shared::role::StudentPositionType;
 use atc_shared::session::SessionStatus;
 use atc_shared::validation::{
-    is_valid_assigned_altitude, is_valid_coordinates, is_valid_squawk, validate_scratchpad,
+    is_valid_assigned_altitude, is_valid_coordinates, is_valid_squawk,
+    validate_assigned_identifier, validate_scratchpad,
 };
 
 use crate::app::AppState;
@@ -597,6 +598,20 @@ fn apply_student_changes(
     student: &mut StudentAircraftState,
     changes: StudentAircraftChanges,
 ) -> Result<(), AppError> {
+    let normalized_runway = match changes.assigned_runway {
+        Some(Some(raw)) => Some(Some(validate_assigned_identifier(&raw).map_err(
+            |reason| AppError::BadRequest(format!("invalid assigned runway: {reason}")),
+        )?)),
+        Some(None) => Some(None),
+        None => None,
+    };
+    let normalized_sid = match changes.assigned_sid {
+        Some(Some(raw)) => Some(Some(validate_assigned_identifier(&raw).map_err(
+            |reason| AppError::BadRequest(format!("invalid assigned SID: {reason}")),
+        )?)),
+        Some(None) => Some(None),
+        None => None,
+    };
     if let Some(Some(code)) = &changes.assigned_squawk {
         if !is_valid_squawk(code) {
             return Err(AppError::BadRequest("invalid assigned squawk".into()));
@@ -617,10 +632,10 @@ fn apply_student_changes(
     if let Some(status) = changes.status {
         student.status = status;
     }
-    if let Some(runway) = changes.assigned_runway {
+    if let Some(runway) = normalized_runway {
         student.assigned_runway = runway;
     }
-    if let Some(sid) = changes.assigned_sid {
+    if let Some(sid) = normalized_sid {
         student.assigned_sid = sid;
     }
     if let Some(squawk) = changes.assigned_squawk {
@@ -897,6 +912,114 @@ mod tests {
         assert_eq!(aircraft.student.assigned_runway.as_deref(), Some("18"));
         assert_eq!(aircraft.student.assigned_squawk.as_deref(), Some("4123"));
         assert_eq!(aircraft.student.scratchpad.as_deref(), Some("HP B"));
+    }
+
+    #[test]
+    fn student_runway_and_sid_validation_trims_rejects_invalid_and_accepts_clears() {
+        let arc = sample_record(StudentPositionType::Gnd);
+        let aircraft_id = AircraftId::new("ac_t");
+        handle_student_command(
+            &arc,
+            StudentCommand::AssumeAircraft {
+                aircraft_id: aircraft_id.clone(),
+            },
+        )
+        .unwrap();
+
+        handle_student_command(
+            &arc,
+            StudentCommand::UpdateAircraft {
+                aircraft_id: aircraft_id.clone(),
+                changes: StudentAircraftChanges {
+                    status: Some(StudentStatus::DepReady),
+                    assigned_runway: Some(Some("  36R  ".into())),
+                    assigned_sid: Some(Some("  BASO1R  ".into())),
+                    ..StudentAircraftChanges::default()
+                },
+            },
+        )
+        .unwrap();
+        {
+            let rec = arc.lock().unwrap();
+            let student = &rec.aircraft[0].student;
+            assert_eq!(student.status, StudentStatus::DepReady);
+            assert_eq!(student.assigned_runway.as_deref(), Some("36R"));
+            assert_eq!(student.assigned_sid.as_deref(), Some("BASO1R"));
+        }
+
+        for invalid in [
+            StudentAircraftChanges {
+                assigned_runway: Some(Some("   ".into())),
+                ..StudentAircraftChanges::default()
+            },
+            StudentAircraftChanges {
+                assigned_runway: Some(Some("12345678901234567".into())),
+                ..StudentAircraftChanges::default()
+            },
+            StudentAircraftChanges {
+                assigned_runway: Some(Some("36R\n".into())),
+                ..StudentAircraftChanges::default()
+            },
+            StudentAircraftChanges {
+                assigned_runway: Some(Some("36Я".into())),
+                ..StudentAircraftChanges::default()
+            },
+            StudentAircraftChanges {
+                assigned_sid: Some(Some("".into())),
+                ..StudentAircraftChanges::default()
+            },
+            StudentAircraftChanges {
+                assigned_sid: Some(Some("SID_TOO_LONG_1234".into())),
+                ..StudentAircraftChanges::default()
+            },
+            StudentAircraftChanges {
+                assigned_sid: Some(Some("BASO\t1R".into())),
+                ..StudentAircraftChanges::default()
+            },
+            StudentAircraftChanges {
+                assigned_sid: Some(Some("BASO1Я".into())),
+                ..StudentAircraftChanges::default()
+            },
+        ] {
+            assert!(matches!(
+                handle_student_command(
+                    &arc,
+                    StudentCommand::UpdateAircraft {
+                        aircraft_id: aircraft_id.clone(),
+                        changes: invalid,
+                    },
+                ),
+                Err(AppError::BadRequest(_))
+            ));
+        }
+
+        // Rejected updates leave previously valid fields intact.
+        {
+            let rec = arc.lock().unwrap();
+            let student = &rec.aircraft[0].student;
+            assert_eq!(student.assigned_runway.as_deref(), Some("36R"));
+            assert_eq!(student.assigned_sid.as_deref(), Some("BASO1R"));
+        }
+
+        // Explicit clears succeed and Parked status roundtrips cleanly.
+        handle_student_command(
+            &arc,
+            StudentCommand::UpdateAircraft {
+                aircraft_id,
+                changes: StudentAircraftChanges {
+                    status: Some(StudentStatus::Parked),
+                    assigned_runway: Some(None),
+                    assigned_sid: Some(None),
+                    ..StudentAircraftChanges::default()
+                },
+            },
+        )
+        .unwrap();
+        let rec = arc.lock().unwrap();
+        let student = &rec.aircraft[0].student;
+        assert_eq!(student.status, StudentStatus::Parked);
+        assert_eq!(student.assigned_runway, None);
+        assert_eq!(student.assigned_sid, None);
     }
 
     #[tokio::test]

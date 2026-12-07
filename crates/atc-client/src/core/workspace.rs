@@ -18,7 +18,7 @@ use super::{
     lists::{
         build_cell_option_changes, build_cell_text_changes, build_status_changes,
         cell_initial_text, cell_uses_text_input, ActiveCellEditor, EditableListCell, ListFilter,
-        TrafficListKind, TrafficListsState, ASSUME_TO_EDIT_HINT,
+        MarkEditorHost, TrafficListKind, TrafficListsState, ASSUME_TO_EDIT_HINT,
     },
     pushback::OutsideClickButton,
     role::{
@@ -1534,7 +1534,9 @@ impl WorkspaceState {
         let should_close = student
             .active_cell_editor
             .as_ref()
-            .is_some_and(|editor| list.is_none_or(|kind| editor.list == kind));
+            .is_some_and(|editor| {
+                list.is_none_or(|kind| editor.host == MarkEditorHost::List(kind))
+            });
         if should_close {
             student.active_cell_editor = None;
             transition.push(WorkspaceEffect::CloseListCellInput);
@@ -1602,7 +1604,7 @@ impl WorkspaceState {
 
         student.edit_hint = None;
         student.active_cell_editor = Some(ActiveCellEditor {
-            list,
+            host: MarkEditorHost::List(list),
             aircraft_id,
             cell,
             error: None,
@@ -1624,11 +1626,11 @@ impl WorkspaceState {
         if self.joined_student().is_none() {
             return;
         }
-        let Some((list, aircraft_id, cell)) = self
+        let Some((host, aircraft_id, cell)) = self
             .role
             .student_interaction()
             .and_then(|student| student.active_cell_editor.as_ref())
-            .map(|editor| (editor.list, editor.aircraft_id.clone(), editor.cell))
+            .map(|editor| (editor.host, editor.aircraft_id.clone(), editor.cell))
         else {
             return;
         };
@@ -1640,10 +1642,15 @@ impl WorkspaceState {
             return;
         };
         student.active_cell_editor = None;
+        if host == MarkEditorHost::MapMenu {
+            student.dismiss_menu();
+        }
         transition.push(WorkspaceEffect::CloseListCellInput);
         transition.push(WorkspaceEffect::FocusWorkspace);
         if !is_assumed {
-            student.edit_hint = Some((list, ASSUME_TO_EDIT_HINT.into()));
+            if let MarkEditorHost::List(list) = host {
+                student.edit_hint = Some((list, ASSUME_TO_EDIT_HINT.into()));
+            }
             return;
         }
         if let Some(changes) = build_cell_option_changes(cell, value) {
@@ -1660,12 +1667,12 @@ impl WorkspaceState {
         if self.joined_student().is_none() {
             return;
         }
-        let Some((list, aircraft_id)) = self
+        let Some((host, aircraft_id)) = self
             .role
             .student_interaction()
             .and_then(|student| student.active_cell_editor.as_ref())
             .filter(|editor| editor.cell == EditableListCell::Status)
-            .map(|editor| (editor.list, editor.aircraft_id.clone()))
+            .map(|editor| (editor.host, editor.aircraft_id.clone()))
         else {
             return;
         };
@@ -1677,10 +1684,15 @@ impl WorkspaceState {
             return;
         };
         student.active_cell_editor = None;
+        if host == MarkEditorHost::MapMenu {
+            student.dismiss_menu();
+        }
         transition.push(WorkspaceEffect::CloseListCellInput);
         transition.push(WorkspaceEffect::FocusWorkspace);
         if !is_assumed {
-            student.edit_hint = Some((list, ASSUME_TO_EDIT_HINT.into()));
+            if let MarkEditorHost::List(list) = host {
+                student.edit_hint = Some((list, ASSUME_TO_EDIT_HINT.into()));
+            }
             return;
         }
         let changes = build_status_changes(status);
@@ -1696,11 +1708,11 @@ impl WorkspaceState {
         if self.joined_student().is_none() {
             return;
         }
-        let Some((list, aircraft_id, cell)) = self
+        let Some((host, aircraft_id, cell)) = self
             .role
             .student_interaction()
             .and_then(|student| student.active_cell_editor.as_ref())
-            .map(|editor| (editor.list, editor.aircraft_id.clone(), editor.cell))
+            .map(|editor| (editor.host, editor.aircraft_id.clone(), editor.cell))
         else {
             return;
         };
@@ -1711,7 +1723,14 @@ impl WorkspaceState {
         if !is_assumed {
             if let Some(student) = self.role.student_interaction_mut() {
                 student.active_cell_editor = None;
-                student.edit_hint = Some((list, ASSUME_TO_EDIT_HINT.into()));
+                match host {
+                    MarkEditorHost::List(list) => {
+                        student.edit_hint = Some((list, ASSUME_TO_EDIT_HINT.into()));
+                    }
+                    MarkEditorHost::MapMenu => {
+                        student.dismiss_menu();
+                    }
+                }
             }
             transition.push(WorkspaceEffect::CloseListCellInput);
             transition.push(WorkspaceEffect::FocusWorkspace);
@@ -1722,6 +1741,9 @@ impl WorkspaceState {
                 if let Some(student) = self.role.student_interaction_mut() {
                     student.active_cell_editor = None;
                     student.edit_hint = None;
+                    if host == MarkEditorHost::MapMenu {
+                        student.dismiss_menu();
+                    }
                 }
                 transition.push(WorkspaceEffect::CloseListCellInput);
                 transition.push(WorkspaceEffect::FocusWorkspace);
@@ -1791,33 +1813,129 @@ impl WorkspaceState {
                             transition.push(WorkspaceEffect::FocusWorkspace);
                             transition.push(WorkspaceEffect::CancelPointerGesture);
                         } else {
+                            let had_map_editor = student.has_map_menu_editor();
                             transition.changed = student.dismiss_menu();
+                            if had_map_editor {
+                                transition.push(WorkspaceEffect::CloseListCellInput);
+                                transition.push(WorkspaceEffect::FocusWorkspace);
+                            }
                         }
                     }
                 }
                 Intent::DismissAircraftMenu => {
                     if let Some(student) = self.role.student_interaction_mut() {
+                        let had_map_editor = student.has_map_menu_editor();
                         transition.changed = student.dismiss_menu();
+                        if had_map_editor {
+                            transition.push(WorkspaceEffect::CloseListCellInput);
+                            transition.push(WorkspaceEffect::FocusWorkspace);
+                        }
                     }
                 }
                 Intent::ChooseStudentMenuAction(action) => {
                     let visibility = self.visibility_policy();
+                    let editor_airport = runway_picker_airport(
+                        self.sector.as_ref(),
+                        self.selected,
+                        self.session.as_deref(),
+                    )
+                    .or_else(|| {
+                        self.sector
+                            .as_ref()
+                            .and_then(|(_, sector)| sector.airports.get(self.selected))
+                    });
                     let session = self.session.as_deref();
                     let emulated_neighbors = session
                         .map_or(&[][..], |session| session.state.emulated_neighbors.as_slice());
+                    let selected_id = self
+                        .role
+                        .student_interaction()
+                        .and_then(|student| student.selected_aircraft.clone());
+                    let selected = selected_id.as_ref().and_then(|id| {
+                        session.and_then(|session| {
+                            session
+                                .state
+                                .aircraft
+                                .iter()
+                                .find(|entry| &entry.aircraft_id == id && visibility.is_visible(entry))
+                        })
+                    });
+                    let toggle_info = match (&action, selected) {
+                        (StudentMenuAction::ToggleMarkEditor(cell), Some(target)) => {
+                            let uses_text = match editor_airport {
+                                Some(airport) => cell_uses_text_input(*cell, airport),
+                                None => !matches!(cell, EditableListCell::Status),
+                            };
+                            let initial_value = if uses_text {
+                                cell_initial_text(*cell, target)
+                            } else {
+                                String::new()
+                            };
+                            Some((target.aircraft_id.clone(), uses_text, initial_value))
+                        }
+                        _ => None,
+                    };
                     if let Some(student) = self.role.student_interaction_mut() {
-                        let selected = student.selected_aircraft.as_ref().and_then(|id| {
-                            session.and_then(|session| {
-                                session.state.aircraft.iter().find(|entry| {
-                                    &entry.aircraft_id == id && visibility.is_visible(entry)
-                                })
-                            })
-                        });
-                        let outcome =
-                            student.choose_menu_action(action, selected, emulated_neighbors);
-                        transition.changed = !matches!(outcome, StudentMenuOutcome::Ignored);
-                        if let StudentMenuOutcome::DispatchCommand(command) = outcome {
-                            transition.push(WorkspaceEffect::SendStudentCommand(Box::new(command)));
+                        let had_map_editor = student.has_map_menu_editor();
+                        let outcome = student.choose_menu_action(
+                            action,
+                            selected,
+                            editor_airport,
+                            emulated_neighbors,
+                        );
+                        match outcome {
+                            StudentMenuOutcome::Ignored => {}
+                            StudentMenuOutcome::Dismissed | StudentMenuOutcome::SubmenuToggled => {
+                                transition.changed = true;
+                                if had_map_editor {
+                                    transition.push(WorkspaceEffect::CloseListCellInput);
+                                    transition.push(WorkspaceEffect::FocusWorkspace);
+                                }
+                            }
+                            StudentMenuOutcome::ToggleMarkEditor(cell) => {
+                                if let Some((aircraft_id, uses_text, initial_value)) = toggle_info {
+                                    let already_open = student.active_cell_editor.as_ref().is_some_and(
+                                        |editor| {
+                                            editor.host == MarkEditorHost::MapMenu
+                                                && editor.aircraft_id == aircraft_id
+                                                && editor.cell == cell
+                                        },
+                                    );
+                                    if already_open {
+                                        student.active_cell_editor = None;
+                                        transition.changed = true;
+                                        if had_map_editor {
+                                            transition.push(WorkspaceEffect::CloseListCellInput);
+                                            transition.push(WorkspaceEffect::FocusWorkspace);
+                                        }
+                                    } else {
+                                        student.active_cell_editor = Some(ActiveCellEditor {
+                                            host: MarkEditorHost::MapMenu,
+                                            aircraft_id,
+                                            cell,
+                                            error: None,
+                                        });
+                                        if uses_text {
+                                            transition.push(WorkspaceEffect::OpenListCellInput {
+                                                initial_value,
+                                                placeholder: cell.placeholder(),
+                                            });
+                                        } else {
+                                            transition.changed = true;
+                                            if had_map_editor {
+                                                transition.push(WorkspaceEffect::CloseListCellInput);
+                                                transition.push(WorkspaceEffect::FocusWorkspace);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            StudentMenuOutcome::DispatchCommand(command) => {
+                                if had_map_editor {
+                                    transition.push(WorkspaceEffect::CloseListCellInput);
+                                }
+                                transition.push(WorkspaceEffect::SendStudentCommand(Box::new(command)));
+                            }
                         }
                     }
                 }
