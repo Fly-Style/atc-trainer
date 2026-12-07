@@ -86,6 +86,11 @@ pub(crate) struct MapChromeProps<'a> {
     pub picking_pushback: bool,
 }
 
+pub(crate) struct SidebarProps<'a> {
+    pub airports: &'a [Airport],
+    pub selected: usize,
+}
+
 pub(crate) enum AircraftMenuProps {
     Instructor(ContextMenuProps),
     Student(StudentMenuProps),
@@ -97,6 +102,7 @@ pub(crate) struct MapWorkspaceViewModel<'a> {
     pub host: Option<HostBannerProps<'a>>,
     pub student: Option<StudentBannerProps<'a>>,
     pub status: Option<StatusBarProps>,
+    pub sidebar: Option<SidebarProps<'a>>,
     pub chrome: MapChromeProps<'a>,
     pub sector: Option<&'a Arc<Sector>>,
     pub selected: usize,
@@ -350,6 +356,14 @@ impl<'a> WorkspaceViewModel<'a> {
                         anchors.iter().any(supports_taxi),
                     ),
                 }),
+                sidebar: state
+                    .sector
+                    .as_ref()
+                    .filter(|_| state.can_select_airport())
+                    .map(|(_, sector)| SidebarProps {
+                        airports: &sector.airports,
+                        selected: state.selected,
+                    }),
                 chrome: MapChromeProps {
                     airport,
                     anchors_visible: !anchors.is_empty(),
@@ -1450,5 +1464,160 @@ mod tests {
         assert_eq!(hud.header.as_ref(), "TRANSFERS (2)");
         assert_eq!(hud.from_student[0].callsign.as_ref(), "WZZ915");
         assert_eq!(hud.to_student[0].callsign.as_ref(), "AUI5101");
+    }
+
+    #[test]
+    fn projects_airport_sidebar_only_for_local_instructor() {
+        use crate::{
+            core::workspace::{
+                HostStartedPayload, WorkspaceConfig, WorkspaceIntent, WorkspaceState,
+            },
+            sector,
+        };
+        use atc_shared::{
+            ids::{PositionId, SessionHash, SessionId, StudentToken},
+            protocol::{JoinStudentResponse, ServerEvent},
+            role::StudentPositionType,
+            session::{SessionState, SessionStatus},
+        };
+        use time::OffsetDateTime;
+
+        let dir = tempfile::tempdir().unwrap();
+        let manifest = dir.path().join("UKBU.isc");
+        let include = dir.path().join("Include");
+        std::fs::create_dir(&include).unwrap();
+        std::fs::write(&manifest, "[GEO]\nF;ukbb.geo\nF;ukkk.geo\n").unwrap();
+        std::fs::write(
+            include.join("ukbb.geo"),
+            "50.34;30.89;50.35;30.90;RUNWAY;\n",
+        )
+        .unwrap();
+        std::fs::write(
+            include.join("ukkk.geo"),
+            "50.40;30.45;50.41;30.46;RUNWAY;\n",
+        )
+        .unwrap();
+        let sector = sector::load(&manifest).unwrap();
+        let sector_id = sector.identity.sector_id.clone();
+
+        // Empty local workspace has no sector, so no sidebar.
+        let mut instructor = WorkspaceState::new(WorkspaceConfig::default());
+        let ScreenViewModel::Workspace(empty_ws) =
+            WorkspaceViewModel::project(&instructor, Bounds::default()).screen
+        else {
+            panic!("expected workspace");
+        };
+        assert!(empty_ws.sidebar.is_none());
+
+        // Local instructor with a loaded sector sees the AIRPORTS sidebar and can switch airports.
+        instructor.apply(WorkspaceIntent::StartSectorLoad(manifest.clone()));
+        instructor.apply(WorkspaceIntent::SectorLoaded {
+            file_name: "UKBU.isc".into(),
+            result: Ok(Box::new(sector::load(&manifest).unwrap())),
+        });
+        let ScreenViewModel::Workspace(local_ws) =
+            WorkspaceViewModel::project(&instructor, Bounds::default()).screen
+        else {
+            panic!("expected workspace");
+        };
+        let sidebar = local_ws
+            .sidebar
+            .expect("local instructor should see sidebar");
+        assert_eq!(sidebar.airports.len(), 2);
+        assert_eq!(sidebar.selected, 0);
+
+        instructor.apply(WorkspaceIntent::NextAirport);
+        let ScreenViewModel::Workspace(switched_ws) =
+            WorkspaceViewModel::project(&instructor, Bounds::default()).screen
+        else {
+            panic!("expected workspace");
+        };
+        assert_eq!(switched_ws.sidebar.unwrap().selected, 1);
+
+        // Starting to host hides the sidebar immediately.
+        instructor.apply(WorkspaceIntent::HostSessionRequested);
+        let ScreenViewModel::Workspace(starting_ws) =
+            WorkspaceViewModel::project(&instructor, Bounds::default()).screen
+        else {
+            panic!("expected workspace");
+        };
+        assert!(starting_ws.sidebar.is_none());
+
+        // If host startup fails, returning to Local restores the sidebar.
+        instructor.apply(WorkspaceIntent::HostStarted(Err("bind failed".into())));
+        let ScreenViewModel::Workspace(recovered_ws) =
+            WorkspaceViewModel::project(&instructor, Bounds::default()).screen
+        else {
+            panic!("expected workspace");
+        };
+        assert!(recovered_ws.sidebar.is_some());
+
+        // Active hosting keeps the sidebar hidden.
+        instructor.apply(WorkspaceIntent::HostSessionRequested);
+        instructor.apply(WorkspaceIntent::HostStarted(Ok(Box::new(
+            HostStartedPayload {
+                address: "http://127.0.0.1:8080".into(),
+                join_string: "join-X".into(),
+                session_id: SessionId::new("sess_1"),
+                trainer_token: "trn_1".into(),
+            },
+        ))));
+        let ScreenViewModel::Workspace(hosting_ws) =
+            WorkspaceViewModel::project(&instructor, Bounds::default()).screen
+        else {
+            panic!("expected workspace");
+        };
+        assert!(hosting_ws.sidebar.is_none());
+
+        // Joined student in a live session also has no sidebar.
+        let mut student = WorkspaceState::new(WorkspaceConfig::default());
+        student.apply(WorkspaceIntent::StartSectorLoad(manifest));
+        student.apply(WorkspaceIntent::SectorLoaded {
+            file_name: "UKBU.isc".into(),
+            result: Ok(Box::new(sector)),
+        });
+        student.apply(WorkspaceIntent::ShowJoinForm);
+        student.apply(WorkspaceIntent::SubmitJoin {
+            address_result: Ok("http://127.0.0.1:8080".into()),
+            raw_invitation: "join-X".into(),
+        });
+        student.apply(WorkspaceIntent::JoinCompleted {
+            address: "http://127.0.0.1:8080".into(),
+            result: Ok(Box::new(JoinStudentResponse {
+                student_token: StudentToken::new("stu_1"),
+                session_id: SessionId::new("sess_1"),
+                position_id: PositionId::new("pos_1"),
+                position_type: StudentPositionType::Gnd,
+                sector_id: sector_id.clone(),
+                sector_name: "UKBU".into(),
+                airport_icao: Some("UKBB".into()),
+            })),
+        });
+        student.apply(WorkspaceIntent::ServerEventReceived(Box::new(
+            ServerEvent::SessionState(Box::new(SessionState {
+                session_id: SessionId::new("sess_1"),
+                name: "Test".into(),
+                session_hash: SessionHash::new("join-X"),
+                status: SessionStatus::Running,
+                sector_id,
+                sector_name: "UKBU".into(),
+                airport_icao: Some("UKBB".into()),
+                atc_positions: Vec::new(),
+                emulated_neighbors: Vec::new(),
+                student_position: None,
+                trainers: Vec::new(),
+                aircraft: Vec::new(),
+                active_runway: "36R".into(),
+                metar: String::new(),
+                server_time: OffsetDateTime::now_utc(),
+                revision: 1,
+            })),
+        )));
+        let ScreenViewModel::Workspace(student_ws) =
+            WorkspaceViewModel::project(&student, Bounds::default()).screen
+        else {
+            panic!("expected student workspace");
+        };
+        assert!(student_ws.sidebar.is_none());
     }
 }
