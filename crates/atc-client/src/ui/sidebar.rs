@@ -2,12 +2,11 @@ use super::{
     theme::{BORDER, MUTED, PANEL, SELECTED},
     UiDispatcher, UiEvent,
 };
-use crate::sector::Airport;
+use crate::core::view_model::SidebarProps;
 use gpui::{div, prelude::*, px, rgb, ScrollHandle};
 
 pub(super) fn render_sidebar(
-    airports: &[Airport],
-    selected: usize,
+    props: &SidebarProps<'_>,
     scroll: &ScrollHandle,
     dispatch: &UiDispatcher,
 ) -> gpui::Div {
@@ -33,14 +32,14 @@ pub(super) fn render_sidebar(
                 .min_h_0()
                 .track_scroll(scroll)
                 .overflow_y_scroll()
-                .children(airports.iter().enumerate().map(|(index, airport)| {
+                .children(props.airports.iter().enumerate().map(|(index, airport)| {
                     div()
                         .id(index)
                         .px_3()
                         .py_1()
                         .text_sm()
                         .cursor_pointer()
-                        .when(index == selected, |row| row.bg(rgb(SELECTED)))
+                        .when(index == props.selected, |row| row.bg(rgb(SELECTED)))
                         .hover(|row| row.bg(rgb(0x30_3a_37)))
                         .child(airport.id.clone())
                         .on_click(dispatch.callback(UiEvent::SelectAirport(index)))
