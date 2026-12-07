@@ -22,6 +22,8 @@ const EVENT_TIMEOUT: Duration = Duration::from_secs(4);
 fn student_marks() -> StudentAircraftState {
     StudentAircraftState {
         label_control: LabelControlState::Assumed,
+        pending_transfer: None,
+        transferred_to: None,
         status: StudentStatus::Lineup,
         assigned_runway: Some("18".into()),
         assigned_sid: Some("TEST1A".into()),
@@ -120,7 +122,14 @@ impl HostedSession {
             info,
             listener,
             router,
-        } = host::prepare("127.0.0.1:0", &identity, Some(scenario), anchors).unwrap();
+        } = host::prepare(
+            "127.0.0.1:0",
+            &identity,
+            Some(scenario),
+            anchors,
+            Vec::new(),
+        )
+        .unwrap();
         let listener = tokio::net::TcpListener::from_std(listener).unwrap();
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         let address = session::host_address(&info.address).unwrap();

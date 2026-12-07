@@ -11,9 +11,12 @@ use atc_shared::role::Role;
 use atc_shared::scenario::{ResolvedScenario, ScenarioFile};
 use atc_shared::sector::{SectorIdentity, BUILTIN_SECTOR_ID, BUILTIN_SECTOR_NAME};
 use atc_shared::session::{
-    ConnectionState, SessionState, SessionStatus, SessionSummary, StudentPosition, TrainerInfo,
+    fallback_atc_positions, AtcPosition, ConnectionState, SessionState, SessionStatus,
+    SessionSummary, StudentPosition, TrainerInfo,
 };
-use atc_shared::validation::{is_valid_coordinates, is_valid_squawk};
+use atc_shared::validation::{
+    is_valid_atc_callsign, is_valid_atc_frequency, is_valid_coordinates, is_valid_squawk,
+};
 use rand::distr::{Alphanumeric, SampleString};
 use time::OffsetDateTime;
 use tokio::sync::broadcast;
@@ -38,6 +41,8 @@ pub struct SessionRecord {
     pub sector_id: SectorId,
     pub sector_name: String,
     pub airport_icao: Option<String>,
+    pub atc_positions: Vec<AtcPosition>,
+    pub emulated_neighbors: Vec<String>,
     pub student_position: Option<StudentPosition>,
     pub trainers: Vec<TrainerInfo>,
     pub aircraft: Vec<AircraftState>,
@@ -88,6 +93,8 @@ impl SessionRecord {
             sector_id: self.sector_id.clone(),
             sector_name: self.sector_name.clone(),
             airport_icao: self.airport_icao.clone(),
+            atc_positions: self.atc_positions.clone(),
+            emulated_neighbors: self.emulated_neighbors.clone(),
             student_position: self.student_position.clone(),
             trainers: self.trainers.clone(),
             aircraft: self.aircraft.clone(),
@@ -110,15 +117,36 @@ impl SessionRecord {
         if let Some(r) = &active_runway {
             self.active_runway.clone_from(r);
         }
+        self.push_session_updated(status, active_runway, None, None)
+    }
+
+    /// Bump the revision and queue already-applied incremental session deltas for publication.
+    pub(crate) fn queue_session_delta(
+        &mut self,
+        student_position: Option<StudentPosition>,
+        emulated_neighbors: Option<Vec<String>>,
+    ) -> u64 {
+        self.push_session_updated(None, None, student_position, emulated_neighbors)
+    }
+
+    fn push_session_updated(
+        &mut self,
+        status: Option<SessionStatus>,
+        active_runway: Option<String>,
+        student_position: Option<StudentPosition>,
+        emulated_neighbors: Option<Vec<String>>,
+    ) -> u64 {
         self.revision = self.revision.saturating_add(1);
         let payload = SessionUpdatedPayload {
             status,
             active_runway,
+            student_position,
+            emulated_neighbors,
             revision: self.revision,
         };
         self.events
             .pending
-            .push_back(Arc::new(ServerEvent::SessionUpdated(payload)));
+            .push_back(Arc::new(ServerEvent::SessionUpdated(Box::new(payload))));
         self.revision
     }
 
@@ -174,6 +202,13 @@ pub fn update_session(
     Ok(revision)
 }
 
+/// Static airport/sector catalogs attached to a session at creation time.
+#[derive(Debug, Default)]
+pub struct SessionCatalog {
+    pub anchors: Vec<GroundAnchor>,
+    pub atc_positions: Vec<AtcPosition>,
+}
+
 pub(crate) struct SessionSeed {
     pub airport_icao: Option<String>,
     pub aircraft: Vec<AircraftState>,
@@ -205,7 +240,14 @@ impl SessionRegistry {
         lead_trainer_id: TrainerId,
         sector: Option<SectorIdentity>,
     ) -> Result<Arc<Mutex<SessionRecord>>, AppError> {
-        self.create_seeded(cfg, name, lead_trainer_id, sector, None, Vec::new())
+        self.create_seeded(
+            cfg,
+            name,
+            lead_trainer_id,
+            sector,
+            None,
+            SessionCatalog::default(),
+        )
     }
 
     /// Create an in-app session, optionally seeded by a scenario resolved against its local sector.
@@ -216,7 +258,7 @@ impl SessionRegistry {
         lead_trainer_id: TrainerId,
         sector: SectorIdentity,
         scenario: Option<ResolvedScenario>,
-        anchors: Vec<GroundAnchor>,
+        catalog: SessionCatalog,
     ) -> Result<Arc<Mutex<SessionRecord>>, AppError> {
         let seed = scenario.map(|scenario| SessionSeed {
             airport_icao: Some(scenario.airport_icao),
@@ -224,7 +266,7 @@ impl SessionRegistry {
             active_runway: scenario.initial_active_runway,
             metar: scenario.metar,
         });
-        self.create_seeded(cfg, name, lead_trainer_id, Some(sector), seed, anchors)
+        self.create_seeded(cfg, name, lead_trainer_id, Some(sector), seed, catalog)
     }
 
     pub(crate) fn create_seeded(
@@ -234,9 +276,14 @@ impl SessionRegistry {
         lead_trainer_id: TrainerId,
         sector: Option<SectorIdentity>,
         seed: Option<SessionSeed>,
-        anchors: Vec<GroundAnchor>,
+        catalog: SessionCatalog,
     ) -> Result<Arc<Mutex<SessionRecord>>, AppError> {
+        let SessionCatalog {
+            anchors,
+            atc_positions,
+        } = catalog;
         validate_catalog(&anchors)?;
+        let mut atc_positions = normalize_atc_positions(atc_positions)?;
         let seed = resolve_seed(cfg, seed)?;
         let SessionSeed {
             airport_icao,
@@ -249,6 +296,11 @@ impl SessionRegistry {
             active_runway: "18".into(),
             metar: String::new(),
         });
+        if atc_positions.is_empty() {
+            if let Some(icao) = airport_icao.as_deref() {
+                atc_positions = fallback_atc_positions(icao);
+            }
+        }
         let mut motions = HashMap::new();
         for entry in &mut aircraft {
             let physical = &mut entry.physical;
@@ -289,6 +341,8 @@ impl SessionRegistry {
             sector_id,
             sector_name,
             airport_icao,
+            atc_positions,
+            emulated_neighbors: Vec::new(),
             student_position: None,
             trainers: vec![TrainerInfo {
                 trainer_id: lead_trainer_id,
@@ -342,6 +396,30 @@ impl SessionRegistry {
             .get(hash)
             .cloned()
     }
+}
+
+fn normalize_atc_positions(positions: Vec<AtcPosition>) -> Result<Vec<AtcPosition>, AppError> {
+    let mut out: Vec<AtcPosition> = Vec::with_capacity(positions.len());
+    for pos in positions {
+        let callsign = pos.callsign.trim();
+        let frequency = pos.frequency_mhz.trim();
+        if !is_valid_atc_callsign(callsign) || !is_valid_atc_frequency(frequency) {
+            return Err(AppError::BadRequest(format!(
+                "Invalid ATC position ({:?}, {:?})",
+                pos.callsign, pos.frequency_mhz
+            )));
+        }
+        if !out
+            .iter()
+            .any(|existing| existing.callsign.eq_ignore_ascii_case(callsign))
+        {
+            out.push(AtcPosition {
+                callsign: callsign.to_ascii_uppercase(),
+                frequency_mhz: frequency.to_owned(),
+            });
+        }
+    }
+    Ok(out)
 }
 
 fn validate_catalog(anchors: &[GroundAnchor]) -> Result<(), AppError> {
@@ -409,6 +487,11 @@ fn resolve_seed(
                 {
                     return Err(AppError::BadRequest(format!(
                         "invalid squawk for aircraft {id:?}"
+                    )));
+                }
+                if aircraft.student.pending_transfer.is_some() {
+                    return Err(AppError::BadRequest(format!(
+                        "initial aircraft {id:?} must not have a pending_transfer"
                     )));
                 }
             }

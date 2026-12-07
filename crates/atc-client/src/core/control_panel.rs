@@ -459,6 +459,8 @@ mod tests {
             sector_id: SectorId::new("sec_1"),
             sector_name: "UKBU".into(),
             airport_icao: Some("UKBB".into()),
+            atc_positions: Vec::new(),
+            emulated_neighbors: Vec::new(),
             student_position: None,
             trainers: Vec::new(),
             aircraft,

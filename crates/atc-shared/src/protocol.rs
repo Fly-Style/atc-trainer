@@ -8,7 +8,7 @@ use crate::ids::{
     StudentToken, TrainerId, TrainerToken,
 };
 use crate::role::{Role, StudentPositionType};
-use crate::session::{SessionState, SessionStatus, SessionSummary};
+use crate::session::{AtcPosition, SessionState, SessionStatus, SessionSummary, StudentPosition};
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
@@ -43,6 +43,8 @@ pub struct CreateSessionRequest {
     pub initial_aircraft: Vec<AircraftState>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ground_anchors: Vec<GroundAnchor>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub atc_positions: Vec<AtcPosition>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -128,7 +130,7 @@ pub struct OutgoingWsEnvelope<'a, T: Serialize> {
 pub enum ServerEvent {
     Hello(HelloPayload),
     SessionState(Box<SessionState>),
-    SessionUpdated(SessionUpdatedPayload),
+    SessionUpdated(Box<SessionUpdatedPayload>),
     AircraftCreated(Box<AircraftEventPayload>),
     AircraftUpdated(Box<AircraftEventPayload>),
     AircraftRemoved(AircraftRemovedPayload),
@@ -144,8 +146,14 @@ pub struct HelloPayload {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionUpdatedPayload {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<SessionStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_runway: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub student_position: Option<StudentPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emulated_neighbors: Option<Vec<String>>,
     pub revision: u64,
 }
 
@@ -258,6 +266,22 @@ pub enum TrainerCommand {
     },
     PauseSession,
     ResumeSession,
+    SetEmulatedNeighbors {
+        positions: Vec<String>,
+    },
+    InitiateInboundTransfer {
+        aircraft_id: AircraftId,
+        from_position: String,
+    },
+    CancelInboundTransfer {
+        aircraft_id: AircraftId,
+    },
+    AcceptOutboundTransfer {
+        aircraft_id: AircraftId,
+    },
+    RejectOutboundTransfer {
+        aircraft_id: AircraftId,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -269,6 +293,9 @@ pub struct StudentCommandEnvelope {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum StudentCommand {
+    SelectPosition {
+        callsign: String,
+    },
     AssumeAircraft {
         aircraft_id: AircraftId,
     },
@@ -277,6 +304,19 @@ pub enum StudentCommand {
         changes: StudentAircraftChanges,
     },
     HandoffAircraft {
+        aircraft_id: AircraftId,
+    },
+    AcceptTransfer {
+        aircraft_id: AircraftId,
+    },
+    RejectTransfer {
+        aircraft_id: AircraftId,
+    },
+    InitiateTransfer {
+        aircraft_id: AircraftId,
+        target_position: String,
+    },
+    CancelTransfer {
         aircraft_id: AircraftId,
     },
 }
@@ -382,5 +422,118 @@ mod tests {
         assert_eq!(value["callsign"], "AUI101");
         let roundtrip: TrainerCommand = serde_json::from_value(value).unwrap();
         assert!(matches!(roundtrip, TrainerCommand::SpawnAircraft(p) if p.callsign == "AUI101"));
+    }
+
+    #[test]
+    fn transfer_and_position_commands_roundtrip_on_wire() {
+        let student_cases = [
+            (
+                StudentCommand::SelectPosition {
+                    callsign: "UKBB_GND".into(),
+                },
+                serde_json::json!({ "kind": "select_position", "callsign": "UKBB_GND" }),
+            ),
+            (
+                StudentCommand::AcceptTransfer {
+                    aircraft_id: AircraftId::new("ac_1"),
+                },
+                serde_json::json!({ "kind": "accept_transfer", "aircraft_id": "ac_1" }),
+            ),
+            (
+                StudentCommand::RejectTransfer {
+                    aircraft_id: AircraftId::new("ac_1"),
+                },
+                serde_json::json!({ "kind": "reject_transfer", "aircraft_id": "ac_1" }),
+            ),
+            (
+                StudentCommand::InitiateTransfer {
+                    aircraft_id: AircraftId::new("ac_1"),
+                    target_position: "UKBB_1_TWR".into(),
+                },
+                serde_json::json!({
+                    "kind": "initiate_transfer",
+                    "aircraft_id": "ac_1",
+                    "target_position": "UKBB_1_TWR",
+                }),
+            ),
+            (
+                StudentCommand::CancelTransfer {
+                    aircraft_id: AircraftId::new("ac_1"),
+                },
+                serde_json::json!({ "kind": "cancel_transfer", "aircraft_id": "ac_1" }),
+            ),
+        ];
+        for (cmd, expected_wire) in student_cases {
+            let wire = serde_json::to_value(&cmd).unwrap();
+            assert_eq!(wire, expected_wire);
+            let decoded: StudentCommand = serde_json::from_value(wire).unwrap();
+            assert_eq!(serde_json::to_value(&decoded).unwrap(), expected_wire);
+        }
+
+        let trainer_cases = [
+            (
+                TrainerCommand::SetEmulatedNeighbors {
+                    positions: vec!["UKBB_DEL".into(), "UKBB_1_TWR".into()],
+                },
+                serde_json::json!({
+                    "kind": "set_emulated_neighbors",
+                    "positions": ["UKBB_DEL", "UKBB_1_TWR"],
+                }),
+            ),
+            (
+                TrainerCommand::InitiateInboundTransfer {
+                    aircraft_id: AircraftId::new("ac_1"),
+                    from_position: "UKBB_DEL".into(),
+                },
+                serde_json::json!({
+                    "kind": "initiate_inbound_transfer",
+                    "aircraft_id": "ac_1",
+                    "from_position": "UKBB_DEL",
+                }),
+            ),
+            (
+                TrainerCommand::CancelInboundTransfer {
+                    aircraft_id: AircraftId::new("ac_1"),
+                },
+                serde_json::json!({ "kind": "cancel_inbound_transfer", "aircraft_id": "ac_1" }),
+            ),
+            (
+                TrainerCommand::AcceptOutboundTransfer {
+                    aircraft_id: AircraftId::new("ac_1"),
+                },
+                serde_json::json!({ "kind": "accept_outbound_transfer", "aircraft_id": "ac_1" }),
+            ),
+            (
+                TrainerCommand::RejectOutboundTransfer {
+                    aircraft_id: AircraftId::new("ac_1"),
+                },
+                serde_json::json!({ "kind": "reject_outbound_transfer", "aircraft_id": "ac_1" }),
+            ),
+        ];
+        for (cmd, expected_wire) in trainer_cases {
+            let wire = serde_json::to_value(&cmd).unwrap();
+            assert_eq!(wire, expected_wire);
+            let decoded: TrainerCommand = serde_json::from_value(wire).unwrap();
+            assert_eq!(serde_json::to_value(&decoded).unwrap(), expected_wire);
+        }
+    }
+
+    #[test]
+    fn session_updated_payload_omits_unset_deltas_and_preserves_empty_neighbors() {
+        let payload = SessionUpdatedPayload {
+            status: None,
+            active_runway: None,
+            student_position: None,
+            emulated_neighbors: Some(Vec::new()),
+            revision: 7,
+        };
+        let wire = serde_json::to_value(&payload).unwrap();
+        assert_eq!(wire.get("status"), None);
+        assert_eq!(wire.get("active_runway"), None);
+        assert_eq!(wire.get("student_position"), None);
+        assert_eq!(wire.get("emulated_neighbors"), Some(&serde_json::json!([])));
+        let decoded: SessionUpdatedPayload = serde_json::from_value(wire).unwrap();
+        assert_eq!(decoded.emulated_neighbors, Some(Vec::new()));
+        assert_eq!(decoded.revision, 7);
     }
 }

@@ -6,6 +6,7 @@ use atc_shared::{
     protocol::{JoinStudentResponse, ServerEvent, StudentCommand, TrainerCommand},
     scenario::ResolvedScenario,
     sector::SectorIdentity,
+    session::AtcPosition,
     GroundAnchor,
 };
 use gpui::{Bounds, Pixels, Point, SharedString};
@@ -84,6 +85,7 @@ pub struct StartHostEffect {
     pub identity: SectorIdentity,
     pub scenario: Option<Arc<ResolvedScenario>>,
     pub anchors: Vec<GroundAnchor>,
+    pub atc_positions: Vec<AtcPosition>,
 }
 
 #[derive(Debug)]
@@ -848,6 +850,7 @@ impl WorkspaceState {
             identity: sector.identity.clone(),
             scenario: instructor.scenario.clone(),
             anchors,
+            atc_positions: sector.atc_positions.clone(),
         })));
     }
 

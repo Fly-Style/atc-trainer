@@ -7,6 +7,7 @@ use atc_shared::{
     },
     scenario::{ResolvedScenario, ScenarioFile},
     sector::SectorIdentity,
+    session::AtcPosition,
     GroundAnchor,
 };
 use gpui::{
@@ -105,8 +106,9 @@ impl WorkspaceController {
                     identity,
                     scenario,
                     anchors,
+                    atc_positions,
                 } = *start;
-                Self::start_host(identity, scenario, anchors, cx);
+                Self::start_host(identity, scenario, anchors, atc_positions, cx);
             }
             Effect::JoinStudent {
                 address,
@@ -170,12 +172,13 @@ impl WorkspaceController {
         identity: SectorIdentity,
         scenario: Option<Arc<ResolvedScenario>>,
         anchors: Vec<GroundAnchor>,
+        atc_positions: Vec<AtcPosition>,
         cx: &mut Context<Self>,
     ) {
         use WorkspaceIntent as Intent;
-        let start = cx
-            .background_executor()
-            .spawn(async move { host::spawn(identity, scenario.as_deref().cloned(), anchors) });
+        let start = cx.background_executor().spawn(async move {
+            host::spawn(identity, scenario.as_deref().cloned(), anchors, atc_positions)
+        });
         cx.spawn(async move |this, cx| {
             let result = match start.await {
                 Ok(ready) => match ready.await {

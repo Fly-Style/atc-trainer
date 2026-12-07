@@ -111,6 +111,7 @@ async fn create_running_session(
             metar: None,
             initial_aircraft,
             ground_anchors,
+            atc_positions: Vec::new(),
         })
         .send()
         .await

@@ -79,6 +79,41 @@ pub fn validate_scratchpad(raw: &str) -> Result<Option<String>, &'static str> {
     Ok(Some(trimmed.to_owned()))
 }
 
+/// Returns true if an ATC position callsign is trimmed, non-empty, and free of whitespace
+/// and control characters.
+#[must_use]
+pub fn is_valid_atc_callsign(callsign: &str) -> bool {
+    !callsign.is_empty()
+        && callsign.trim() == callsign
+        && !callsign
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace())
+}
+
+/// Returns true if an ATC VHF/UHF frequency string is trimmed, non-empty, and composed
+/// of ASCII digits with at most one decimal point (e.g., `"118.050"`).
+#[must_use]
+pub fn is_valid_atc_frequency(frequency_mhz: &str) -> bool {
+    if frequency_mhz.is_empty() || frequency_mhz.trim() != frequency_mhz {
+        return false;
+    }
+    let mut saw_digit = false;
+    let mut dot_count = 0usize;
+    for byte in frequency_mhz.bytes() {
+        if byte.is_ascii_digit() {
+            saw_digit = true;
+        } else if byte == b'.' {
+            dot_count += 1;
+            if dot_count > 1 {
+                return false;
+            }
+        } else {
+            return false;
+        }
+    }
+    saw_digit && !frequency_mhz.starts_with('.') && !frequency_mhz.ends_with('.')
+}
+
 /// Returns true if a squawk code is four octal digits.
 #[must_use]
 pub const fn is_valid_squawk(code: &str) -> bool {
@@ -141,5 +176,22 @@ mod tests {
         assert!(is_valid_assigned_altitude(60_000));
         assert!(!is_valid_assigned_altitude(-100));
         assert!(!is_valid_assigned_altitude(60_100));
+    }
+
+    #[test]
+    fn atc_callsign_and_frequency_validation_rejects_paths_and_whitespace() {
+        assert!(is_valid_atc_callsign("UKBB_GND"));
+        assert!(!is_valid_atc_callsign(""));
+        assert!(!is_valid_atc_callsign(" UKBB_GND"));
+        assert!(!is_valid_atc_callsign("BAD CALL"));
+        assert!(!is_valid_atc_callsign("UKBB\nGND"));
+
+        assert!(is_valid_atc_frequency("118.050"));
+        assert!(is_valid_atc_frequency("121.9"));
+        assert!(!is_valid_atc_frequency(""));
+        assert!(!is_valid_atc_frequency("/Airspaces/artcc/ukbu.atc"));
+        assert!(!is_valid_atc_frequency("118.05.0"));
+        assert!(!is_valid_atc_frequency(".118"));
+        assert!(!is_valid_atc_frequency("118."));
     }
 }

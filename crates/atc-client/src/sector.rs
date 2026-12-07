@@ -11,7 +11,13 @@ use std::{
 use atc_shared::scenario::{
     AnchorLookupError, ResolvedScenario, ScenarioFile, ScenarioValidationError, StandLookupError,
 };
-use atc_shared::{ids::SectorId, sector::SectorIdentity, GroundAnchor};
+use atc_shared::{
+    ids::SectorId,
+    sector::SectorIdentity,
+    session::{fallback_atc_positions, AtcPosition},
+    validation::{is_valid_atc_callsign, is_valid_atc_frequency},
+    GroundAnchor,
+};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
@@ -35,6 +41,7 @@ pub enum ScenarioResolveError {
 pub struct Sector {
     pub identity: SectorIdentity,
     pub airports: Vec<Airport>,
+    pub atc_positions: Vec<AtcPosition>,
 }
 
 impl Sector {
@@ -290,6 +297,7 @@ pub fn load(path: &Path) -> Result<Sector, SectorError> {
     let mut definitions = Vec::new();
     let mut label_records = Vec::new();
     let mut sid_records = Vec::new();
+    let mut atc_records = Vec::new();
     let mut section = "";
     let mut info_rows = 0;
 
@@ -319,6 +327,8 @@ pub fn load(path: &Path) -> Result<Sector, SectorError> {
             label_records.push((LabelKind::Stand, line, record));
         } else if section.eq_ignore_ascii_case("[SID]") {
             sid_records.push((line, record));
+        } else if section.eq_ignore_ascii_case("[ATC]") {
+            atc_records.push((line, record));
         }
         let kind = if section.eq_ignore_ascii_case("[GEO]") {
             Geometry::Linework
@@ -402,6 +412,8 @@ pub fn load(path: &Path) -> Result<Sector, SectorError> {
     }
     load_labels(&mut files, &roots, path, label_records, &mut airports)?;
     load_sids(&mut files, &roots, path, sid_records, &mut airports)?;
+    let mut atc_positions = load_atc_positions(&mut files, &roots, path, atc_records, &airports)?;
+    atc_positions.shrink_to_fit();
     for airport in &mut airports {
         project(airport);
         airport.lines.shrink_to_fit();
@@ -422,6 +434,7 @@ pub fn load(path: &Path) -> Result<Sector, SectorError> {
     Ok(Sector {
         identity: files.identity(manifest.as_bytes(), name),
         airports,
+        atc_positions,
     })
 }
 
@@ -515,6 +528,66 @@ fn load_sids(
         }
     }
     Ok(())
+}
+
+fn load_atc_positions(
+    files: &mut PackageFiles,
+    roots: &[PathBuf],
+    manifest: &Path,
+    declarations: Vec<(usize, &str)>,
+    airports: &[Airport],
+) -> Result<Vec<AtcPosition>, SectorError> {
+    let mut positions = Vec::new();
+    for (line, record) in declarations {
+        if let Some(value) = include_reference(record) {
+            let reference = relative_path(value, manifest, line)?;
+            if let Some(source) = optional_include(&files.package, roots, &reference, manifest)? {
+                if let Ok(contents) = files.read(&source) {
+                    for (_, row) in records(contents) {
+                        push_atc_position(&mut positions, row);
+                    }
+                }
+            }
+        } else {
+            push_atc_position(&mut positions, record);
+        }
+    }
+
+    if positions.is_empty() {
+        for airport in airports {
+            let base_icao = layout_icao(&airport.id).unwrap_or(airport.id.as_str());
+            for fallback in fallback_atc_positions(base_icao) {
+                if !positions
+                    .iter()
+                    .any(|existing| existing.callsign.eq_ignore_ascii_case(&fallback.callsign))
+                {
+                    positions.push(fallback);
+                }
+            }
+        }
+    }
+
+    Ok(positions)
+}
+
+fn push_atc_position(positions: &mut Vec<AtcPosition>, record: &str) {
+    let mut fields = record.split(';').map(str::trim);
+    let (Some(raw_callsign), Some(raw_frequency)) = (fields.next(), fields.next()) else {
+        return;
+    };
+    if !is_valid_atc_callsign(raw_callsign) || !is_valid_atc_frequency(raw_frequency) {
+        return;
+    }
+    if positions
+        .iter()
+        .any(|existing| existing.callsign.eq_ignore_ascii_case(raw_callsign))
+    {
+        return;
+    }
+    positions.push(AtcPosition {
+        callsign: raw_callsign.to_ascii_uppercase(),
+        frequency_mhz: raw_frequency.to_owned(),
+    });
 }
 
 fn discover_sid_file(
@@ -2274,5 +2347,144 @@ mod tests {
             .sids
             .iter()
             .any(|sid| sid.runway == "08" && sid.name == "BULIG1W" && sid.exit_fix == "BULIG"));
+
+        // [ATC] positions from ukbu.atc load cleanly and skip commented-out entries.
+        assert!(sector
+            .atc_positions
+            .iter()
+            .any(|pos| pos.callsign == "UKBU_CTR" && pos.frequency_mhz == "136.400"));
+        assert!(sector
+            .atc_positions
+            .iter()
+            .any(|pos| pos.callsign == "UKBB_DEL" && pos.frequency_mhz == "130.275"));
+        assert!(sector
+            .atc_positions
+            .iter()
+            .any(|pos| pos.callsign == "UKBB_GND" && pos.frequency_mhz == "118.050"));
+        assert!(sector
+            .atc_positions
+            .iter()
+            .any(|pos| pos.callsign == "UKBB_1_TWR" && pos.frequency_mhz == "119.300"));
+        assert!(!sector
+            .atc_positions
+            .iter()
+            .any(|pos| pos.callsign == "UKBB_2_APP" || pos.callsign == "UKBB_A_GND"));
+    }
+
+    #[test]
+    fn parses_atc_include_and_inline_rows_deduplicates_skips_comments_and_updates_identity() {
+        let (directory, manifest) = multi_airport_fixture();
+        let include = directory.path().join("Include/Artificial");
+        let artcc = include.join("Airspaces/artcc");
+        fs::create_dir_all(&artcc).unwrap();
+
+        fs::write(
+            artcc.join("artificial.atc"),
+            concat!(
+                "ZZAR_CTR;136.400;\r\n",
+                "// ZZAR_C_CTR;136.400;\r\n",
+                "ZZBB_1_TWR;119.300;\r\n",
+                "ZZBB_GND;118.050;\r\n",
+                "//ZZBB_A_GND;127.925;\r\n",
+                "zzbb_del;130.275;\r\n",
+                "//\r\n",
+                // Case-insensitive duplicate must keep first occurrence.
+                "zzbb_gnd;121.900;\r\n",
+                // Malformed rows (missing frequency, non-frequency path) are ignored.
+                "INVALID_ONLY_CALLSIGN;\r\n",
+                "F;/Airspaces/artcc/ignored.atc;extra;\r\n",
+            ),
+        )
+        .unwrap();
+
+        let mut data = fs::read_to_string(&manifest).unwrap();
+        data.push_str(concat!(
+            "[ATC]\r\n",
+            "F;/Airspaces/artcc/artificial.atc\r\n",
+            "F;/Airspaces/artcc/missing.atc\r\n",
+            "ZZAA_TWR;120.700;\r\n",
+            "zzbb_1_twr;119.999;\r\n",
+        ));
+        fs::write(&manifest, data).unwrap();
+
+        let sector = load(&manifest).unwrap();
+        assert_eq!(
+            sector.atc_positions,
+            vec![
+                AtcPosition {
+                    callsign: "ZZAR_CTR".into(),
+                    frequency_mhz: "136.400".into(),
+                },
+                AtcPosition {
+                    callsign: "ZZBB_1_TWR".into(),
+                    frequency_mhz: "119.300".into(),
+                },
+                AtcPosition {
+                    callsign: "ZZBB_GND".into(),
+                    frequency_mhz: "118.050".into(),
+                },
+                AtcPosition {
+                    callsign: "ZZBB_DEL".into(),
+                    frequency_mhz: "130.275".into(),
+                },
+                AtcPosition {
+                    callsign: "ZZAA_TWR".into(),
+                    frequency_mhz: "120.700".into(),
+                },
+            ]
+        );
+
+        // Editing the included .atc file changes SectorIdentity deterministically.
+        let before = sector.identity.clone();
+        fs::write(artcc.join("artificial.atc"), "ZZBB_GND;118.055;\r\n").unwrap();
+        let after = load(&manifest).unwrap().identity;
+        assert_ne!(before.sector_id, after.sector_id);
+        assert_eq!(before.name, after.name);
+    }
+
+    #[test]
+    fn synthesizes_fallback_atc_positions_when_atc_section_absent_and_rejects_traversal() {
+        let (directory, manifest) = fixture();
+        let include = directory.path().join("Include/Fixture");
+        let airport_dir = include.join("Airports");
+        fs::copy(
+            airport_dir.join("zzxy.geo"),
+            airport_dir.join("zzxy_layout.geo"),
+        )
+        .unwrap();
+        let data = fs::read_to_string(&manifest).unwrap().replace(
+            "F;\\Airports\\zzxy.geo",
+            "F;\\Airports\\zzxy_layout.geo\r\nF;\\Airports\\zzxy.geo",
+        );
+        fs::write(&manifest, data).unwrap();
+
+        let sector = load(&manifest).unwrap();
+        let callsigns: Vec<_> = sector
+            .atc_positions
+            .iter()
+            .map(|p| p.callsign.as_str())
+            .collect();
+        assert_eq!(
+            callsigns,
+            ["ZZXY_DEL", "ZZXY_GND", "ZZXY_TWR", "ZZXY_APP"]
+        );
+
+        // Corrupt UTF-8 in optional .atc falls back cleanly to synthesized positions.
+        fs::write(include.join("corrupt.atc"), [0xFF, 0xFE]).unwrap();
+        let mut with_corrupt = fs::read_to_string(&manifest).unwrap();
+        with_corrupt.push_str("[ATC]\r\nF;/corrupt.atc\r\n");
+        fs::write(&manifest, &with_corrupt).unwrap();
+        let sector = load(&manifest).unwrap();
+        assert_eq!(sector.atc_positions.len(), 4);
+
+        // Path traversal in [ATC] include is rejected.
+        let mut with_traversal = fs::read_to_string(&manifest).unwrap();
+        with_traversal.push_str("[ATC]\r\nF;/../escape.atc\r\n");
+        fs::write(&manifest, with_traversal).unwrap();
+        let error = load(&manifest).unwrap_err().to_string();
+        assert!(
+            error.contains("include path") && error.contains(".."),
+            "{error}"
+        );
     }
 }

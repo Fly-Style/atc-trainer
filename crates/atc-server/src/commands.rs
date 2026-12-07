@@ -1,4 +1,5 @@
 pub(crate) mod ground;
+pub(crate) mod transfers;
 
 use std::fmt;
 use std::sync::{Arc, Mutex};
@@ -266,6 +267,71 @@ fn handle_trainer_command(
             log.write(actor, None, "resume_session", "running");
             Ok(())
         }
+        TrainerCommand::SetEmulatedNeighbors { positions } => {
+            let (log, count) = {
+                let mut rec = lock_session(arc)?;
+                let count = transfers::set_emulated_neighbors(&mut rec, &positions)?;
+                (Arc::clone(&rec.log), count)
+            };
+            log.write(
+                actor,
+                None,
+                "set_emulated_neighbors",
+                format_args!("{count} online"),
+            );
+            Ok(())
+        }
+        TrainerCommand::InitiateInboundTransfer {
+            aircraft_id,
+            from_position,
+        } => {
+            let (emit, from) = {
+                let mut rec = lock_session(arc)?;
+                let idx = aircraft_index(&rec, &aircraft_id)?;
+                let from = transfers::initiate_inbound_transfer(&mut rec, idx, &from_position)?;
+                (prepare_aircraft_updated(&mut rec, idx), from)
+            };
+            emit.finish(
+                actor,
+                "initiate_inbound_transfer",
+                format_args!("from {from}"),
+            );
+            Ok(())
+        }
+        TrainerCommand::CancelInboundTransfer { aircraft_id } => {
+            let (emit, result) = {
+                let mut rec = lock_session(arc)?;
+                let idx = aircraft_index(&rec, &aircraft_id)?;
+                let result = transfers::cancel_inbound_transfer(&mut rec, idx)?;
+                (prepare_aircraft_updated(&mut rec, idx), result)
+            };
+            emit.finish(actor, "cancel_inbound_transfer", result);
+            Ok(())
+        }
+        TrainerCommand::AcceptOutboundTransfer { aircraft_id } => {
+            let (emit, target) = {
+                let mut rec = lock_session(arc)?;
+                let idx = aircraft_index(&rec, &aircraft_id)?;
+                let target = transfers::accept_outbound_transfer(&mut rec, idx)?;
+                (prepare_aircraft_updated(&mut rec, idx), target)
+            };
+            emit.finish(
+                actor,
+                "accept_outbound_transfer",
+                format_args!("transferred to {target}"),
+            );
+            Ok(())
+        }
+        TrainerCommand::RejectOutboundTransfer { aircraft_id } => {
+            let (emit, result) = {
+                let mut rec = lock_session(arc)?;
+                let idx = aircraft_index(&rec, &aircraft_id)?;
+                let result = transfers::reject_outbound_transfer(&mut rec, idx)?;
+                (prepare_aircraft_updated(&mut rec, idx), result)
+            };
+            emit.finish(actor, "reject_outbound_transfer", result);
+            Ok(())
+        }
     }?;
     publish_session_events(arc)
 }
@@ -376,32 +442,47 @@ fn spawn_aircraft(
     Ok(())
 }
 
+fn student_actor_label(rec: &SessionRecord) -> &'static str {
+    match rec.student_position.as_ref().map(|p| p.position_type) {
+        Some(StudentPositionType::Del) => "student:position_del",
+        Some(StudentPositionType::Gnd) => "student:position_gnd",
+        Some(StudentPositionType::Twr) => "student:position_twr",
+        None => "student",
+    }
+}
+
 fn handle_student_command(
     arc: &Arc<Mutex<SessionRecord>>,
     command: StudentCommand,
 ) -> Result<(), AppError> {
-    let (actor, action, result, emit) = {
-        let mut rec = lock_session(arc)?;
-        let actor = match rec.student_position.as_ref().map(|p| p.position_type) {
-            Some(StudentPositionType::Gnd) => "student:position_gnd",
-            Some(StudentPositionType::Twr) => "student:position_twr",
-            None => "student",
-        };
-        match command {
-            StudentCommand::AssumeAircraft { aircraft_id } => {
+    match command {
+        StudentCommand::SelectPosition { callsign } => {
+            let (actor, log, selected) = {
+                let mut rec = lock_session(arc)?;
+                let selected = transfers::select_position(&mut rec, &callsign)?;
+                (student_actor_label(&rec), Arc::clone(&rec.log), selected)
+            };
+            log.write(actor, None, "select_position", selected);
+        }
+        StudentCommand::AssumeAircraft { aircraft_id } => {
+            let (actor, result, emit) = {
+                let mut rec = lock_session(arc)?;
                 let idx = aircraft_index(&rec, &aircraft_id)?;
-                rec.aircraft[idx].student.label_control = LabelControlState::Assumed;
+                let result = transfers::assume_aircraft(&mut rec, idx)?;
                 (
-                    actor,
-                    "assume_aircraft",
-                    "assumed",
+                    student_actor_label(&rec),
+                    result,
                     prepare_aircraft_updated(&mut rec, idx),
                 )
-            }
-            StudentCommand::UpdateAircraft {
-                aircraft_id,
-                changes,
-            } => {
+            };
+            emit.finish(actor, "assume_aircraft", result);
+        }
+        StudentCommand::UpdateAircraft {
+            aircraft_id,
+            changes,
+        } => {
+            let (actor, emit) = {
+                let mut rec = lock_session(arc)?;
                 let idx = aircraft_index(&rec, &aircraft_id)?;
                 let student = &mut rec.aircraft[idx].student;
                 if student.label_control != LabelControlState::Assumed {
@@ -409,25 +490,89 @@ fn handle_student_command(
                 }
                 apply_student_changes(student, changes)?;
                 (
-                    actor,
-                    "update_aircraft",
-                    "updated",
+                    student_actor_label(&rec),
                     prepare_aircraft_updated(&mut rec, idx),
                 )
-            }
-            StudentCommand::HandoffAircraft { aircraft_id } => {
-                let idx = aircraft_index(&rec, &aircraft_id)?;
-                rec.aircraft[idx].student.label_control = LabelControlState::Transferred;
-                (
-                    actor,
-                    "handoff_aircraft",
-                    "handed off",
-                    prepare_aircraft_updated(&mut rec, idx),
-                )
-            }
+            };
+            emit.finish(actor, "update_aircraft", "updated");
         }
-    };
-    emit.finish(actor, action, result);
+        StudentCommand::HandoffAircraft { aircraft_id } => {
+            let (actor, emit) = {
+                let mut rec = lock_session(arc)?;
+                let idx = aircraft_index(&rec, &aircraft_id)?;
+                let student = &mut rec.aircraft[idx].student;
+                if student.label_control != LabelControlState::Assumed
+                    || student.pending_transfer.is_some()
+                {
+                    return Err(AppError::BadRequest(
+                        "Handoff requires an Assumed aircraft with no pending transfer".into(),
+                    ));
+                }
+                student.label_control = LabelControlState::Transferred;
+                (
+                    student_actor_label(&rec),
+                    prepare_aircraft_updated(&mut rec, idx),
+                )
+            };
+            emit.finish(actor, "handoff_aircraft", "handed off");
+        }
+        StudentCommand::AcceptTransfer { aircraft_id } => {
+            let (actor, result, emit) = {
+                let mut rec = lock_session(arc)?;
+                let idx = aircraft_index(&rec, &aircraft_id)?;
+                let result = transfers::accept_transfer(&mut rec, idx)?;
+                (
+                    student_actor_label(&rec),
+                    result,
+                    prepare_aircraft_updated(&mut rec, idx),
+                )
+            };
+            emit.finish(actor, "accept_transfer", result);
+        }
+        StudentCommand::RejectTransfer { aircraft_id } => {
+            let (actor, result, emit) = {
+                let mut rec = lock_session(arc)?;
+                let idx = aircraft_index(&rec, &aircraft_id)?;
+                let result = transfers::reject_transfer(&mut rec, idx)?;
+                (
+                    student_actor_label(&rec),
+                    result,
+                    prepare_aircraft_updated(&mut rec, idx),
+                )
+            };
+            emit.finish(actor, "reject_transfer", result);
+        }
+        StudentCommand::InitiateTransfer {
+            aircraft_id,
+            target_position,
+        } => {
+            let (actor, target, emit) = {
+                let mut rec = lock_session(arc)?;
+                let idx = aircraft_index(&rec, &aircraft_id)?;
+                let target =
+                    transfers::initiate_outbound_transfer(&mut rec, idx, &target_position)?;
+                (
+                    student_actor_label(&rec),
+                    target,
+                    prepare_aircraft_updated(&mut rec, idx),
+                )
+            };
+            emit.finish(actor, "initiate_transfer", format_args!("to {target}"));
+        }
+        StudentCommand::CancelTransfer { aircraft_id } => {
+            let (actor, result, emit) = {
+                let mut rec = lock_session(arc)?;
+                let idx = aircraft_index(&rec, &aircraft_id)?;
+                let result = transfers::cancel_outbound_transfer(&mut rec, idx)?;
+                (
+                    student_actor_label(&rec),
+                    result,
+                    prepare_aircraft_updated(&mut rec, idx),
+                )
+            };
+            emit.finish(actor, "cancel_transfer", result);
+        }
+    }
     publish_session_events(arc)
 }
 
@@ -452,6 +597,11 @@ fn apply_student_changes(
         Some(None) => Some(None),
         None => None,
     };
+    if changes.label_control.is_some() && student.pending_transfer.is_some() {
+        return Err(AppError::BadRequest(
+            "cannot alter label_control while a transfer is pending".into(),
+        ));
+    }
     if let Some(label_control) = changes.label_control {
         student.label_control = label_control;
     }
@@ -493,7 +643,7 @@ fn aircraft_index(rec: &SessionRecord, aircraft_id: &AircraftId) -> Result<usize
         .ok_or(AppError::AircraftNotFound)
 }
 
-fn prepare_aircraft_updated(rec: &mut SessionRecord, idx: usize) -> PendingLog {
+pub(super) fn queue_aircraft_updated(rec: &mut SessionRecord, idx: usize) -> AircraftId {
     rec.revision = rec.revision.saturating_add(1);
     rec.aircraft[idx].revision = rec.revision;
     let aircraft = rec.aircraft[idx].clone();
@@ -503,6 +653,11 @@ fn prepare_aircraft_updated(rec: &mut SessionRecord, idx: usize) -> PendingLog {
         .push_back(Arc::new(ServerEvent::AircraftUpdated(Box::new(
             AircraftEventPayload { aircraft },
         ))));
+    aircraft_id
+}
+
+fn prepare_aircraft_updated(rec: &mut SessionRecord, idx: usize) -> PendingLog {
+    let aircraft_id = queue_aircraft_updated(rec, idx);
     PendingLog {
         log: Arc::clone(&rec.log),
         aircraft_id: Some(aircraft_id),
@@ -601,9 +756,13 @@ mod tests {
             sector_id: SectorId::new("airport_v1"),
             sector_name: "Training Airport".into(),
             airport_icao: Some("AAAA".into()),
+            atc_positions: Vec::new(),
+            emulated_neighbors: Vec::new(),
             student_position: Some(StudentPosition {
                 position_id: PositionId::new("pos_t"),
                 position_type,
+                position_callsign: None,
+                frequency_mhz: None,
                 occupied: true,
                 connection_state: ConnectionState::Connected,
             }),
