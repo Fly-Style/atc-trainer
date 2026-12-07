@@ -537,3 +537,35 @@ lon = 36.3066504167
 id = "HOLD-D"
 lat = 49.9271540278
 lon = 36.2805084722
+
+
+# Runway transition anchors (TORA at holding-point taxiway lead-in ends from ukhh.geo,
+# TDZ at +400 m ICAO aiming point along runway centerline from ukbu.rwy)
+
+[[anchors]]
+id = "RWY-07-TORA"
+lat = 49.9255297222
+lon = 36.2749572222
+speed_class = "main"
+capabilities = ["TAXI", "TORA"]
+
+[[anchors]]
+id = "RWY-07-TDZ"
+lat = 49.9259051649
+lon = 36.2790256898
+speed_class = "main"
+capabilities = ["TDZ"]
+
+[[anchors]]
+id = "RWY-25-TORA"
+lat = 49.9281513889
+lon = 36.3066780556
+speed_class = "main"
+capabilities = ["TAXI", "TORA"]
+
+[[anchors]]
+id = "RWY-25-TDZ"
+lat = 49.9278337240
+lon = 36.3024854213
+speed_class = "main"
+capabilities = ["TDZ"]

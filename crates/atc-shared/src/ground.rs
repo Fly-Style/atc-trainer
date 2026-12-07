@@ -20,11 +20,15 @@ impl AnchorSpeedClass {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "facing_deg", rename_all = "snake_case")]
 pub enum AnchorCapability {
     Taxi,
     PushbackFacing(#[serde(deserialize_with = "deserialize_facing_deg")] u16),
+    /// Takeoff entrypoint on a runway.
+    Tora,
+    /// Touchdown zone where airborne aircraft touch down and transition to ground movement.
+    Tdz,
 }
 
 /// Normalized airport anchor carried in the session catalog.

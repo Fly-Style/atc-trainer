@@ -129,29 +129,34 @@ fn load_file(path: &Path) -> Result<Option<Vec<Anchor>>, AnchorFileError> {
 
 fn parse_capabilities(tokens: Vec<String>) -> Result<Vec<AnchorCapability>, &'static str> {
     let mut capabilities = Vec::with_capacity(tokens.len());
-    let mut facing_headings = HashSet::with_capacity(tokens.len());
+    let mut seen = HashSet::with_capacity(tokens.len());
     for token in tokens {
-        if token == "TAXI" {
-            capabilities.push(AnchorCapability::Taxi);
-            continue;
-        }
-        let Some(heading) = token.strip_prefix("PUSHBACK_FACING_") else {
-            return Err("use TAXI or PUSHBACK_FACING_XXX capability tokens");
+        let capability = match token.as_str() {
+            "TAXI" => AnchorCapability::Taxi,
+            "TORA" => AnchorCapability::Tora,
+            "TDZ" => AnchorCapability::Tdz,
+            _ => {
+                let Some(heading) = token.strip_prefix("PUSHBACK_FACING_") else {
+                    return Err("use TAXI, TORA, TDZ, or PUSHBACK_FACING_XXX capability tokens");
+                };
+                if heading.len() != 3 || !heading.bytes().all(|byte| byte.is_ascii_digit()) {
+                    return Err(
+                        "use a three-digit PUSHBACK_FACING_XXX heading from 000 through 360",
+                    );
+                }
+                let heading = heading
+                    .parse::<u16>()
+                    .map_err(|_| "use a PUSHBACK_FACING_XXX heading from 000 through 360")?;
+                if heading > 360 {
+                    return Err("use a PUSHBACK_FACING_XXX heading from 000 through 360");
+                }
+                AnchorCapability::PushbackFacing(heading % 360)
+            }
         };
-        if heading.len() != 3 || !heading.bytes().all(|byte| byte.is_ascii_digit()) {
-            return Err("use a three-digit PUSHBACK_FACING_XXX heading from 000 through 360");
+        if !seen.insert(capability) {
+            return Err("use unique capability tokens on each anchor");
         }
-        let heading = heading
-            .parse::<u16>()
-            .map_err(|_| "use a PUSHBACK_FACING_XXX heading from 000 through 360")?;
-        if heading > 360 {
-            return Err("use a PUSHBACK_FACING_XXX heading from 000 through 360");
-        }
-        let heading = heading % 360;
-        if !facing_headings.insert(heading) {
-            return Err("use unique PUSHBACK_FACING_XXX headings on each anchor");
-        }
-        capabilities.push(AnchorCapability::PushbackFacing(heading));
+        capabilities.push(capability);
     }
     Ok(capabilities)
 }
@@ -221,11 +226,35 @@ mod tests {
                 "TAXI",
             ),
             (
+                "[[anchors]]\nid='A'\nlat=50.0\nlon=30.0\ncapabilities=['tora']",
+                "TORA",
+            ),
+            (
+                "[[anchors]]\nid='A'\nlat=50.0\nlon=30.0\ncapabilities=['TORA_36R']",
+                "TORA",
+            ),
+            (
+                "[[anchors]]\nid='A'\nlat=50.0\nlon=30.0\ncapabilities=['TDZ_07']",
+                "TDZ",
+            ),
+            (
                 "[[anchors]]\nid='A'\nlat=50.0\nlon=30.0\ncapabilities=['PUSHBACK_FACING_361']",
                 "000 through 360",
             ),
             (
                 "[[anchors]]\nid='A'\nlat=50.0\nlon=30.0\ncapabilities=['PUSHBACK_FACING_090','PUSHBACK_FACING_090']",
+                "unique",
+            ),
+            (
+                "[[anchors]]\nid='A'\nlat=50.0\nlon=30.0\ncapabilities=['TORA','TORA']",
+                "unique",
+            ),
+            (
+                "[[anchors]]\nid='A'\nlat=50.0\nlon=30.0\ncapabilities=['TDZ','TDZ']",
+                "unique",
+            ),
+            (
+                "[[anchors]]\nid='A'\nlat=50.0\nlon=30.0\ncapabilities=['TAXI','TAXI']",
                 "unique",
             ),
             ("[[anchors]", "ZZBB.toml"),
@@ -236,7 +265,42 @@ mod tests {
     }
 
     #[test]
-    fn ukbb_reference_catalog_has_main_taxiway_and_pushback_anchors() {
+    fn parses_tora_and_tdz_standalone_and_coexisting_with_taxi_and_pushback() {
+        let anchors = parse(concat!(
+            "[[anchors]]\nid = 'RWY-36R-TORA'\nlat = 50.3246194444\nlon = 30.9038333333\n",
+            "speed_class = 'main'\ncapabilities = ['TAXI', 'TORA']\n",
+            "[[anchors]]\nid = 'RWY-36R-TDZ'\nlat = 50.3273144486\nlon = 30.9040313268\n",
+            "speed_class = 'main'\ncapabilities = ['TDZ']\n",
+            "[[anchors]]\nid = 'COMBINED'\nlat = 50.33\nlon = 30.90\n",
+            "capabilities = ['TAXI', 'PUSHBACK_FACING_360', 'TORA', 'TDZ']\n",
+        ))
+        .expect("valid runway anchors");
+        assert_eq!(
+            anchors[0].capabilities,
+            [AnchorCapability::Taxi, AnchorCapability::Tora]
+        );
+        assert_eq!(anchors[1].capabilities, [AnchorCapability::Tdz]);
+        assert_eq!(
+            anchors[2].capabilities,
+            [
+                AnchorCapability::Taxi,
+                AnchorCapability::PushbackFacing(0),
+                AnchorCapability::Tora,
+                AnchorCapability::Tdz,
+            ]
+        );
+        assert_eq!(
+            anchors[0].to_ground_anchor().capabilities,
+            [AnchorCapability::Taxi, AnchorCapability::Tora]
+        );
+        assert_eq!(
+            anchors[1].to_ground_anchor().capabilities,
+            [AnchorCapability::Tdz]
+        );
+    }
+
+    #[test]
+    fn ukbb_reference_catalog_has_main_taxiway_pushback_and_runway_anchors() {
         let anchors =
             parse(include_str!("../../../../docs/anchors/UKBB.toml")).expect("UKBB anchor catalog");
         assert!(anchors.iter().any(|anchor| {
@@ -254,6 +318,48 @@ mod tests {
             assert!(anchor
                 .capabilities
                 .contains(&AnchorCapability::PushbackFacing(270)));
+        }
+        for rwy in ["18L", "36R", "18R", "36L"] {
+            let tora_id = format!("RWY-{rwy}-TORA");
+            let tora = anchors
+                .iter()
+                .find(|anchor| anchor.id == tora_id)
+                .unwrap_or_else(|| panic!("missing {tora_id}"));
+            assert!(tora.capabilities.contains(&AnchorCapability::Tora));
+            assert!(tora.capabilities.contains(&AnchorCapability::Taxi));
+            assert_eq!(tora.speed_class, AnchorSpeedClass::Main);
+
+            let tdz_id = format!("RWY-{rwy}-TDZ");
+            let tdz = anchors
+                .iter()
+                .find(|anchor| anchor.id == tdz_id)
+                .unwrap_or_else(|| panic!("missing {tdz_id}"));
+            assert_eq!(tdz.capabilities, [AnchorCapability::Tdz]);
+            assert_eq!(tdz.speed_class, AnchorSpeedClass::Main);
+        }
+    }
+
+    #[test]
+    fn ukhh_reference_catalog_loads_with_runway_tora_and_tdz_anchors() {
+        let anchors =
+            parse(include_str!("../../../../docs/anchors/UKHH.toml")).expect("UKHH anchor catalog");
+        for rwy in ["07", "25"] {
+            let tora_id = format!("RWY-{rwy}-TORA");
+            let tora = anchors
+                .iter()
+                .find(|anchor| anchor.id == tora_id)
+                .unwrap_or_else(|| panic!("missing {tora_id}"));
+            assert!(tora.capabilities.contains(&AnchorCapability::Tora));
+            assert!(tora.capabilities.contains(&AnchorCapability::Taxi));
+            assert_eq!(tora.speed_class, AnchorSpeedClass::Main);
+
+            let tdz_id = format!("RWY-{rwy}-TDZ");
+            let tdz = anchors
+                .iter()
+                .find(|anchor| anchor.id == tdz_id)
+                .unwrap_or_else(|| panic!("missing {tdz_id}"));
+            assert_eq!(tdz.capabilities, [AnchorCapability::Tdz]);
+            assert_eq!(tdz.speed_class, AnchorSpeedClass::Main);
         }
     }
 }

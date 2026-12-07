@@ -138,7 +138,9 @@ The following details have already been agreed and should be preserved when the 
 - Visible pushback anchors are available on aprons and taxi lines; taxi anchors are available on taxi lines and runways.
 - Anchors have complementary capabilities rather than one exclusive operation type.
 - `TAXI` is the default capability. An additional `PUSHBACK_FACING_XXX` capability permits pushback ending at that anchor with the specified final aircraft heading.
-- Additional runway anchor capabilities — `TORA` (takeoff entrypoint on a runway) and `TDZ` (touchdown zone where an airborne aircraft touches the runway and transitions to ground-based movement) — mark the runway ground↔airborne transition points alongside `TAXI` and `PUSHBACK_FACING_XXX`.
+- Additional runway anchor capabilities — `TORA` (runway takeoff entrypoint where the instructor's takeoff context menu is available) and `TDZ` (touchdown zone — the only anchor point where landing, touch-and-go, low-pass, and stop-and-go actions are available) — mark the runway ground↔airborne transition points alongside `TAXI` and `PUSHBACK_FACING_XXX`.
+  - After a full-stop landing at `TDZ`, the aircraft transitions to ground-based movement on the runway and waits for the instructor to manually start a taxi route to vacate.
+  - A **stop-and-go** brings the aircraft to a stop on the runway ready for subsequent takeoff; **touch-and-go** and **low-pass** initially share go-around climb-out behavior and expand into full circuit maneuvers during VFR traffic pattern implementation.
 - A single anchor may support several pushback-facing directions as well as taxi movement.
 
 These labels describe semantics, not a finalized file grammar. Heading notation and reference conventions remain to be defined. Live route-editing behaviour was explicitly left undecided and must not be inferred from this route-selection requirement.
