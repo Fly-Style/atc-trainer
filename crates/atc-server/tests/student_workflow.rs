@@ -2,7 +2,7 @@
 //! and the bidirectional artificial-neighbor transfer handshake.
 
 use atc_shared::aircraft::{LabelControlState, PendingTransfer, StudentStatus};
-use atc_shared::ids::SessionId;
+use atc_shared::ids::{AtcCallsign, SessionId};
 use atc_shared::protocol::{
     ClientEvent, CreateSessionRequest, CreateSessionResponse, ServerEvent, StudentCommand,
     StudentCommandEnvelope, TrainerCommand, TrainerCommandEnvelope, WsEnvelope,
@@ -239,13 +239,13 @@ async fn position_login_emulated_neighbors_and_bidirectional_transfers_sync_over
     let student_snap = drain_initial(&mut ws_student).await;
     for snap in [&trainer_snap, &student_snap] {
         assert_eq!(snap.atc_positions.len(), 3);
-        assert_eq!(snap.atc_positions[0].callsign, "UKBB_DEL");
+        assert_eq!(snap.atc_positions[0].callsign.as_str(), "UKBB_DEL");
         assert_eq!(snap.atc_positions[0].frequency_mhz, "130.275");
         assert!(snap.emulated_neighbors.is_empty());
         assert_eq!(
             snap.student_position
                 .as_ref()
-                .and_then(|p| p.position_callsign.as_deref()),
+                .and_then(|p| p.position_callsign.as_ref()),
             None
         );
     }
@@ -265,7 +265,10 @@ async fn position_login_emulated_neighbors_and_bidirectional_transfers_sync_over
             panic!("expected SessionUpdated after SelectPosition");
         };
         let pos = update.student_position.expect("student_position delta");
-        assert_eq!(pos.position_callsign.as_deref(), Some("UKBB_GND"));
+        assert_eq!(
+            pos.position_callsign.as_ref().map(AtcCallsign::as_str),
+            Some("UKBB_GND")
+        );
         assert_eq!(pos.frequency_mhz.as_deref(), Some("118.050"));
         assert_eq!(pos.position_type, StudentPositionType::Gnd);
     }
@@ -334,7 +337,7 @@ async fn position_login_emulated_neighbors_and_bidirectional_transfers_sync_over
         };
         assert_eq!(
             update.emulated_neighbors.as_deref(),
-            Some(&["UKBB_DEL".to_owned(), "UKBB_1_TWR".to_owned()][..])
+            Some(&[AtcCallsign::new("UKBB_DEL"), AtcCallsign::new("UKBB_1_TWR")][..])
         );
     }
 
@@ -423,7 +426,11 @@ async fn position_login_emulated_neighbors_and_bidirectional_transfers_sync_over
             LabelControlState::Transferred
         );
         assert_eq!(
-            ev.aircraft.student.transferred_to.as_deref(),
+            ev.aircraft
+                .student
+                .transferred_to
+                .as_ref()
+                .map(AtcCallsign::as_str),
             Some("UKBB_1_TWR")
         );
         assert_eq!(ev.aircraft.student.pending_transfer, None);
@@ -468,7 +475,7 @@ async fn position_login_emulated_neighbors_and_bidirectional_transfers_sync_over
         };
         assert_eq!(
             update.emulated_neighbors.as_deref(),
-            Some(&["UKBB_DEL".to_owned()][..])
+            Some(&[AtcCallsign::new("UKBB_DEL")][..])
         );
 
         let ServerEvent::AircraftUpdated(ev) = recv_event(stream).await else {
@@ -480,7 +487,11 @@ async fn position_login_emulated_neighbors_and_bidirectional_transfers_sync_over
             LabelControlState::Transferred
         );
         assert_eq!(
-            ev.aircraft.student.transferred_to.as_deref(),
+            ev.aircraft
+                .student
+                .transferred_to
+                .as_ref()
+                .map(AtcCallsign::as_str),
             Some("UKBB_1_TWR")
         );
         assert_eq!(ev.aircraft.student.status, StudentStatus::Cleared);

@@ -1,14 +1,16 @@
 use std::{collections::HashMap, sync::Arc};
 
 use atc_shared::{
-    aircraft::{AircraftModel, AircraftState, LabelControlState},
+    aircraft::{AircraftModel, AircraftState},
     ids::AircraftId,
     scenario::ResolvedScenario,
 };
 use gpui::{point, px, size, Bounds, Pixels, Point, Size};
 
 use super::{
-    session::CachedSession, silhouettes::SILHOUETTE_VERTEX_COUNT,
+    session::CachedSession,
+    silhouettes::SILHOUETTE_VERTEX_COUNT,
+    transfers::{control_accent_rgb, control_visual_state, transfer_badge_parts},
     visibility::AircraftVisibilityPolicy,
 };
 use crate::sector::{self, Airport};
@@ -70,8 +72,17 @@ impl TrafficRenderItem<'_> {
             .unwrap_or_default()
             .trim();
         let status = aircraft.student.status.short_label().unwrap_or_default();
+        let badge = transfer_badge_parts(&aircraft.student);
+        let badge_len = badge
+            .as_ref()
+            .map_or(0, |(arrow, tag)| arrow.len_utf8() + tag.len());
         let mut line2 = String::with_capacity(
-            destination.len() + runway.len() + status.len() + ' '.len_utf8() + " · ".len(),
+            destination.len()
+                + runway.len()
+                + status.len()
+                + badge_len
+                + ' '.len_utf8()
+                + " · ".len() * 2,
         );
         line2.push_str(destination);
         if !runway.is_empty() {
@@ -86,15 +97,14 @@ impl TrafficRenderItem<'_> {
             }
             line2.push_str(status);
         }
+        if let Some((arrow, tag)) = badge {
+            if !line2.is_empty() {
+                line2.push_str(" · ");
+            }
+            line2.push(arrow);
+            line2.push_str(&tag);
+        }
         (line1, line2)
-    }
-}
-
-const fn control_color(state: LabelControlState) -> u32 {
-    match state {
-        LabelControlState::Free => 0x00e0_e4e1,
-        LabelControlState::Assumed => 0x0071_daa1,
-        LabelControlState::Transferred => 0x0067_cde8,
     }
 }
 
@@ -116,7 +126,7 @@ pub fn build_render_items<'a>(
         .map(move |aircraft| TrafficRenderItem {
             position_m: viewed_airport
                 .project_geo(aircraft.physical.lat_deg, aircraft.physical.lon_deg),
-            accent_rgb: control_color(aircraft.student.label_control),
+            accent_rgb: control_accent_rgb(control_visual_state(&aircraft.student)),
             aircraft,
         })
 }
@@ -531,20 +541,21 @@ mod tests {
     use std::fs;
 
     use atc_shared::{
-        aircraft::{AircraftState, LabelControlState, StudentStatus},
+        aircraft::{AircraftState, LabelControlState, PendingTransfer, StudentStatus},
         ground::GroundState,
-        ids::AircraftId,
+        ids::{AircraftId, AtcCallsign},
         scenario::ScenarioFile,
     };
     use gpui::{point, px, size, Bounds};
 
     use super::{
-        build_render_items, clamp_label_offset, control_color, default_label_placement,
+        build_render_items, clamp_label_offset, control_accent_rgb, default_label_placement,
         hit_test_label, label_box_dimensions, leader_line_endpoints, placed_label_from_offset,
         AircraftVisibilityPolicy, LabelDrag, LabelInteractionOutcome, LabelOffsetStore,
         RenderedAircraftLabel, LABEL_DRAG_THRESHOLD_PX, LABEL_MAX_OFFSET_PX,
         LABEL_PRIMARY_FONT_PX, LABEL_SECONDARY_FONT_PX,
     };
+    use crate::core::transfers::ControlVisualState;
     use crate::sector::{self, Sector};
 
     fn sector_with_stand() -> Sector {
@@ -608,13 +619,70 @@ mod tests {
     }
 
     #[test]
-    fn maps_label_control_states_to_distinct_colors() {
-        let free = control_color(LabelControlState::Free);
-        let assumed = control_color(LabelControlState::Assumed);
-        let transferred = control_color(LabelControlState::Transferred);
+    fn maps_label_control_and_transfer_states_to_accent_colors_and_line2_badges() {
+        let free = control_accent_rgb(ControlVisualState::Free);
+        let assumed = control_accent_rgb(ControlVisualState::Assumed);
+        let inbound = control_accent_rgb(ControlVisualState::PendingInbound);
+        let outbound = control_accent_rgb(ControlVisualState::PendingOutbound);
+        let transferred = control_accent_rgb(ControlVisualState::Transferred);
         assert_ne!(free, assumed);
-        assert_ne!(free, transferred);
-        assert_ne!(assumed, transferred);
+        assert_ne!(free, inbound);
+        assert_ne!(assumed, inbound);
+        assert_ne!(inbound, outbound);
+        assert_eq!(outbound, transferred);
+
+        let sector = sector_with_stand();
+        let mut aircraft = stand_scenario(&sector);
+        let airport = &sector.airports[0];
+        aircraft[0].student.status = StudentStatus::Cleared;
+        aircraft[0].student.assigned_runway = Some("36R".into());
+
+        // PendingInbound -> amber accent + ←DEL badge.
+        aircraft[0].student.label_control = LabelControlState::Free;
+        aircraft[0].student.pending_transfer = Some(PendingTransfer::Inbound {
+            from_position: AtcCallsign::new("UKBB_DEL"),
+        });
+        let item = build_render_items(
+            Some("UKBB"),
+            airport,
+            &aircraft,
+            AircraftVisibilityPolicy::all(),
+        )
+        .next()
+        .unwrap();
+        assert_eq!(item.accent_rgb, 0x00ff_c15c);
+        assert_eq!(item.label_lines().1, "EGLL 36R · CLR · ←DEL");
+
+        // PendingOutbound -> cyan accent + →TWR1 badge.
+        aircraft[0].student.label_control = LabelControlState::Assumed;
+        aircraft[0].student.pending_transfer = Some(PendingTransfer::Outbound {
+            to_position: AtcCallsign::new("UKBB_1_TWR"),
+        });
+        let item = build_render_items(
+            Some("UKBB"),
+            airport,
+            &aircraft,
+            AircraftVisibilityPolicy::all(),
+        )
+        .next()
+        .unwrap();
+        assert_eq!(item.accent_rgb, 0x0067_cde8);
+        assert_eq!(item.label_lines().1, "EGLL 36R · CLR · →TWR1");
+
+        // Transferred -> cyan accent + →TWR1 badge.
+        aircraft[0].student.label_control = LabelControlState::Transferred;
+        aircraft[0].student.pending_transfer = None;
+        aircraft[0].student.transferred_to = Some(AtcCallsign::new("UKBB_1_TWR"));
+        let item = build_render_items(
+            Some("UKBB"),
+            airport,
+            &aircraft,
+            AircraftVisibilityPolicy::all(),
+        )
+        .next()
+        .unwrap();
+        assert_eq!(item.accent_rgb, 0x0067_cde8);
+        assert_eq!(item.label_lines().1, "EGLL 36R · CLR · →TWR1");
     }
 
     #[test]

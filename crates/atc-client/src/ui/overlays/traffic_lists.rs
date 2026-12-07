@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 
 use atc_shared::{
-    aircraft::{FlightRuleType, LabelControlState, WakeTurbulenceCategory},
+    aircraft::{FlightRuleType, WakeTurbulenceCategory},
     ids::AircraftId,
 };
 use gpui::{
@@ -9,10 +9,13 @@ use gpui::{
 };
 
 use crate::{
-    core::lists::{
-        flight_rule_code, ArrivalListProps, ArrivalRow, CellEditorBodyProps, CellEditorProps,
-        DepartureListProps, DepartureRow, EditableListCell, ListFilter, SidMatch, TrafficListKind,
-        TrafficListsOverlayProps,
+    core::{
+        lists::{
+            flight_rule_code, ArrivalListProps, ArrivalRow, CellEditorBodyProps, CellEditorProps,
+            DepartureListProps, DepartureRow, EditableListCell, ListFilter, SidMatch,
+            TrafficListKind, TrafficListsOverlayProps,
+        },
+        transfers::control_accent_rgb,
     },
     ui::{
         text_input::TextInput,
@@ -420,7 +423,7 @@ fn render_departure_row(
     read_only: bool,
     dispatch: &UiDispatcher,
 ) -> impl IntoElement {
-    let accent = control_accent_color(row.label_control);
+    let accent = control_accent_rgb(row.control_state);
     let is_vfr = row.flight_rules == FlightRuleType::Vfr;
     let rwy_text = opt_cell_text(row.assigned_runway.as_deref(), "---");
     let rwy_color = if row.assigned_runway.is_some() {
@@ -585,7 +588,7 @@ fn render_arrival_row(
     read_only: bool,
     dispatch: &UiDispatcher,
 ) -> impl IntoElement {
-    let accent = control_accent_color(row.label_control);
+    let accent = control_accent_rgb(row.control_state);
     let rwy_text = opt_cell_text(row.assigned_runway.as_deref(), "---");
     let rwy_color = if row.assigned_runway.is_some() {
         AIRCRAFT_SELECTED
@@ -1008,14 +1011,6 @@ fn opt_cell_text(value: Option<&str>, placeholder: &'static str) -> SharedString
     match value {
         Some(text) => text.to_owned().into(),
         None => SharedString::new_static(placeholder),
-    }
-}
-
-const fn control_accent_color(control: LabelControlState) -> u32 {
-    match control {
-        LabelControlState::Free => TEXT,
-        LabelControlState::Assumed => AIRCRAFT_SELECTED,
-        LabelControlState::Transferred => ANCHOR_MAIN,
     }
 }
 

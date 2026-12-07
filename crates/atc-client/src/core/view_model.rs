@@ -18,7 +18,9 @@ use super::{
     role::{ClientRole, HostingState, InteractionMode, StudentRoleState},
     route::{build_route_overlay, RouteOverlayModel},
     runways::{runway_button_props, runway_picker_props, RunwayButtonProps, RunwayPickerProps},
+    student_menu::{student_menu_props, StudentMenuProps},
     traffic::TrafficSource,
+    transfers::{position_login_props, PositionLoginProps},
     visibility::AircraftVisibilityPolicy,
     workspace::WorkspaceState,
 };
@@ -77,6 +79,11 @@ pub(crate) struct MapChromeProps<'a> {
     pub picking_pushback: bool,
 }
 
+pub(crate) enum AircraftMenuProps {
+    Instructor(ContextMenuProps),
+    Student(StudentMenuProps),
+}
+
 pub(crate) struct MapWorkspaceViewModel<'a> {
     pub toolbar: ToolbarProps<'a>,
     pub scenario: Option<ScenarioBarProps<'a>>,
@@ -95,7 +102,7 @@ pub(crate) struct MapWorkspaceViewModel<'a> {
     pub selected_route: Option<RouteOverlayModel>,
     pub control_panel: Option<ControlPanelProps>,
     pub traffic_lists: Option<TrafficListsOverlayProps>,
-    pub menu: Option<ContextMenuProps>,
+    pub menu: Option<AircraftMenuProps>,
     pub has_overlay: bool,
     pub pushback: Option<PushbackPopoverProps<'a>>,
 }
@@ -106,6 +113,7 @@ pub(crate) struct MapWorkspaceViewModel<'a> {
 )]
 pub(crate) enum ScreenViewModel<'a> {
     Join(JoinScreenProps),
+    PositionLogin(PositionLoginProps),
     Workspace(MapWorkspaceViewModel<'a>),
 }
 
@@ -118,11 +126,18 @@ impl<'a> WorkspaceViewModel<'a> {
     pub(crate) fn project(state: &'a WorkspaceState, map: Bounds<Pixels>) -> Self {
         let error = state.error().cloned();
         let file_name = state.sector.as_ref().map(|(name, _)| name);
+        let admitted = state.admitted_student();
         let student = state.joined_student();
         let busy = state.pending_op().is_some();
-        if let Some(screen) = join_screen(state, file_name, student.is_some(), busy) {
+        if let Some(screen) = join_screen(state, file_name, admitted.is_some(), busy) {
             return Self {
                 screen: ScreenViewModel::Join(screen),
+                error,
+            };
+        }
+        if let Some(login) = position_login_screen(state) {
+            return Self {
+                screen: ScreenViewModel::PositionLogin(login),
                 error,
             };
         }
@@ -143,10 +158,26 @@ impl<'a> WorkspaceViewModel<'a> {
                 .iter()
                 .find(|aircraft| &aircraft.aircraft_id == id)
         });
-        let menu = interaction.and_then(|interaction| {
-            interaction.menu_anchor?;
-            context_menu_props(interaction, selected_aircraft_state?, map)
-        });
+        let admitted_student = student.and_then(|_| state.role().student_interaction());
+        let menu = interaction
+            .and_then(|interaction| {
+                interaction.menu_anchor?;
+                context_menu_props(interaction, selected_aircraft_state?, map)
+                    .map(AircraftMenuProps::Instructor)
+            })
+            .or_else(|| {
+                let student_interaction = admitted_student?;
+                student_interaction.menu_anchor?;
+                let session = state.session.as_deref()?;
+                student_menu_props(
+                    student_interaction,
+                    selected_aircraft_state?,
+                    &session.state.emulated_neighbors,
+                    &session.state.atc_positions,
+                    map,
+                )
+                .map(AircraftMenuProps::Student)
+            });
         let traffic = state.traffic();
         let visibility = state.visibility_policy();
         let required_airport = traffic.as_ref().and_then(TrafficSource::required_airport);
@@ -170,7 +201,6 @@ impl<'a> WorkspaceViewModel<'a> {
             state.anchor_error.clone()
         });
         let can_join = state.can_join();
-        let admitted_student = student.and_then(|_| state.role().student_interaction());
         let student_interaction = admitted_student.filter(|interaction| interaction.runways_seeded);
         let picker_airport = state.runway_picker_airport();
         let active_runways = state.active_runways();
@@ -262,7 +292,8 @@ impl<'a> WorkspaceViewModel<'a> {
                 chrome: MapChromeProps {
                     airport,
                     anchors_visible: !anchors.is_empty(),
-                    allow_aircraft_menu: instructor.is_some(),
+                    allow_aircraft_menu: instructor.is_some()
+                        || (admitted_student.is_some() && state.session.is_some()),
                     picking_pushback,
                 },
                 sector: state.sector.as_ref().map(|(_, sector)| sector),
@@ -287,7 +318,8 @@ impl<'a> WorkspaceViewModel<'a> {
                 has_overlay: control_panel.is_some()
                     || interaction.is_some_and(|interaction| {
                         interaction.menu_anchor.is_some() || target.is_some()
-                    }),
+                    })
+                    || admitted_student.is_some_and(|student| student.menu_anchor.is_some()),
                 control_panel,
                 traffic_lists,
                 menu,
@@ -311,6 +343,24 @@ fn host_button(
     Some(HostButtonProps { label, enabled })
 }
 
+fn position_login_screen(state: &WorkspaceState) -> Option<PositionLoginProps> {
+    let ClientRole::Student(StudentRoleState::SelectPosition {
+        selected_callsign,
+        submitting,
+        ..
+    }) = state.role()
+    else {
+        return None;
+    };
+    let session = state.session.as_deref()?;
+    Some(position_login_props(
+        &session.state.atc_positions,
+        session.state.airport_icao.as_deref(),
+        selected_callsign.as_ref(),
+        *submitting,
+    ))
+}
+
 fn join_screen(
     state: &WorkspaceState,
     file_name: Option<&SharedString>,
@@ -319,7 +369,10 @@ fn join_screen(
 ) -> Option<JoinScreenProps> {
     match state.role() {
         ClientRole::Student(StudentRoleState::JoinForm) => Some(JoinScreenProps::Form { busy }),
-        ClientRole::Student(StudentRoleState::Admitted { admission, .. }) if !matching_sector => {
+        ClientRole::Student(
+            StudentRoleState::Admitted { admission, .. }
+            | StudentRoleState::SelectPosition { admission, .. },
+        ) if !matching_sector => {
             let description = file_name.map_or_else(
                 || "Choose the matching sector .isc file to open the session.".into(),
                 |name| format!("{name} does not match the host’s sector. Choose the matching sector .isc file.").into(),
@@ -800,5 +853,283 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["BASO1R", "BASO1S"]
         );
+    }
+
+    #[test]
+    fn projects_position_login_then_transitions_to_workspace_with_student_transfer_menu() {
+        use crate::{
+            core::{
+                student_menu::StudentMenuAction,
+                visibility::AircraftVisibilityPolicy,
+                workspace::{WorkspaceConfig, WorkspaceEffect, WorkspaceIntent, WorkspaceState},
+            },
+            sector,
+        };
+        use atc_shared::{
+            aircraft::{
+                AircraftOrigin, AircraftState, FlightPlan, FlightRuleType, LabelControlState,
+                MovementMode, PendingTransfer, PhysicalAircraftState, SquawkMode,
+                StudentAircraftState, WakeTurbulenceCategory,
+            },
+            ground::GroundState,
+            ids::{AtcCallsign, PositionId, SessionHash, SessionId, StudentToken},
+            protocol::{
+                CommandRejectedPayload, JoinStudentResponse, ServerEvent, SessionUpdatedPayload,
+                StudentCommand,
+            },
+            role::StudentPositionType,
+            session::{AtcPosition, ConnectionState, SessionState, SessionStatus, StudentPosition},
+        };
+        use gpui::{point, px, size};
+        use time::OffsetDateTime;
+
+        let dir = tempfile::tempdir().unwrap();
+        let manifest = dir.path().join("UKBU.isc");
+        let include = dir.path().join("Include");
+        std::fs::create_dir(&include).unwrap();
+        std::fs::write(
+            &manifest,
+            concat!(
+                "[GEO]\n",
+                "F;ukbb.geo\n",
+                "[RUNWAY]\n",
+                "UKBB;18L;36R;410;422;183;003;N050.21.37.940;E030.54.23.300;N050.19.28.630;E030.54.13.800;\n",
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            include.join("ukbb.geo"),
+            "50.34;30.89;50.35;30.90;RUNWAY;\n",
+        )
+        .unwrap();
+        let sector = sector::load(&manifest).unwrap();
+        let sector_id = sector.identity.sector_id.clone();
+
+        let mut workspace = WorkspaceState::new(WorkspaceConfig::default());
+        workspace.apply(WorkspaceIntent::StartSectorLoad(manifest));
+        workspace.apply(WorkspaceIntent::SectorLoaded {
+            file_name: "UKBU.isc".into(),
+            result: Ok(Box::new(sector)),
+        });
+        workspace.apply(WorkspaceIntent::ShowJoinForm);
+        workspace.apply(WorkspaceIntent::SubmitJoin {
+            address_result: Ok("http://127.0.0.1:8080".into()),
+            raw_invitation: "join-X".into(),
+        });
+        workspace.apply(WorkspaceIntent::JoinCompleted {
+            address: "http://127.0.0.1:8080".into(),
+            result: Ok(Box::new(JoinStudentResponse {
+                student_token: StudentToken::new("stu_1"),
+                session_id: SessionId::new("sess_1"),
+                position_id: PositionId::new("pos_1"),
+                position_type: StudentPositionType::Gnd,
+                sector_id: sector_id.clone(),
+                sector_name: "UKBU".into(),
+                airport_icao: Some("UKBB".into()),
+            })),
+        });
+
+        let dep = AircraftState {
+            aircraft_id: AircraftId::new("ac_1"),
+            origin: AircraftOrigin::Scenario,
+            callsign: "AUI101".into(),
+            aircraft_type: "B738".into(),
+            wake_turbulence: WakeTurbulenceCategory::Medium,
+            flight_plan: FlightPlan {
+                flight_rules: FlightRuleType::Ifr,
+                departure_airfield: "UKBB".into(),
+                destination_airfield: "EGLL".into(),
+                alternate_airfield: None,
+                cruise_altitude_ft: Some(36_000),
+                route: "BASOR".into(),
+                remarks: String::new(),
+            },
+            physical: PhysicalAircraftState {
+                lat_deg: 50.34,
+                lon_deg: 30.89,
+                heading_deg: 180.0,
+                altitude_ft: 400.0,
+                ground_speed_kt: 0.0,
+                air_speed_kt: None,
+                movement_mode: MovementMode::Parked,
+                squawk_mode: SquawkMode::Standby,
+                squawk_code: None,
+                stand_label: None,
+                ground_state: GroundState::Cleared,
+                active_ground_route: Vec::new(),
+                draft_ground_route: Vec::new(),
+                active_pushback: None,
+                active_ground_leg_speed_kt: None,
+                auto_stopped_for_occupancy: false,
+            },
+            student: StudentAircraftState {
+                label_control: LabelControlState::Free,
+                pending_transfer: Some(PendingTransfer::Inbound {
+                    from_position: AtcCallsign::new("UKBB_DEL"),
+                }),
+                ..StudentAircraftState::default()
+            },
+            draft_path: None,
+            active_path: None,
+            revision: 1,
+        };
+
+        // Snapshot arrives with position_callsign == None -> PositionLogin screen appears.
+        workspace.apply(WorkspaceIntent::ServerEventReceived(Box::new(
+            ServerEvent::SessionState(Box::new(SessionState {
+                session_id: SessionId::new("sess_1"),
+                name: "Test".into(),
+                session_hash: SessionHash::new("join-X"),
+                status: SessionStatus::Running,
+                sector_id,
+                sector_name: "UKBU".into(),
+                airport_icao: Some("UKBB".into()),
+                atc_positions: vec![
+                    AtcPosition {
+                        callsign: AtcCallsign::new("UKBV_CTR"),
+                        frequency_mhz: "135.150".into(),
+                    },
+                    AtcPosition {
+                        callsign: AtcCallsign::new("UKBB_DEL"),
+                        frequency_mhz: "130.275".into(),
+                    },
+                    AtcPosition {
+                        callsign: AtcCallsign::new("UKBB_GND"),
+                        frequency_mhz: "118.050".into(),
+                    },
+                    AtcPosition {
+                        callsign: AtcCallsign::new("UKBB_1_TWR"),
+                        frequency_mhz: "119.300".into(),
+                    },
+                ],
+                emulated_neighbors: vec![AtcCallsign::new("UKBB_1_TWR")],
+                student_position: Some(StudentPosition {
+                    position_id: PositionId::new("pos_1"),
+                    position_type: StudentPositionType::Gnd,
+                    position_callsign: None,
+                    frequency_mhz: None,
+                    occupied: true,
+                    connection_state: ConnectionState::Connected,
+                }),
+                trainers: Vec::new(),
+                aircraft: vec![dep],
+                active_runway: "36R".into(),
+                metar: String::new(),
+                server_time: OffsetDateTime::now_utc(),
+                revision: 1,
+            })),
+        )));
+
+        let login_vm = WorkspaceViewModel::project(&workspace, Bounds::default());
+        let ScreenViewModel::PositionLogin(login) = login_vm.screen else {
+            panic!("expected PositionLogin screen");
+        };
+        let ordered: Vec<_> = login
+            .options
+            .iter()
+            .map(|opt| (opt.callsign.as_str(), opt.frequency_mhz.as_ref(), opt.is_airport, opt.selected))
+            .collect();
+        assert_eq!(
+            ordered,
+            vec![
+                ("UKBB_DEL", "130.275", true, false),
+                ("UKBB_GND", "118.050", true, true),
+                ("UKBB_1_TWR", "119.300", true, false),
+                ("UKBV_CTR", "135.150", false, false),
+            ]
+        );
+        assert_eq!(login.confirm_label.as_ref(), "Log In as UKBB_GND");
+        assert!(login.confirm_enabled);
+
+        // Select UKBB_1_TWR instead, confirm -> emits SelectPosition, rejection unlocks retry.
+        workspace.apply(WorkspaceIntent::SelectLoginPosition(AtcCallsign::new(
+            "UKBB_1_TWR",
+        )));
+        let submit = workspace.apply(WorkspaceIntent::ConfirmPositionLogin);
+        assert!(submit.effects.iter().any(|effect| matches!(
+            effect,
+            WorkspaceEffect::SendStudentCommand(cmd)
+                if matches!(
+                    cmd.as_ref(),
+                    StudentCommand::SelectPosition { callsign } if callsign.as_str() == "UKBB_1_TWR"
+                )
+        )));
+        let busy_vm = WorkspaceViewModel::project(&workspace, Bounds::default());
+        let ScreenViewModel::PositionLogin(busy) = busy_vm.screen else {
+            panic!("expected PositionLogin screen while submitting");
+        };
+        assert!(!busy.confirm_enabled);
+        assert_eq!(busy.confirm_label.as_ref(), "Logging in…");
+
+        workspace.apply(WorkspaceIntent::ServerEventReceived(Box::new(
+            ServerEvent::CommandRejected(CommandRejectedPayload {
+                correlation_id: "m1".into(),
+                code: "bad_request".into(),
+                message: "transient error".into(),
+            }),
+        )));
+        let retry_vm = WorkspaceViewModel::project(&workspace, Bounds::default());
+        let ScreenViewModel::PositionLogin(retry) = retry_vm.screen else {
+            panic!("expected PositionLogin screen after rejection");
+        };
+        assert!(retry.confirm_enabled);
+
+        // Server confirms SelectPosition via SessionUpdated -> smooth transition to Workspace
+        // with updated TWR visibility policy, pre-seeded RWY picker, and student banner.
+        workspace.apply(WorkspaceIntent::ServerEventReceived(Box::new(
+            ServerEvent::SessionUpdated(Box::new(SessionUpdatedPayload {
+                status: None,
+                active_runway: None,
+                student_position: Some(StudentPosition {
+                    position_id: PositionId::new("pos_1"),
+                    position_type: StudentPositionType::Twr,
+                    position_callsign: Some(AtcCallsign::new("UKBB_1_TWR")),
+                    frequency_mhz: Some("119.300".into()),
+                    occupied: true,
+                    connection_state: ConnectionState::Connected,
+                }),
+                emulated_neighbors: None,
+                revision: 2,
+            })),
+        )));
+        assert_eq!(
+            workspace.visibility_policy(),
+            AircraftVisibilityPolicy::tower()
+        );
+        let ws_vm = WorkspaceViewModel::project(
+            &workspace,
+            Bounds::new(point(px(0.0), px(0.0)), size(px(800.0), px(600.0))),
+        );
+        let ScreenViewModel::Workspace(ws) = ws_vm.screen else {
+            panic!("expected live Workspace after SelectPosition acknowledgement");
+        };
+        assert!(ws.chrome.allow_aircraft_menu);
+        assert!(ws.toolbar.runway_button.is_some());
+        assert!(ws
+            .student
+            .unwrap()
+            .summary
+            .as_ref()
+            .starts_with("STUDENT · UKBB_1_TWR · 119.300"));
+
+        // Right-clicking inbound aircraft opens Student context menu with Accept/Reject.
+        workspace.apply(WorkspaceIntent::OpenAircraftMenu {
+            aircraft_id: Some(AircraftId::new("ac_1")),
+            anchor: point(px(120.0), px(120.0)),
+        });
+        let menu_vm = WorkspaceViewModel::project(
+            &workspace,
+            Bounds::new(point(px(0.0), px(0.0)), size(px(800.0), px(600.0))),
+        );
+        let ScreenViewModel::Workspace(menu_ws) = menu_vm.screen else {
+            panic!("expected workspace");
+        };
+        let Some(AircraftMenuProps::Student(menu)) = menu_ws.menu else {
+            panic!("expected student context menu");
+        };
+        assert_eq!(menu.rows[0].label.as_ref(), "Accept Transfer (← UKBB_DEL)");
+        assert_eq!(menu.rows[0].action, Some(StudentMenuAction::AcceptTransfer));
+        assert_eq!(menu.rows[1].label.as_ref(), "Reject Transfer");
+        assert_eq!(menu.rows[1].action, Some(StudentMenuAction::RejectTransfer));
     }
 }

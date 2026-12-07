@@ -106,6 +106,7 @@ string_id!(GroundAnchorId);
 string_id!(ConnectionId);
 string_id!(ScenarioId);
 string_id!(SectorId);
+string_id!(AtcCallsign);
 
 #[cfg(test)]
 mod tests {

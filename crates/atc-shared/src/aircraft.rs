@@ -1,7 +1,7 @@
 use std::str::FromStr;
 
 use crate::ground::{GroundState, PushbackPlan};
-use crate::ids::{AircraftId, GroundAnchorId};
+use crate::ids::{AircraftId, AtcCallsign, GroundAnchorId};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -275,9 +275,9 @@ pub const MAX_SCRATCHPAD_CHARS: usize = 8;
 #[serde(tag = "direction", rename_all = "snake_case")]
 pub enum PendingTransfer {
     /// Instructor (emulating an artificial neighbor) offered this aircraft to the student.
-    Inbound { from_position: String },
+    Inbound { from_position: AtcCallsign },
     /// Student offered this assumed aircraft to an active artificial neighbor.
-    Outbound { to_position: String },
+    Outbound { to_position: AtcCallsign },
 }
 
 /// Student-maintained informational marks and label control state (read-only to instructors).
@@ -289,7 +289,7 @@ pub struct StudentAircraftState {
     pub pending_transfer: Option<PendingTransfer>,
     /// Artificial neighbor holding the aircraft after an accepted outbound transfer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub transferred_to: Option<String>,
+    pub transferred_to: Option<AtcCallsign>,
     #[serde(default, skip_serializing_if = "is_default")]
     pub status: StudentStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]

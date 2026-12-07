@@ -2,7 +2,7 @@ use std::{path::PathBuf, sync::Arc};
 
 use atc_shared::{
     aircraft::AircraftState,
-    ids::{AircraftId, SessionId},
+    ids::{AircraftId, AtcCallsign, SessionId},
     protocol::JoinStudentResponse,
     scenario::ResolvedScenario,
 };
@@ -53,6 +53,8 @@ pub struct StudentInteraction {
     pub runways_seeded: bool,
     pub runway_picker_open: bool,
     pub selected_aircraft: Option<AircraftId>,
+    pub menu_anchor: Option<Point<Pixels>>,
+    pub transfer_submenu_open: bool,
     pub active_cell_editor: Option<ActiveCellEditor>,
     pub edit_hint: Option<(TrafficListKind, SharedString)>,
 }
@@ -87,11 +89,21 @@ impl StudentInteraction {
 
     pub fn select(&mut self, aircraft: Option<AircraftId>) -> bool {
         let changed = self.selected_aircraft != aircraft
+            || self.menu_anchor.is_some()
+            || self.transfer_submenu_open
             || self.active_cell_editor.is_some()
             || self.edit_hint.is_some();
         self.selected_aircraft = aircraft;
+        self.menu_anchor = None;
+        self.transfer_submenu_open = false;
         self.active_cell_editor = None;
         self.edit_hint = None;
+        changed
+    }
+
+    pub const fn dismiss_menu(&mut self) -> bool {
+        let changed = self.menu_anchor.take().is_some() || self.transfer_submenu_open;
+        self.transfer_submenu_open = false;
         changed
     }
 
@@ -106,6 +118,8 @@ impl StudentInteraction {
                 .any(|entry| &entry.aircraft_id == selected_id)
             {
                 self.selected_aircraft = None;
+                self.menu_anchor = None;
+                self.transfer_submenu_open = false;
             }
         }
         let close_editor = self.active_cell_editor.as_ref().is_some_and(|editor| {
@@ -126,6 +140,13 @@ impl StudentInteraction {
 #[derive(Debug)]
 pub enum StudentRoleState {
     JoinForm,
+    SelectPosition {
+        address: String,
+        admission: Box<JoinStudentResponse>,
+        selected_callsign: Option<AtcCallsign>,
+        submitting: bool,
+        interaction: Box<StudentInteraction>,
+    },
     Admitted {
         address: String,
         admission: Box<JoinStudentResponse>,
@@ -157,13 +178,31 @@ impl ClientRole {
     pub(crate) fn student_interaction(&self) -> Option<&StudentInteraction> {
         match self {
             Self::Student(StudentRoleState::Admitted { interaction, .. }) => Some(interaction),
-            Self::Instructor(_) | Self::Student(StudentRoleState::JoinForm) => None,
+            Self::Instructor(_)
+            | Self::Student(StudentRoleState::JoinForm | StudentRoleState::SelectPosition { .. }) => {
+                None
+            }
         }
     }
 
     pub(crate) fn student_interaction_mut(&mut self) -> Option<&mut StudentInteraction> {
         match self {
             Self::Student(StudentRoleState::Admitted { interaction, .. }) => Some(interaction),
+            Self::Instructor(_)
+            | Self::Student(StudentRoleState::JoinForm | StudentRoleState::SelectPosition { .. }) => {
+                None
+            }
+        }
+    }
+
+    /// Returns the student's interaction state in either `SelectPosition` or `Admitted` so
+    /// incoming session snapshots can seed runway/selection state before position login finishes.
+    pub(crate) fn student_interaction_any_mut(&mut self) -> Option<&mut StudentInteraction> {
+        match self {
+            Self::Student(
+                StudentRoleState::SelectPosition { interaction, .. }
+                | StudentRoleState::Admitted { interaction, .. },
+            ) => Some(interaction),
             Self::Instructor(_) | Self::Student(StudentRoleState::JoinForm) => None,
         }
     }

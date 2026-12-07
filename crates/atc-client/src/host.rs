@@ -5,14 +5,13 @@ use std::net::TcpListener;
 use std::{fmt, io};
 
 use atc_server::error::AppError;
-use atc_server::sessions::{prefixed_id, SessionCatalog};
+use atc_server::sessions::prefixed_id;
 use atc_server::{build_router, ServerConfig};
 use atc_shared::ids::{PositionId, SessionId, TrainerId, TrainerToken};
 use atc_shared::role::StudentPositionType;
 use atc_shared::scenario::ResolvedScenario;
 use atc_shared::sector::SectorIdentity;
-use atc_shared::session::{AtcPosition, ConnectionState, SessionStatus, StudentPosition};
-use atc_shared::GroundAnchor;
+use atc_shared::session::{ConnectionState, SessionCatalog, SessionStatus, StudentPosition};
 use axum::Router;
 use thiserror::Error;
 use tokio::sync::oneshot;
@@ -65,8 +64,7 @@ pub fn prepare(
     bind_address: &str,
     identity: &SectorIdentity,
     scenario: Option<ResolvedScenario>,
-    anchors: Vec<GroundAnchor>,
-    atc_positions: Vec<AtcPosition>,
+    catalog: SessionCatalog,
 ) -> Result<HostStartup, HostError> {
     let listener = TcpListener::bind(bind_address).map_err(|source| HostError::Bind {
         address: bind_address.to_owned(),
@@ -96,10 +94,7 @@ pub fn prepare(
         trainer_id,
         identity.clone(),
         scenario,
-        SessionCatalog {
-            anchors,
-            atc_positions,
-        },
+        catalog,
     )?;
     let (session_id, join_string) = {
         let mut record = session
@@ -142,8 +137,7 @@ pub fn prepare(
 pub fn spawn(
     identity: SectorIdentity,
     scenario: Option<ResolvedScenario>,
-    anchors: Vec<GroundAnchor>,
-    atc_positions: Vec<AtcPosition>,
+    catalog: SessionCatalog,
 ) -> Result<oneshot::Receiver<Result<HostInfo, HostError>>, HostError> {
     let (ready, receiver) = oneshot::channel();
     std::thread::Builder::new()
@@ -161,8 +155,7 @@ pub fn spawn(
                 }
             };
             runtime.block_on(async move {
-                let startup =
-                    match prepare("127.0.0.1:0", &identity, scenario, anchors, atc_positions) {
+                let startup = match prepare("127.0.0.1:0", &identity, scenario, catalog) {
                     Ok(startup) => startup,
                     Err(error) => {
                         let _ = ready.send(Err(error));
@@ -191,7 +184,7 @@ mod tests {
     use atc_shared::ids::{SectorId, SessionHash};
     use atc_shared::protocol::{JoinStudentRequest, JoinStudentResponse, ServerEvent};
     use atc_shared::scenario::ScenarioFile;
-    use atc_shared::session::SessionState;
+    use atc_shared::session::{AtcPosition, SessionState};
     use tokio::time::{timeout, Duration};
 
     fn identity() -> SectorIdentity {
@@ -202,7 +195,7 @@ mod tests {
     }
 
     async fn start_hosted() -> HostInfo {
-        spawn(identity(), None, Vec::new(), Vec::new())
+        spawn(identity(), None, SessionCatalog::default())
             .unwrap()
             .await
             .unwrap()
@@ -249,7 +242,7 @@ mod tests {
     #[test]
     fn startup_fails_when_the_bind_address_is_invalid() {
         let error =
-            prepare("not-an-address", &identity(), None, Vec::new(), Vec::new()).unwrap_err();
+            prepare("not-an-address", &identity(), None, SessionCatalog::default()).unwrap_err();
         assert!(matches!(error, HostError::Bind { .. }), "{error}");
         assert!(error.to_string().contains("not-an-address"), "{error}");
     }
@@ -257,7 +250,7 @@ mod tests {
     #[test]
     fn startup_reports_a_loopback_address_and_join_string() {
         let startup =
-            prepare("127.0.0.1:0", &identity(), None, Vec::new(), Vec::new()).unwrap();
+            prepare("127.0.0.1:0", &identity(), None, SessionCatalog::default()).unwrap();
         assert!(
             startup.info.address.starts_with("http://127.0.0.1:"),
             "{}",
@@ -312,8 +305,10 @@ mod tests {
         let info = spawn(
             identity(),
             Some(scenario.clone()),
-            Vec::new(),
-            atc_positions.clone(),
+            SessionCatalog {
+                anchors: Vec::new(),
+                atc_positions: atc_positions.clone(),
+            },
         )
         .unwrap()
         .await

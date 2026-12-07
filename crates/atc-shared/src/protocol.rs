@@ -1,11 +1,11 @@
 use crate::aircraft::{
-    AircraftState, FlightPath, FlightPlan, LabelControlState, MovementMode, SquawkMode,
-    StudentStatus, WakeTurbulenceCategory,
+    AircraftState, FlightPath, FlightPlan, MovementMode, SquawkMode, StudentStatus,
+    WakeTurbulenceCategory,
 };
-use crate::ground::{GroundAnchor, deserialize_facing_deg};
+use crate::ground::{deserialize_facing_deg, GroundAnchor};
 use crate::ids::{
-    AircraftId, ConnectionId, GroundAnchorId, PositionId, SectorId, SessionHash, SessionId,
-    StudentToken, TrainerId, TrainerToken,
+    AircraftId, AtcCallsign, ConnectionId, GroundAnchorId, PositionId, SectorId, SessionHash,
+    SessionId, StudentToken, TrainerId, TrainerToken,
 };
 use crate::role::{Role, StudentPositionType};
 use crate::session::{AtcPosition, SessionState, SessionStatus, SessionSummary, StudentPosition};
@@ -153,7 +153,7 @@ pub struct SessionUpdatedPayload {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub student_position: Option<StudentPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub emulated_neighbors: Option<Vec<String>>,
+    pub emulated_neighbors: Option<Vec<AtcCallsign>>,
     pub revision: u64,
 }
 
@@ -267,11 +267,11 @@ pub enum TrainerCommand {
     PauseSession,
     ResumeSession,
     SetEmulatedNeighbors {
-        positions: Vec<String>,
+        positions: Vec<AtcCallsign>,
     },
     InitiateInboundTransfer {
         aircraft_id: AircraftId,
-        from_position: String,
+        from_position: AtcCallsign,
     },
     CancelInboundTransfer {
         aircraft_id: AircraftId,
@@ -294,9 +294,12 @@ pub struct StudentCommandEnvelope {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum StudentCommand {
     SelectPosition {
-        callsign: String,
+        callsign: AtcCallsign,
     },
     AssumeAircraft {
+        aircraft_id: AircraftId,
+    },
+    ReleaseAircraft {
         aircraft_id: AircraftId,
     },
     UpdateAircraft {
@@ -314,7 +317,7 @@ pub enum StudentCommand {
     },
     InitiateTransfer {
         aircraft_id: AircraftId,
-        target_position: String,
+        target_position: AtcCallsign,
     },
     CancelTransfer {
         aircraft_id: AircraftId,
@@ -325,8 +328,6 @@ pub enum StudentCommand {
 pub struct StudentAircraftChanges {
     #[serde(default)]
     pub status: Option<StudentStatus>,
-    #[serde(default)]
-    pub label_control: Option<LabelControlState>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -432,6 +433,12 @@ mod tests {
                     callsign: "UKBB_GND".into(),
                 },
                 serde_json::json!({ "kind": "select_position", "callsign": "UKBB_GND" }),
+            ),
+            (
+                StudentCommand::ReleaseAircraft {
+                    aircraft_id: AircraftId::new("ac_1"),
+                },
+                serde_json::json!({ "kind": "release_aircraft", "aircraft_id": "ac_1" }),
             ),
             (
                 StudentCommand::AcceptTransfer {

@@ -5,14 +5,16 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 
 use atc_shared::aircraft::AircraftState;
 use atc_shared::ground::{AnchorCapability, GroundAnchor};
-use atc_shared::ids::{AircraftId, ConnectionId, SectorId, SessionHash, SessionId, TrainerId};
+use atc_shared::ids::{
+    AircraftId, AtcCallsign, ConnectionId, SectorId, SessionHash, SessionId, TrainerId,
+};
 use atc_shared::protocol::{HelloPayload, ServerEvent, SessionUpdatedPayload};
 use atc_shared::role::Role;
 use atc_shared::scenario::{ResolvedScenario, ScenarioFile};
 use atc_shared::sector::{SectorIdentity, BUILTIN_SECTOR_ID, BUILTIN_SECTOR_NAME};
 use atc_shared::session::{
-    fallback_atc_positions, AtcPosition, ConnectionState, SessionState, SessionStatus,
-    SessionSummary, StudentPosition, TrainerInfo,
+    fallback_atc_positions, AtcPosition, ConnectionState, SessionCatalog, SessionState,
+    SessionStatus, SessionSummary, StudentPosition, TrainerInfo,
 };
 use atc_shared::validation::{
     is_valid_atc_callsign, is_valid_atc_frequency, is_valid_coordinates, is_valid_squawk,
@@ -42,7 +44,7 @@ pub struct SessionRecord {
     pub sector_name: String,
     pub airport_icao: Option<String>,
     pub atc_positions: Vec<AtcPosition>,
-    pub emulated_neighbors: Vec<String>,
+    pub emulated_neighbors: Vec<AtcCallsign>,
     pub student_position: Option<StudentPosition>,
     pub trainers: Vec<TrainerInfo>,
     pub aircraft: Vec<AircraftState>,
@@ -124,7 +126,7 @@ impl SessionRecord {
     pub(crate) fn queue_session_delta(
         &mut self,
         student_position: Option<StudentPosition>,
-        emulated_neighbors: Option<Vec<String>>,
+        emulated_neighbors: Option<Vec<AtcCallsign>>,
     ) -> u64 {
         self.push_session_updated(None, None, student_position, emulated_neighbors)
     }
@@ -134,7 +136,7 @@ impl SessionRecord {
         status: Option<SessionStatus>,
         active_runway: Option<String>,
         student_position: Option<StudentPosition>,
-        emulated_neighbors: Option<Vec<String>>,
+        emulated_neighbors: Option<Vec<AtcCallsign>>,
     ) -> u64 {
         self.revision = self.revision.saturating_add(1);
         let payload = SessionUpdatedPayload {
@@ -200,13 +202,6 @@ pub fn update_session(
     let revision = lock_session(arc)?.queue_session_update(status, active_runway);
     publish_session_events(arc)?;
     Ok(revision)
-}
-
-/// Static airport/sector catalogs attached to a session at creation time.
-#[derive(Debug, Default)]
-pub struct SessionCatalog {
-    pub anchors: Vec<GroundAnchor>,
-    pub atc_positions: Vec<AtcPosition>,
 }
 
 pub(crate) struct SessionSeed {
@@ -401,7 +396,7 @@ impl SessionRegistry {
 fn normalize_atc_positions(positions: Vec<AtcPosition>) -> Result<Vec<AtcPosition>, AppError> {
     let mut out: Vec<AtcPosition> = Vec::with_capacity(positions.len());
     for pos in positions {
-        let callsign = pos.callsign.trim();
+        let callsign = pos.callsign.as_str().trim();
         let frequency = pos.frequency_mhz.trim();
         if !is_valid_atc_callsign(callsign) || !is_valid_atc_frequency(frequency) {
             return Err(AppError::BadRequest(format!(
@@ -411,10 +406,10 @@ fn normalize_atc_positions(positions: Vec<AtcPosition>) -> Result<Vec<AtcPositio
         }
         if !out
             .iter()
-            .any(|existing| existing.callsign.eq_ignore_ascii_case(callsign))
+            .any(|existing| existing.callsign.as_str().eq_ignore_ascii_case(callsign))
         {
             out.push(AtcPosition {
-                callsign: callsign.to_ascii_uppercase(),
+                callsign: AtcCallsign::new(callsign.to_ascii_uppercase()),
                 frequency_mhz: frequency.to_owned(),
             });
         }

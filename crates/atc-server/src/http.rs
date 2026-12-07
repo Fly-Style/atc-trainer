@@ -8,7 +8,9 @@ use atc_shared::protocol::{
 };
 use atc_shared::role::Role;
 use atc_shared::sector::{builtin_sector, SectorIdentity, SectorMetadata};
-use atc_shared::session::{ConnectionState, SessionState, SessionStatus, StudentPosition};
+use atc_shared::session::{
+    ConnectionState, SessionCatalog, SessionState, SessionStatus, StudentPosition,
+};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
@@ -17,7 +19,7 @@ use axum::Json;
 use crate::app::AppState;
 use crate::auth::{BearerToken, TokenSubject};
 use crate::error::AppError;
-use crate::sessions::{lock_session, prefixed_id, SessionCatalog, SessionSeed};
+use crate::sessions::{lock_session, prefixed_id, SessionSeed};
 
 pub async fn trainer_login(
     State(state): State<AppState>,
