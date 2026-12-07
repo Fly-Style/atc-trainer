@@ -338,7 +338,7 @@ fn push_token(target: &mut String, token: &str) {
 }
 
 #[must_use]
-pub(crate) fn student_marks_props(aircraft: &AircraftState) -> StudentMarksProps {
+pub fn student_marks_props(aircraft: &AircraftState) -> StudentMarksProps {
     let student = &aircraft.student;
     let mut line_one = String::with_capacity(32);
     if let Some(status) = student.status.short_label() {
@@ -414,7 +414,7 @@ pub(crate) fn student_marks_props(aircraft: &AircraftState) -> StudentMarksProps
 }
 
 #[must_use]
-pub(crate) fn transfer_action_bar_props(
+pub fn transfer_action_bar_props(
     student: &StudentAircraftState,
     emulated_neighbors: &[AtcCallsign],
 ) -> Option<TransferActionBarProps> {
