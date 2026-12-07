@@ -12,7 +12,7 @@ Visual overview: ![atc-client Architecture](./client-architecture.png)
 
 This document defines the separation-of-concerns architecture for the native GPUI desktop client (`crates/atc-client`).
 
-As the client expands across implementation phases — Phase 3 ground route picking and Path & Control overlay, Phase 4 student marks and departure and arrival lists, Phase 5 co-instructor workflows, Phases 6–8 tower/approach/area controls, and Phase 9 movement replay ([design-doc.md §8](./design-doc.md#L194-L211)) — keeping interaction logic, network orchestration, and GPUI rendering inside one monolithic view struct does not scale cleanly and makes workflow rules hard to test.
+As the client expands across implementation phases — Phase 3 ground route picking and Path & Control overlay, Phase 4 student marks and departure and arrival lists, Phase 5 tower and airborne controls, Phase 6 co-instructor workflows, Phases 7–8 approach/area controls, and Phase 9 movement replay ([design-doc.md §8](./design-doc.md#L195-L211)) — keeping interaction logic, network orchestration, and GPUI rendering inside one monolithic view struct does not scale cleanly and makes workflow rules hard to test.
 
 The client adopts a **three-layer hybrid architecture**:
 
