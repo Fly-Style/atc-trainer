@@ -46,6 +46,10 @@ Each phase maps to a GitHub **Epic** and builds incrementally through the five c
 
 Both archives include the standalone server. To start it, run `atc-server.exe` on Windows or `./atc-server` on Linux from the folder containing `server.toml`. To host a sample exercise, open a compatible local Aurora sector in the desktop app and choose a scenario from `docs/scenarios/`. The `docs/anchors/` files go beside the sector manifest as described below.
 
+### Publish a pre-release
+
+Run **CI and release builds** on `master` with `release_version` set to the workspace version prefixed with `v`. For the first release, use `v0.0.1`. After all platform builds pass, the workflow publishes the packages in GitHub Releases as a pre-release. Leave the input blank to build and upload only the Actions artifacts.
+
 ### Build from source
 
 Requires the Rust toolchain pinned in [rust-toolchain.toml](rust-toolchain.toml) (`1.100.0`).

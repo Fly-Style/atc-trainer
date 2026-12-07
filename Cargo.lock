@@ -413,7 +413,7 @@ dependencies = [
 
 [[package]]
 name = "atc-client"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "atc-server",
  "atc-shared",
@@ -435,7 +435,7 @@ dependencies = [
 
 [[package]]
 name = "atc-server"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "atc-shared",
  "atc-test-support",
@@ -455,7 +455,7 @@ dependencies = [
 
 [[package]]
 name = "atc-shared"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -466,7 +466,7 @@ dependencies = [
 
 [[package]]
 name = "atc-test-support"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "atc-server",
  "atc-shared",
