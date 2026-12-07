@@ -38,6 +38,7 @@ pub enum StudentMenuAction {
     InitiateTransfer(AtcCallsign),
     CancelTransfer,
     ToggleMarkEditor(EditableListCell),
+    ViewFlightPlan,
 }
 
 /// Visual tone hint for a student context menu row.
@@ -85,6 +86,7 @@ pub enum StudentMenuOutcome {
     Dismissed,
     SubmenuToggled,
     ToggleMarkEditor(EditableListCell),
+    OpenFlightPlan,
     DispatchCommand(StudentCommand),
 }
 
@@ -404,6 +406,14 @@ pub fn student_menu_rows(
         },
     };
     append_mark_rows(&mut rows, aircraft, menu_bucket(aircraft, airport), open_mark);
+    rows.push(StudentMenuRow {
+        label: SharedString::new_static("View Flight Plan"),
+        detail: None,
+        indented: false,
+        section_break: true,
+        tone: StudentMenuRowTone::Normal,
+        action: Some(StudentMenuAction::ViewFlightPlan),
+    });
     rows
 }
 
@@ -567,6 +577,10 @@ impl StudentInteraction {
 
         self.dismiss_menu();
 
+        if matches!(action, StudentMenuAction::ViewFlightPlan) {
+            return StudentMenuOutcome::OpenFlightPlan;
+        }
+
         let aircraft_id = aircraft.aircraft_id.clone();
         let command = match action {
             StudentMenuAction::Assume
@@ -707,7 +721,7 @@ mod tests {
             ..Default::default()
         });
         let rows = student_menu_rows(&aircraft, None, &[], &catalog(), false, None);
-        assert_eq!(rows.len(), 3);
+        assert_eq!(rows.len(), 4);
         assert_eq!(rows[0].label.as_ref(), "Accept Transfer (← UKBB_DEL)");
         assert_eq!(rows[0].action, Some(StudentMenuAction::AcceptTransfer));
         assert_eq!(rows[1].label.as_ref(), "Reject Transfer");
@@ -719,6 +733,9 @@ mod tests {
         );
         assert!(rows[2].section_break);
         assert!(rows[2].action.is_none());
+        assert_eq!(rows[3].label.as_ref(), "View Flight Plan");
+        assert_eq!(rows[3].action, Some(StudentMenuAction::ViewFlightPlan));
+        assert!(rows[3].section_break);
 
         let mut interaction = StudentInteraction::default();
         interaction.selected_aircraft = Some(AircraftId::new("ac_1"));
@@ -775,12 +792,13 @@ mod tests {
         assert!(empty_rows[0].action.is_none());
         assert_eq!(empty_rows[1].label.as_ref(), "Release");
         assert_eq!(empty_rows[1].action, Some(StudentMenuAction::Release));
-        assert_eq!(empty_rows.len(), 8);
+        assert_eq!(empty_rows.len(), 9);
         assert!(empty_rows[2].section_break);
         assert_eq!(
             empty_rows[2].action,
             Some(StudentMenuAction::ToggleMarkEditor(EditableListCell::Status))
         );
+        assert_eq!(empty_rows[8].action, Some(StudentMenuAction::ViewFlightPlan));
 
         // Only active emulated_neighbors appear in the expanded submenu (UKBB_2_TWR is offline).
         let online = vec![AtcCallsign::new("UKBB_1_TWR")];
@@ -856,8 +874,8 @@ mod tests {
             ..Default::default()
         });
         let rows = student_menu_rows(&outbound, None, &[], &catalog(), false, None);
-        // Cancel Transfer + 6 mark rows (still Assumed while outbound pending).
-        assert_eq!(rows.len(), 7);
+        // Cancel Transfer + 6 mark rows (still Assumed while outbound pending) + View Flight Plan.
+        assert_eq!(rows.len(), 8);
         assert_eq!(rows[0].label.as_ref(), "Cancel Transfer (→ UKBB_1_TWR)");
         assert_eq!(rows[0].action, Some(StudentMenuAction::CancelTransfer));
         assert!(rows[1].section_break);
@@ -865,6 +883,7 @@ mod tests {
             rows[1].action,
             Some(StudentMenuAction::ToggleMarkEditor(EditableListCell::Status))
         );
+        assert_eq!(rows[7].action, Some(StudentMenuAction::ViewFlightPlan));
 
         let mut interaction = StudentInteraction::default();
         interaction.selected_aircraft = Some(AircraftId::new("ac_1"));
@@ -886,7 +905,7 @@ mod tests {
             ..Default::default()
         });
         let transferred_rows = student_menu_rows(&transferred, None, &[], &catalog(), false, None);
-        assert_eq!(transferred_rows.len(), 2);
+        assert_eq!(transferred_rows.len(), 3);
         assert_eq!(
             transferred_rows[0].label.as_ref(),
             "Transferred → UKBB_1_TWR"
@@ -897,6 +916,10 @@ mod tests {
             Some(ASSUME_TO_EDIT_CUE)
         );
         assert!(transferred_rows[1].action.is_none());
+        assert_eq!(
+            transferred_rows[2].action,
+            Some(StudentMenuAction::ViewFlightPlan)
+        );
     }
 
     #[test]
@@ -905,16 +928,32 @@ mod tests {
 
         use crate::core::lists::{ActiveCellEditor, CellEditorBodyProps};
 
-        // Free aircraft shows Assume + disabled "Assume to edit" cue.
+        // Free aircraft shows Assume + disabled "Assume to edit" cue + View Flight Plan.
         let free = sample_aircraft(StudentAircraftState::default());
         let free_rows = student_menu_rows(&free, None, &[], &catalog(), false, None);
-        assert_eq!(free_rows.len(), 2);
+        assert_eq!(free_rows.len(), 3);
         assert_eq!(free_rows[0].action, Some(StudentMenuAction::Assume));
         assert_eq!(
             free_rows[1].detail.as_ref().map(AsRef::as_ref),
             Some(ASSUME_TO_EDIT_CUE)
         );
         assert!(free_rows[1].action.is_none());
+        assert_eq!(free_rows[2].label.as_ref(), "View Flight Plan");
+        assert_eq!(free_rows[2].action, Some(StudentMenuAction::ViewFlightPlan));
+
+        let mut free_interaction = StudentInteraction::default();
+        free_interaction.selected_aircraft = Some(free.aircraft_id.clone());
+        free_interaction.menu_anchor = Some(point(px(80.0), px(80.0)));
+        assert!(matches!(
+            free_interaction.choose_menu_action(
+                StudentMenuAction::ViewFlightPlan,
+                Some(&free),
+                None,
+                &[],
+            ),
+            StudentMenuOutcome::OpenFlightPlan
+        ));
+        assert!(free_interaction.menu_anchor.is_none());
 
         // Assumed IFR departure exposes all 6 mark rows and expands inline status choices with RDY.
         let mut dep = sample_aircraft(StudentAircraftState {

@@ -145,6 +145,32 @@ pub(crate) fn render_control_panel(
         .when_some(props.transfer_bar.as_ref(), |card, bar| {
             card.child(render_transfer_bar(bar, dispatch))
         })
+        .child(
+            div()
+                .border_t_1()
+                .border_color(rgb(BORDER))
+                .pt_2()
+                .child(
+                    div()
+                        .id("control-panel-flight-plan")
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .border_1()
+                        .bg(rgb(BUTTON_BG))
+                        .border_color(rgb(BORDER))
+                        .text_xs()
+                        .text_color(rgb(TEXT))
+                        .cursor_pointer()
+                        .hover(|button| button.bg(rgb(BUTTON_HOVER)))
+                        .on_click(dispatch.callback(UiEvent::OpenFlightPlan))
+                        .child("Flight Plan"),
+                ),
+        )
 }
 
 fn render_header(dispatch: &UiDispatcher) -> impl IntoElement {

@@ -12,6 +12,7 @@ use crate::core::{
     camera::{project_map_point, viewport},
     control_panel::{CONTROL_PANEL_INSET, CONTROL_PANEL_WIDTH},
     traffic::{self, TrafficSource},
+    transfers::TRANSFERS_HUD_WIDTH,
     view_model::MapWorkspaceViewModel,
 };
 
@@ -19,6 +20,7 @@ use super::{
     overlays::{
         context_menu::render_context_menu,
         control_panel::render_control_panel,
+        flight_plan::render_flight_plan_overlay,
         pushback_picker::render_pushback_picker,
         traffic_lists::{render_arrivals_overlay, render_departures_overlay},
         transfers_hud::render_transfers_hud,
@@ -167,6 +169,19 @@ pub(super) fn render_map_area(
                 .as_ref()
                 .map(|arr| render_arrivals_overlay(lists, arr, list_cell_input, dispatch))
         }))
+        .children(
+            props
+                .flight_plan
+                .as_ref()
+                .map(|flight_plan| {
+                    let right_offset = if props.transfers_hud.is_some() {
+                        TRANSFERS_HUD_WIDTH + px(24.0)
+                    } else {
+                        px(12.0)
+                    };
+                    render_flight_plan_overlay(flight_plan, right_offset, dispatch)
+                }),
+        )
         .children(
             props
                 .transfers_hud

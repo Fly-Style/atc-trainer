@@ -1,10 +1,14 @@
-use gpui::{deferred, div, prelude::*, px, rgb, Entity};
+use gpui::{deferred, div, prelude::*, px, rgb, Entity, FontWeight, SharedString};
 
 use crate::core::{
+    flight_plan::FlightPlanButtonProps,
     lists::{ListToggleButtonProps, TrafficListKind},
     runways::{RunwayButtonProps, RunwayPickerProps},
     transfers::{AtcNeighborsButtonProps, AtcNeighborsPopoverProps, TransfersButtonProps},
-    view_model::{HostBannerProps, ScenarioBarProps, StudentBannerProps, ToolbarProps},
+    view_model::{
+        HostBannerProps, RoleBadgeProps, RoleBadgeTone, ScenarioBarProps, StudentBannerProps,
+        ToolbarProps,
+    },
 };
 
 use super::{
@@ -13,8 +17,8 @@ use super::{
     },
     text_input::TextInput,
     theme::{
-        toolbar_button, AIRCRAFT_SELECTED, ANCHOR_MAIN, BORDER, BUTTON_BG, BUTTON_HOVER, MUTED,
-        PANEL, PILL_CYAN_BG, SELECTED, TEXT,
+        toolbar_button, AIRCRAFT_SELECTED, ANCHOR_MAIN, BORDER, BUTTON_BG, BUTTON_HOVER,
+        HINT_AMBER_BG, MUTED, PANEL, PILL_CYAN_BG, ROUTE_AMBER, SELECTED, TEXT,
     },
     UiDispatcher, UiEvent,
 };
@@ -44,7 +48,9 @@ pub(super) fn render_toolbar(
             )
         })
         .when_some(props.file_name, |bar, name| {
-            let has_left_controls = props.runway_button.is_some()
+            let has_left_controls = props.role_badge.is_some()
+                || props.position_label.is_some()
+                || props.runway_button.is_some()
                 || props.atc_neighbors_button.is_some()
                 || props.transfers_button.is_some();
             bar.child(
@@ -55,6 +61,18 @@ pub(super) fn render_toolbar(
                     .text_color(rgb(MUTED))
                     .child(name.clone()),
             )
+            .when_some(props.role_badge.as_ref(), |bar, badge| {
+                bar.child(render_role_badge(badge))
+            })
+            .when_some(props.position_label.as_ref(), |bar, position| {
+                bar.child(
+                    div()
+                        .flex_shrink_0()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(TEXT))
+                        .child(position.clone()),
+                )
+            })
             .when_some(props.runway_button.as_ref(), |bar, button| {
                 bar.child(render_runway_control(
                     button,
@@ -82,6 +100,9 @@ pub(super) fn render_toolbar(
                         .iter()
                         .map(|button| render_list_toggle_button(button, dispatch)),
                 )
+            })
+            .when_some(props.flight_plan_button, |bar, button| {
+                bar.child(render_flight_plan_toggle_button(button, dispatch))
             })
             .child(
                 toolbar_button("fit", "Fit Airport")
@@ -145,26 +166,130 @@ pub(super) fn render_host_banner(
 ) -> gpui::Div {
     banner()
         .flex()
-        .flex_wrap()
-        .items_center()
-        .gap_3()
-        .child(div().text_color(rgb(MUTED)).child("HOSTING"))
-        .child(div().text_color(rgb(MUTED)).child(props.summary.clone()))
-        .child(div().child(props.address.clone()))
+        .flex_col()
+        .gap_1()
         .child(
-            toolbar_button("copy-address", "Copy Address")
-                .on_click(dispatch.callback(UiEvent::CopyAddress)),
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_3()
+                .child(div().text_color(rgb(MUTED)).child("HOSTING"))
+                .child(div().text_color(rgb(MUTED)).child(props.summary.clone()))
+                .when_some(props.student_label.as_ref(), |row, student| {
+                    row.child(div().text_color(rgb(TEXT)).child(student.clone()))
+                })
+                .child(div().child(props.address.clone()))
+                .child(
+                    toolbar_button("copy-address", "Copy Address")
+                        .on_click(dispatch.callback(UiEvent::CopyAddress)),
+                )
+                .child(div().text_color(rgb(MUTED)).child("Student join:"))
+                .child(div().child(props.join_string.clone()))
+                .child(
+                    toolbar_button("copy-join", "Copy Join String")
+                        .on_click(dispatch.callback(UiEvent::CopyInvitation)),
+                ),
         )
-        .child(div().text_color(rgb(MUTED)).child("Student join:"))
-        .child(div().child(props.join_string.clone()))
+        .when_some(props.metar.as_ref(), |bar, metar| {
+            bar.child(render_metar_strip(metar))
+        })
+}
+
+pub(super) fn render_student_banner(props: &StudentBannerProps) -> gpui::Div {
+    banner()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .text_xs()
         .child(
-            toolbar_button("copy-join", "Copy Join String")
-                .on_click(dispatch.callback(UiEvent::CopyInvitation)),
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .flex_1()
+                .min_w_0()
+                .when_some(props.metar.as_ref(), |row, metar| {
+                    row.child(div().flex_shrink_0().text_color(rgb(MUTED)).child("METAR"))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(rgb(TEXT))
+                                .child(metar.clone()),
+                        )
+                }),
+        )
+        .child(
+            div()
+                .flex_shrink_0()
+                .text_color(rgb(MUTED))
+                .child(props.status_summary.clone()),
         )
 }
 
-pub(super) fn render_student_banner(props: &StudentBannerProps<'_>) -> gpui::Div {
-    banner().text_color(rgb(MUTED)).child(props.summary.clone())
+fn render_metar_strip(metar: &SharedString) -> impl IntoElement {
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .min_w_0()
+        .text_xs()
+        .child(div().flex_shrink_0().text_color(rgb(MUTED)).child("METAR"))
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_color(rgb(TEXT))
+                .child(metar.clone()),
+        )
+}
+
+fn render_role_badge(badge: &RoleBadgeProps) -> impl IntoElement {
+    let (bg, border, text) = match badge.tone {
+        RoleBadgeTone::Student => (SELECTED, AIRCRAFT_SELECTED, AIRCRAFT_SELECTED),
+        RoleBadgeTone::Instructor => (HINT_AMBER_BG, ROUTE_AMBER, ROUTE_AMBER),
+    };
+    div()
+        .flex_shrink_0()
+        .px_2()
+        .py(px(2.0))
+        .rounded_sm()
+        .border_1()
+        .bg(rgb(bg))
+        .border_color(rgb(border))
+        .text_xs()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(text))
+        .child(badge.label)
+}
+
+fn render_flight_plan_toggle_button(
+    button: FlightPlanButtonProps,
+    dispatch: &UiDispatcher,
+) -> impl IntoElement {
+    div()
+        .id("toggle-flight-plan")
+        .flex_shrink_0()
+        .px_2()
+        .py_1()
+        .rounded_sm()
+        .border_1()
+        .cursor_pointer()
+        .when(button.open, |el| {
+            el.bg(rgb(SELECTED))
+                .border_color(rgb(AIRCRAFT_SELECTED))
+                .text_color(rgb(AIRCRAFT_SELECTED))
+        })
+        .when(!button.open, |el| {
+            el.bg(rgb(BUTTON_BG))
+                .border_color(rgb(BORDER))
+                .text_color(rgb(TEXT))
+                .hover(|style| style.bg(rgb(BUTTON_HOVER)))
+        })
+        .on_click(dispatch.callback(UiEvent::ToggleFlightPlan))
+        .child("FPL")
 }
 
 fn render_list_toggle_button(

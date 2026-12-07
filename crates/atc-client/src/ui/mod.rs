@@ -99,6 +99,9 @@ pub(crate) enum UiEvent {
     ToggleTrafficList(TrafficListKind),
     CloseTrafficList(TrafficListKind),
     ToggleTrafficListCollapsed(TrafficListKind),
+    ToggleFlightPlan,
+    OpenFlightPlan,
+    CloseFlightPlan,
     SetTrafficListFilter {
         kind: TrafficListKind,
         filter: ListFilter,
