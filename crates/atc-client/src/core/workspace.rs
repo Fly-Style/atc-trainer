@@ -441,7 +441,18 @@ impl WorkspaceState {
         }
     }
 
-    pub(crate) fn aircraft(&self) -> &[AircraftState] {
+    #[must_use]
+    pub const fn flight_plan_open(&self) -> bool {
+        self.flight_plan_open
+    }
+
+    #[must_use]
+    pub fn session(&self) -> Option<&CachedSession> {
+        self.session.as_deref()
+    }
+
+    #[must_use]
+    pub fn aircraft(&self) -> &[AircraftState] {
         aircraft(
             self.session.as_deref(),
             self.role

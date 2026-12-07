@@ -714,11 +714,26 @@ assigned_squawk = "4123"
         })
         .unwrap();
         assert_eq!(sample.airport_icao, "UKBB");
-        assert_eq!(sample.aircraft.len(), 5);
-        assert_eq!(sample.aircraft[4].physical.ground_state, GroundState::Arrived);
+        assert_eq!(sample.aircraft.len(), 6);
+        assert_eq!(
+            sample.aircraft[2].student.scratchpad.as_deref(),
+            Some("HP B 36R")
+        );
         assert_eq!(
             sample.aircraft[3].physical.stand_label.as_deref(),
             Some("1")
+        );
+        assert_eq!(
+            sample.aircraft[4].physical.ground_state,
+            GroundState::Arrived
+        );
+        assert_eq!(
+            sample.aircraft[4].student.scratchpad.as_deref(),
+            Some("STND 106")
+        );
+        assert_eq!(
+            sample.aircraft[5].physical.ground_state,
+            GroundState::Flight
         );
 
         let full =
