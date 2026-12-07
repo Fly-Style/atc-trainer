@@ -1,14 +1,18 @@
 use gpui::{div, prelude::*, px, rgb, FontWeight, MouseButton};
 
 use crate::{
-    core::control_panel::{
-        ControlPanelAction, ControlPanelProps, GroundStateTone, RouteSlotProps,
-        TerminalActionProps, CONTROL_PANEL_INSET, CONTROL_PANEL_WIDTH,
+    core::{
+        control_panel::{
+            ControlPanelAction, ControlPanelProps, GroundStateTone, RouteSlotProps,
+            StudentMarksProps, TerminalActionProps, TransferActionBarProps, TransferActionButton,
+            TransferButtonTone, CONTROL_PANEL_INSET, CONTROL_PANEL_WIDTH,
+        },
+        transfers::control_accent_rgb,
     },
     ui::{
         theme::{
             AIRCRAFT_SELECTED, ANCHOR_HOVERED, ANCHOR_MAIN, BORDER, BUTTON_BG, BUTTON_DISABLED,
-            BUTTON_HOVER, MUTED, PANEL, PILL_CYAN_BG, SELECTED, TEXT,
+            BUTTON_HOVER, MUTED, PANEL, PILL_CYAN_BG, SELECTED, SID_MISMATCH_CORAL, TEXT,
         },
         UiDispatcher, UiEvent,
     },
@@ -22,6 +26,10 @@ const BUTTON_DISABLED_TEXT: u32 = 0x6c_75_73;
 const STOP_ACTIVE_BG: u32 = 0x3a_2e_19;
 const STOP_ACTIVE_HOVER_BG: u32 = 0x4a_3a_20;
 const PILL_MUTED_BG: u32 = 0x22_26_27;
+const REJECT_BG: u32 = 0x35_20_20;
+const REJECT_HOVER_BG: u32 = 0x47_29_29;
+const ACCEPT_HOVER_BG: u32 = 0x32_54_49;
+const OFFER_HOVER_BG: u32 = 0x24_44_50;
 
 const fn pill_colors(tone: GroundStateTone) -> (u32, u32, u32) {
     match tone {
@@ -131,6 +139,12 @@ pub(crate) fn render_control_panel(
                 .child(render_route_slot(&props.route_slot, dispatch)),
         )
         .child(render_actions(props, dispatch))
+        .when_some(props.student_marks.as_ref(), |card, marks| {
+            card.child(render_student_marks(marks))
+        })
+        .when_some(props.transfer_bar.as_ref(), |card, bar| {
+            card.child(render_transfer_bar(bar, dispatch))
+        })
 }
 
 fn render_header(dispatch: &UiDispatcher) -> impl IntoElement {
@@ -213,7 +227,7 @@ fn render_actions(props: &ControlPanelProps, dispatch: &UiDispatcher) -> impl In
                     dispatch,
                 )),
         )
-        .when_some(props.terminal, |section, terminal| {
+        .when_some(props.terminal.as_ref(), |section, terminal| {
             section.child(render_terminal_action(terminal, dispatch))
         })
 }
@@ -259,7 +273,7 @@ fn action_button(
 }
 
 fn render_terminal_action(
-    terminal: TerminalActionProps,
+    terminal: &TerminalActionProps,
     dispatch: &UiDispatcher,
 ) -> impl IntoElement {
     let button = div()
@@ -282,7 +296,7 @@ fn render_terminal_action(
             .text_color(rgb(TEXT))
             .cursor_pointer()
             .hover(|button| button.bg(rgb(BUTTON_HOVER)))
-            .on_click(dispatch.callback(UiEvent::ControlPanelAction(terminal.action)))
+            .on_click(dispatch.callback(UiEvent::ControlPanelAction(terminal.action.clone())))
     } else {
         button
             .bg(rgb(BUTTON_DISABLED_BG))
@@ -298,4 +312,125 @@ fn render_terminal_action(
         .when_some(terminal.disabled_reason, |section, reason| {
             section.child(div().text_xs().text_color(rgb(MUTED)).child(reason))
         })
+}
+
+fn render_student_marks(marks: &StudentMarksProps) -> impl IntoElement {
+    let control_color = control_accent_rgb(marks.control_state);
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .border_t_1()
+        .border_color(rgb(BORDER))
+        .pt_2()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .text_xs()
+                .text_color(rgb(MUTED))
+                .child("STUDENT MARKS")
+                .child("READ-ONLY"),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .px_2()
+                .py_1()
+                .rounded_sm()
+                .border_1()
+                .border_color(rgb(BORDER))
+                .bg(rgb(BUTTON_DISABLED))
+                .text_xs()
+                .child(
+                    div()
+                        .text_color(rgb(TEXT))
+                        .truncate()
+                        .child(marks.line_one.clone()),
+                )
+                .child(
+                    div()
+                        .text_color(rgb(MUTED))
+                        .truncate()
+                        .child(marks.line_two.clone()),
+                )
+                .child(
+                    div()
+                        .text_color(rgb(control_color))
+                        .truncate()
+                        .child(marks.control_label.clone()),
+                ),
+        )
+}
+
+fn render_transfer_bar(bar: &TransferActionBarProps, dispatch: &UiDispatcher) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .border_t_1()
+        .border_color(rgb(BORDER))
+        .pt_2()
+        .child(
+            div()
+                .text_xs()
+                .text_color(rgb(MUTED))
+                .truncate()
+                .child(bar.header.clone()),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_2()
+                .children(
+                    bar.buttons
+                        .iter()
+                        .enumerate()
+                        .map(|(index, button)| render_transfer_button(index, button, dispatch)),
+                ),
+        )
+}
+
+fn render_transfer_button(
+    index: usize,
+    button: &TransferActionButton,
+    dispatch: &UiDispatcher,
+) -> impl IntoElement {
+    let (bg, border, text, hover_bg) = match button.tone {
+        TransferButtonTone::AcceptGreen => {
+            (SELECTED, AIRCRAFT_SELECTED, AIRCRAFT_SELECTED, ACCEPT_HOVER_BG)
+        }
+        TransferButtonTone::RejectCoral => {
+            (REJECT_BG, SID_MISMATCH_CORAL, SID_MISMATCH_CORAL, REJECT_HOVER_BG)
+        }
+        TransferButtonTone::CancelAmber => {
+            (STOP_ACTIVE_BG, ANCHOR_HOVERED, ANCHOR_HOVERED, STOP_ACTIVE_HOVER_BG)
+        }
+        TransferButtonTone::OfferCyan => {
+            (PILL_CYAN_BG, ANCHOR_MAIN, ANCHOR_MAIN, OFFER_HOVER_BG)
+        }
+    };
+    div()
+        .id(("control-panel-transfer", index))
+        .flex_1()
+        .flex()
+        .items_center()
+        .justify_center()
+        .px_2()
+        .py_1()
+        .rounded_sm()
+        .border_1()
+        .bg(rgb(bg))
+        .border_color(rgb(border))
+        .text_xs()
+        .text_color(rgb(text))
+        .cursor_pointer()
+        .hover(move |style| style.bg(rgb(hover_bg)))
+        .on_click(dispatch.callback(UiEvent::ControlPanelAction(button.action.clone())))
+        .child(button.label.clone())
 }

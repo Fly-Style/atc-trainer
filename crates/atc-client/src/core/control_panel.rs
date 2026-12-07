@@ -1,7 +1,11 @@
 use std::fmt::Write as _;
 
 use atc_shared::{
-    aircraft::{AircraftState, MovementMode, PhysicalAircraftState},
+    aircraft::{
+        AircraftState, FlightRuleType, LabelControlState, MovementMode, PendingTransfer,
+        PhysicalAircraftState, StudentAircraftState,
+    },
+    ids::AtcCallsign,
     protocol::TrainerCommand,
     GroundState,
 };
@@ -11,19 +15,25 @@ use crate::sector::Anchor;
 
 use super::{
     context_menu::ground_state_label,
+    lists::format_climb_altitude,
     role::{ClientRole, InstructorInteraction},
     route::{aircraft_ground_route, can_edit_ground_route, route_box_props, RouteBoxProps},
+    transfers::{control_visual_state, short_position_tag, ControlVisualState},
 };
 
 pub(crate) const CONTROL_PANEL_WIDTH: Pixels = px(280.0);
 pub(crate) const CONTROL_PANEL_INSET: Pixels = px(12.0);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ControlPanelAction {
     Move,
     Stop,
     MarkDepReady,
     Shutdown,
+    AcceptOutboundTransfer,
+    RejectOutboundTransfer,
+    CancelInboundTransfer,
+    InitiateInboundTransfer(AtcCallsign),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,12 +129,45 @@ impl MotionStatus {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TerminalActionProps {
     pub label: &'static str,
     pub disabled_reason: Option<&'static str>,
     pub action: ControlPanelAction,
     pub enabled: bool,
+}
+
+/// Compact 3-line read-only summary of student marks displayed inside `AIRCRAFT CONTROL`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StudentMarksProps {
+    pub line_one: SharedString,
+    pub line_two: SharedString,
+    pub control_label: SharedString,
+    pub control_state: ControlVisualState,
+}
+
+/// Visual tone hint for a contextual transfer button inside `AIRCRAFT CONTROL`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransferButtonTone {
+    AcceptGreen,
+    RejectCoral,
+    CancelAmber,
+    OfferCyan,
+}
+
+/// Single button inside the contextual `TRANSFER` bar of `AIRCRAFT CONTROL`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TransferActionButton {
+    pub label: SharedString,
+    pub action: ControlPanelAction,
+    pub tone: TransferButtonTone,
+}
+
+/// Single-row contextual `TRANSFER` action bar inside `AIRCRAFT CONTROL`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TransferActionBarProps {
+    pub header: SharedString,
+    pub buttons: Vec<TransferActionButton>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -143,6 +186,8 @@ pub(crate) struct ControlPanelProps {
     pub state_label: &'static str,
     pub route_slot: RouteSlotProps,
     pub terminal: Option<TerminalActionProps>,
+    pub student_marks: Option<StudentMarksProps>,
+    pub transfer_bar: Option<TransferActionBarProps>,
     pub max_height: Option<Pixels>,
     pub state_tone: GroundStateTone,
     pub motion_status: MotionStatus,
@@ -281,12 +326,168 @@ fn format_speed_heading(physical: &PhysicalAircraftState) -> SharedString {
     SharedString::from(text)
 }
 
+fn push_token(target: &mut String, token: &str) {
+    let trimmed = token.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    if !target.is_empty() {
+        target.push_str(" · ");
+    }
+    target.push_str(trimmed);
+}
+
+#[must_use]
+pub(crate) fn student_marks_props(aircraft: &AircraftState) -> StudentMarksProps {
+    let student = &aircraft.student;
+    let mut line_one = String::with_capacity(32);
+    if let Some(status) = student.status.short_label() {
+        push_token(&mut line_one, status);
+    }
+    if let Some(runway) = student.assigned_runway.as_deref() {
+        push_token(&mut line_one, runway);
+    }
+    if aircraft.flight_plan.flight_rules == FlightRuleType::Vfr {
+        push_token(&mut line_one, "VFR");
+    } else if let Some(sid) = student.assigned_sid.as_deref() {
+        push_token(&mut line_one, sid);
+    }
+    let climb = format_climb_altitude(
+        student.assigned_altitude_ft,
+        aircraft.flight_plan.flight_rules,
+    );
+    if climb != "---" {
+        push_token(&mut line_one, &climb);
+    }
+    let line_one: SharedString = if line_one.is_empty() {
+        SharedString::new_static("No student marks")
+    } else {
+        line_one.into()
+    };
+
+    let mut line_two = String::with_capacity(40);
+    if let Some(squawk) = student.assigned_squawk.as_deref() {
+        push_token(&mut line_two, squawk);
+    }
+    if let Some(scratchpad) = student.scratchpad.as_deref() {
+        push_token(&mut line_two, scratchpad);
+    }
+    let rules = match aircraft.flight_plan.flight_rules {
+        FlightRuleType::Ifr => "IFR",
+        FlightRuleType::Vfr => "VFR",
+    };
+    let adep = aircraft.flight_plan.departure_airfield.trim();
+    let ades = aircraft.flight_plan.destination_airfield.trim();
+    if !adep.is_empty() || !ades.is_empty() {
+        if !line_two.is_empty() {
+            line_two.push_str(" · ");
+        }
+        let _ = write!(line_two, "{rules} {adep}→{ades}");
+    } else {
+        push_token(&mut line_two, rules);
+    }
+
+    let control_state = control_visual_state(student);
+    let control_label: SharedString = match &student.pending_transfer {
+        Some(PendingTransfer::Inbound { from_position }) => {
+            format!("INBOUND ← {from_position}").into()
+        }
+        Some(PendingTransfer::Outbound { to_position }) => {
+            format!("ASSUMED → {to_position}").into()
+        }
+        None => match student.label_control {
+            LabelControlState::Free => SharedString::new_static("FREE"),
+            LabelControlState::Assumed => SharedString::new_static("ASSUMED"),
+            LabelControlState::Transferred => match &student.transferred_to {
+                Some(position) => format!("TRANSFERRED → {position}").into(),
+                None => SharedString::new_static("TRANSFERRED"),
+            },
+        },
+    };
+
+    StudentMarksProps {
+        line_one,
+        line_two: line_two.into(),
+        control_label,
+        control_state,
+    }
+}
+
+#[must_use]
+pub(crate) fn transfer_action_bar_props(
+    student: &StudentAircraftState,
+    emulated_neighbors: &[AtcCallsign],
+) -> Option<TransferActionBarProps> {
+    match &student.pending_transfer {
+        Some(PendingTransfer::Outbound { to_position }) => Some(TransferActionBarProps {
+            header: format!("TRANSFER → {to_position}").into(),
+            buttons: vec![
+                TransferActionButton {
+                    label: format!("Accept as {}", short_position_tag(to_position.as_str())).into(),
+                    tone: TransferButtonTone::AcceptGreen,
+                    action: ControlPanelAction::AcceptOutboundTransfer,
+                },
+                TransferActionButton {
+                    label: SharedString::new_static("Reject"),
+                    tone: TransferButtonTone::RejectCoral,
+                    action: ControlPanelAction::RejectOutboundTransfer,
+                },
+            ],
+        }),
+        Some(PendingTransfer::Inbound { from_position }) => Some(TransferActionBarProps {
+            header: format!("TRANSFER ← {from_position}").into(),
+            buttons: vec![TransferActionButton {
+                label: SharedString::new_static("Cancel Inbound"),
+                tone: TransferButtonTone::CancelAmber,
+                action: ControlPanelAction::CancelInboundTransfer,
+            }],
+        }),
+        None if student.label_control != LabelControlState::Assumed
+            && !emulated_neighbors.is_empty() =>
+        {
+            let buttons = match emulated_neighbors {
+                [single] => vec![TransferActionButton {
+                    label: format!("Transfer as {}", short_position_tag(single.as_str())).into(),
+                    tone: TransferButtonTone::OfferCyan,
+                    action: ControlPanelAction::InitiateInboundTransfer(single.clone()),
+                }],
+                neighbors => neighbors
+                    .iter()
+                    .map(|neighbor| TransferActionButton {
+                        label: format!("← {}", short_position_tag(neighbor.as_str())).into(),
+                        tone: TransferButtonTone::OfferCyan,
+                        action: ControlPanelAction::InitiateInboundTransfer(neighbor.clone()),
+                    })
+                    .collect(),
+            };
+            Some(TransferActionBarProps {
+                header: SharedString::new_static("TRANSFER TO STUDENT"),
+                buttons,
+            })
+        }
+        None => None,
+    }
+}
+
+#[cfg(test)]
 #[must_use]
 pub(crate) fn control_panel_props(
     role: &ClientRole,
     aircraft: Option<&AircraftState>,
     anchors: &[Anchor],
     map: Bounds<Pixels>,
+) -> Option<ControlPanelProps> {
+    control_panel_props_for_session(role, aircraft, anchors, map, false, &[])
+}
+
+#[must_use]
+pub(crate) fn control_panel_props_for_session(
+    role: &ClientRole,
+    aircraft: Option<&AircraftState>,
+    anchors: &[Anchor],
+    map: Bounds<Pixels>,
+    in_session: bool,
+    emulated_neighbors: &[AtcCallsign],
 ) -> Option<ControlPanelProps> {
     let instructor = role.instructor()?;
     let selected_id = instructor.interaction.selected_aircraft.as_ref()?;
@@ -303,6 +504,10 @@ pub(crate) fn control_panel_props(
         state_label: ground_state_label(physical.ground_state),
         route_slot: route_slot(&instructor.interaction, aircraft, anchors),
         terminal: terminal_action_props(eligibility),
+        student_marks: in_session.then(|| student_marks_props(aircraft)),
+        transfer_bar: in_session
+            .then(|| transfer_action_bar_props(&aircraft.student, emulated_neighbors))
+            .flatten(),
         max_height,
         state_tone: ground_state_tone(physical.ground_state),
         motion_status: motion_status(physical),
@@ -311,10 +516,20 @@ pub(crate) fn control_panel_props(
     })
 }
 
+#[cfg(test)]
 #[must_use]
 pub(crate) fn command_for_action(
     aircraft: &AircraftState,
     action: ControlPanelAction,
+) -> Option<TrainerCommand> {
+    command_for_action_in_session(aircraft, action, &[])
+}
+
+#[must_use]
+pub(crate) fn command_for_action_in_session(
+    aircraft: &AircraftState,
+    action: ControlPanelAction,
+    emulated_neighbors: &[AtcCallsign],
 ) -> Option<TrainerCommand> {
     let eligibility = ground_movement_eligibility(&aircraft.physical);
     let aircraft_id = aircraft.aircraft_id.clone();
@@ -337,10 +552,52 @@ pub(crate) fn command_for_action(
         {
             Some(TrainerCommand::MarkShutdown { aircraft_id })
         }
+        ControlPanelAction::AcceptOutboundTransfer
+            if matches!(
+                aircraft.student.pending_transfer,
+                Some(PendingTransfer::Outbound { .. })
+            ) =>
+        {
+            Some(TrainerCommand::AcceptOutboundTransfer { aircraft_id })
+        }
+        ControlPanelAction::RejectOutboundTransfer
+            if matches!(
+                aircraft.student.pending_transfer,
+                Some(PendingTransfer::Outbound { .. })
+            ) =>
+        {
+            Some(TrainerCommand::RejectOutboundTransfer { aircraft_id })
+        }
+        ControlPanelAction::CancelInboundTransfer
+            if matches!(
+                aircraft.student.pending_transfer,
+                Some(PendingTransfer::Inbound { .. })
+            ) =>
+        {
+            Some(TrainerCommand::CancelInboundTransfer { aircraft_id })
+        }
+        ControlPanelAction::InitiateInboundTransfer(from_position)
+            if aircraft.student.label_control != LabelControlState::Assumed
+                && aircraft.student.pending_transfer.is_none() =>
+        {
+            let canonical = emulated_neighbors.iter().find(|neighbor| {
+                neighbor
+                    .as_str()
+                    .eq_ignore_ascii_case(from_position.as_str())
+            })?;
+            Some(TrainerCommand::InitiateInboundTransfer {
+                aircraft_id,
+                from_position: canonical.clone(),
+            })
+        }
         ControlPanelAction::Move
         | ControlPanelAction::Stop
         | ControlPanelAction::MarkDepReady
-        | ControlPanelAction::Shutdown => None,
+        | ControlPanelAction::Shutdown
+        | ControlPanelAction::AcceptOutboundTransfer
+        | ControlPanelAction::RejectOutboundTransfer
+        | ControlPanelAction::CancelInboundTransfer
+        | ControlPanelAction::InitiateInboundTransfer(_) => None,
     }
 }
 
@@ -748,7 +1005,6 @@ mod tests {
         assert!(!menu
             .rows
             .iter()
-            .flatten()
             .any(|row| row.action == Some(MenuAction::ApproveStartup)));
     }
 
@@ -783,8 +1039,7 @@ mod tests {
             let has_enabled = |target: MenuAction| {
                 menu.rows
                     .iter()
-                    .flatten()
-                    .any(|row| row.action == Some(target))
+                    .any(|row| row.action.as_ref() == Some(&target))
             };
             assert_eq!(has_enabled(MenuAction::Move), ready.can_move);
             assert_eq!(has_enabled(MenuAction::Stop), ready.can_stop);
@@ -831,14 +1086,17 @@ mod tests {
                 Some(TerminalActionProps {
                     label,
                     disabled_reason: None,
-                    action: terminal_action,
+                    action: terminal_action.clone(),
                     enabled: true,
                 })
             );
             let stopped_menu = context_menu_props(&menu_interaction, &aircraft, map_bounds()).unwrap();
-            assert!(stopped_menu.rows.iter().flatten().any(|r| r.action == Some(MenuAction::Move)));
-            assert!(!stopped_menu.rows.iter().flatten().any(|r| r.action == Some(MenuAction::Stop)));
-            assert!(stopped_menu.rows.iter().flatten().any(|r| r.action == Some(menu_terminal)));
+            assert!(stopped_menu.rows.iter().any(|r| r.action == Some(MenuAction::Move)));
+            assert!(!stopped_menu.rows.iter().any(|r| r.action == Some(MenuAction::Stop)));
+            assert!(stopped_menu
+                .rows
+                .iter()
+                .any(|r| r.action.as_ref() == Some(&menu_terminal)));
 
             // Auto-stopped for occupancy: still stationary, so Move and terminal are enabled.
             aircraft.physical.auto_stopped_for_occupancy = true;
@@ -860,7 +1118,7 @@ mod tests {
                 Some(TerminalActionProps {
                     label,
                     disabled_reason: Some(reason),
-                    action: terminal_action,
+                    action: terminal_action.clone(),
                     enabled: false,
                 })
             );
@@ -880,9 +1138,12 @@ mod tests {
                 })
             );
             let moving_menu = context_menu_props(&menu_interaction, &aircraft, map_bounds()).unwrap();
-            assert!(!moving_menu.rows.iter().flatten().any(|r| r.action == Some(MenuAction::Move)));
-            assert!(moving_menu.rows.iter().flatten().any(|r| r.action == Some(MenuAction::Stop)));
-            assert!(!moving_menu.rows.iter().flatten().any(|r| r.action == Some(menu_terminal)));
+            assert!(!moving_menu.rows.iter().any(|r| r.action == Some(MenuAction::Move)));
+            assert!(moving_menu.rows.iter().any(|r| r.action == Some(MenuAction::Stop)));
+            assert!(!moving_menu
+                .rows
+                .iter()
+                .any(|r| r.action.as_ref() == Some(&menu_terminal)));
 
             // Stationary with empty remaining route: Move disabled, Stop disabled, terminal enabled.
             aircraft.physical.movement_mode = MovementMode::Holding;
@@ -917,9 +1178,9 @@ mod tests {
                 .physical
                 .active_ground_route
                 .push(GroundAnchorId::new("A1"));
-            for action in all_actions {
+            for action in &all_actions {
                 assert!(
-                    command_for_action(&aircraft, action).is_none(),
+                    command_for_action(&aircraft, action.clone()).is_none(),
                     "{state:?} must reject {action:?}"
                 );
             }
@@ -927,8 +1188,8 @@ mod tests {
 
         // Startup without draft route rejects everything; with draft route accepts only Move.
         let mut startup = sample_aircraft(Startup);
-        for action in all_actions {
-            assert!(command_for_action(&startup, action).is_none());
+        for action in &all_actions {
+            assert!(command_for_action(&startup, action.clone()).is_none());
         }
         startup
             .physical
@@ -1134,9 +1395,165 @@ mod tests {
             ControlPanelAction::Stop,
             ControlPanelAction::MarkDepReady,
             ControlPanelAction::Shutdown,
+            ControlPanelAction::AcceptOutboundTransfer,
+            ControlPanelAction::RejectOutboundTransfer,
+            ControlPanelAction::CancelInboundTransfer,
         ] {
-            let transition = workspace.apply(WorkspaceIntent::ControlPanelAction(action));
-            assert!(transition.effects.is_empty(), "student must never emit {action:?}");
+            let transition =
+                workspace.apply(WorkspaceIntent::ControlPanelAction(action.clone()));
+            assert!(
+                transition.effects.is_empty(),
+                "student must never emit {action:?}"
+            );
         }
+    }
+
+    #[test]
+    fn control_panel_projects_student_marks_and_contextual_transfer_bar_with_legal_commands() {
+        use super::{
+            command_for_action_in_session, control_panel_props_for_session, TransferButtonTone,
+        };
+        use crate::core::transfers::ControlVisualState;
+        use atc_shared::{
+            aircraft::{LabelControlState, PendingTransfer, StudentStatus},
+            ids::AtcCallsign,
+        };
+
+        let mut aircraft = sample_aircraft(GroundState::TaxiOut);
+        aircraft.student.label_control = LabelControlState::Assumed;
+        aircraft.student.status = StudentStatus::TaxiOut;
+        aircraft.student.assigned_runway = Some("36R".into());
+        aircraft.student.assigned_sid = Some("GOTA2R".into());
+        aircraft.student.assigned_altitude_ft = Some(5_000);
+        aircraft.student.assigned_squawk = Some("2042".into());
+        aircraft.student.scratchpad = Some("A4".into());
+        aircraft.student.pending_transfer = Some(PendingTransfer::Outbound {
+            to_position: AtcCallsign::new("UKBB_1_TWR"),
+        });
+
+        let role = instructor_selecting(&aircraft.aircraft_id, InteractionMode::Idle);
+        let online = vec![AtcCallsign::new("UKBB_DEL"), AtcCallsign::new("UKBB_1_TWR")];
+
+        let props = control_panel_props_for_session(
+            &role,
+            Some(&aircraft),
+            &[],
+            map_bounds(),
+            true,
+            &online,
+        )
+        .unwrap();
+        let marks = props.student_marks.unwrap();
+        assert_eq!(marks.line_one.as_ref(), "TXO · 36R · GOTA2R · A50");
+        assert_eq!(marks.line_two.as_ref(), "2042 · A4 · IFR UKBB→EGLL");
+        assert_eq!(marks.control_label.as_ref(), "ASSUMED → UKBB_1_TWR");
+        assert_eq!(marks.control_state, ControlVisualState::PendingOutbound);
+
+        let bar = props.transfer_bar.unwrap();
+        assert_eq!(bar.header.as_ref(), "TRANSFER → UKBB_1_TWR");
+        assert_eq!(bar.buttons.len(), 2);
+        assert_eq!(bar.buttons[0].label.as_ref(), "Accept as TWR1");
+        assert_eq!(bar.buttons[0].tone, TransferButtonTone::AcceptGreen);
+        assert_eq!(bar.buttons[1].label.as_ref(), "Reject");
+        assert_eq!(bar.buttons[1].tone, TransferButtonTone::RejectCoral);
+        assert!(matches!(
+            command_for_action_in_session(
+                &aircraft,
+                ControlPanelAction::AcceptOutboundTransfer,
+                &online,
+            ),
+            Some(TrainerCommand::AcceptOutboundTransfer { .. })
+        ));
+        assert!(matches!(
+            command_for_action_in_session(
+                &aircraft,
+                ControlPanelAction::RejectOutboundTransfer,
+                &online,
+            ),
+            Some(TrainerCommand::RejectOutboundTransfer { .. })
+        ));
+        assert!(command_for_action_in_session(
+            &aircraft,
+            ControlPanelAction::CancelInboundTransfer,
+            &online,
+        )
+        .is_none());
+
+        // PendingInbound -> Cancel Inbound button.
+        aircraft.student.label_control = LabelControlState::Free;
+        aircraft.student.pending_transfer = Some(PendingTransfer::Inbound {
+            from_position: AtcCallsign::new("UKBB_DEL"),
+        });
+        let inbound_props = control_panel_props_for_session(
+            &role,
+            Some(&aircraft),
+            &[],
+            map_bounds(),
+            true,
+            &online,
+        )
+        .unwrap();
+        let inbound_bar = inbound_props.transfer_bar.unwrap();
+        assert_eq!(inbound_bar.header.as_ref(), "TRANSFER ← UKBB_DEL");
+        assert_eq!(inbound_bar.buttons.len(), 1);
+        assert_eq!(inbound_bar.buttons[0].label.as_ref(), "Cancel Inbound");
+        assert!(matches!(
+            command_for_action_in_session(
+                &aircraft,
+                ControlPanelAction::CancelInboundTransfer,
+                &online,
+            ),
+            Some(TrainerCommand::CancelInboundTransfer { .. })
+        ));
+
+        // Free with online neighbors -> offer buttons, rejecting offline positions.
+        aircraft.student.pending_transfer = None;
+        let offer_props = control_panel_props_for_session(
+            &role,
+            Some(&aircraft),
+            &[],
+            map_bounds(),
+            true,
+            &online,
+        )
+        .unwrap();
+        let offer_bar = offer_props.transfer_bar.unwrap();
+        assert_eq!(offer_bar.header.as_ref(), "TRANSFER TO STUDENT");
+        assert_eq!(
+            offer_bar
+                .buttons
+                .iter()
+                .map(|b| b.label.as_ref())
+                .collect::<Vec<_>>(),
+            vec!["← DEL", "← TWR1"]
+        );
+        assert!(matches!(
+            command_for_action_in_session(
+                &aircraft,
+                ControlPanelAction::InitiateInboundTransfer(AtcCallsign::new("ukbb_del")),
+                &online,
+            ),
+            Some(TrainerCommand::InitiateInboundTransfer { from_position, .. })
+                if from_position == AtcCallsign::new("UKBB_DEL")
+        ));
+        assert!(command_for_action_in_session(
+            &aircraft,
+            ControlPanelAction::InitiateInboundTransfer(AtcCallsign::new("UKBV_CTR")),
+            &online,
+        )
+        .is_none());
+
+        // Assumed with no pending transfer hides the transfer bar.
+        aircraft.student.label_control = LabelControlState::Assumed;
+        let assumed_props = control_panel_props_for_session(
+            &role,
+            Some(&aircraft),
+            &[],
+            map_bounds(),
+            true,
+            &online,
+        )
+        .unwrap();
+        assert!(assumed_props.transfer_bar.is_none());
     }
 }

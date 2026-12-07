@@ -8,8 +8,8 @@ use crate::sector::{Airport, Sector};
 use super::{
     anchors::{supports_pushback, supports_taxi, visible_anchors, AnchorPaintMode},
     camera::{project_map_point, viewport, MapBounds, SectorCamera},
-    context_menu::{context_menu_props, ContextMenuProps},
-    control_panel::{control_panel_props, ControlPanelProps},
+    context_menu::{context_menu_props_for_session, ContextMenuProps},
+    control_panel::{control_panel_props_for_session, ControlPanelProps},
     lists::{
         build_lists, cell_editor_props, list_toggle_buttons, traffic_lists_overlay_props,
         ListToggleButtonProps, TrafficListsOverlayProps,
@@ -20,7 +20,11 @@ use super::{
     runways::{runway_button_props, runway_picker_props, RunwayButtonProps, RunwayPickerProps},
     student_menu::{student_menu_props, StudentMenuProps},
     traffic::TrafficSource,
-    transfers::{position_login_props, PositionLoginProps},
+    transfers::{
+        atc_neighbors_button_props, atc_neighbors_popover_props, pending_transfer_count,
+        position_login_props, transfers_button_props, transfers_hud_props, AtcNeighborsButtonProps,
+        AtcNeighborsPopoverProps, PositionLoginProps, TransfersButtonProps, TransfersHudProps,
+    },
     visibility::AircraftVisibilityPolicy,
     workspace::WorkspaceState,
 };
@@ -30,6 +34,9 @@ pub(crate) struct ToolbarProps<'a> {
     pub file_name: Option<&'a SharedString>,
     pub runway_button: Option<RunwayButtonProps>,
     pub runway_picker: Option<RunwayPickerProps>,
+    pub atc_neighbors_button: Option<AtcNeighborsButtonProps>,
+    pub atc_neighbors_popover: Option<AtcNeighborsPopoverProps>,
+    pub transfers_button: Option<TransfersButtonProps>,
     pub list_buttons: Option<[ListToggleButtonProps; 2]>,
     pub host: Option<HostButtonProps>,
     pub join: bool,
@@ -102,6 +109,7 @@ pub(crate) struct MapWorkspaceViewModel<'a> {
     pub selected_route: Option<RouteOverlayModel>,
     pub control_panel: Option<ControlPanelProps>,
     pub traffic_lists: Option<TrafficListsOverlayProps>,
+    pub transfers_hud: Option<TransfersHudProps>,
     pub menu: Option<AircraftMenuProps>,
     pub has_overlay: bool,
     pub pushback: Option<PushbackPopoverProps<'a>>,
@@ -158,17 +166,30 @@ impl<'a> WorkspaceViewModel<'a> {
                 .iter()
                 .find(|aircraft| &aircraft.aircraft_id == id)
         });
+        let session = state.session.as_deref();
+        let in_session = session.is_some();
+        let emulated_neighbors =
+            session.map_or(&[][..], |session| session.state.emulated_neighbors.as_slice());
+        let atc_positions =
+            session.map_or(&[][..], |session| session.state.atc_positions.as_slice());
         let admitted_student = student.and_then(|_| state.role().student_interaction());
         let menu = interaction
             .and_then(|interaction| {
                 interaction.menu_anchor?;
-                context_menu_props(interaction, selected_aircraft_state?, map)
-                    .map(AircraftMenuProps::Instructor)
+                context_menu_props_for_session(
+                    interaction,
+                    selected_aircraft_state?,
+                    in_session,
+                    emulated_neighbors,
+                    atc_positions,
+                    map,
+                )
+                .map(AircraftMenuProps::Instructor)
             })
             .or_else(|| {
                 let student_interaction = admitted_student?;
                 student_interaction.menu_anchor?;
-                let session = state.session.as_deref()?;
+                let session = session?;
                 student_menu_props(
                     student_interaction,
                     selected_aircraft_state?,
@@ -189,7 +210,44 @@ impl<'a> WorkspaceViewModel<'a> {
                 required_airport,
             )
         });
-        let control_panel = control_panel_props(state.role(), selected_aircraft_state, anchors, map);
+        let control_panel = control_panel_props_for_session(
+            state.role(),
+            selected_aircraft_state,
+            anchors,
+            map,
+            in_session,
+            emulated_neighbors,
+        );
+        let (atc_neighbors_button, atc_neighbors_popover, transfers_button, transfers_hud) =
+            if let (Some(instructor_role), Some(session)) = (instructor, session) {
+                let button = atc_neighbors_button_props(
+                    &session.state.emulated_neighbors,
+                    instructor_role.atc_neighbors_open,
+                );
+                let student_callsign = session
+                    .state
+                    .student_position
+                    .as_ref()
+                    .and_then(|pos| pos.position_callsign.as_ref());
+                let popover = instructor_role.atc_neighbors_open.then(|| {
+                    atc_neighbors_popover_props(
+                        &session.state.atc_positions,
+                        session.state.airport_icao.as_deref(),
+                        &session.state.emulated_neighbors,
+                        student_callsign,
+                        &instructor_role.atc_neighbors_filter,
+                    )
+                });
+                let pending_count = pending_transfer_count(&session.state.aircraft);
+                let trf_button =
+                    transfers_button_props(pending_count, instructor_role.transfers_hud_open);
+                let trf_hud = instructor_role
+                    .transfers_hud_open
+                    .then(|| transfers_hud_props(&session.state.aircraft, selected_aircraft));
+                (Some(button), popover, Some(trf_button), trf_hud)
+            } else {
+                (None, None, None, None)
+            };
         let pushback = interaction.and_then(|interaction| {
             let anchor = anchors.get(target?)?;
             let transform = state.camera.layout(state.airport_bounds?, viewport(map));
@@ -260,6 +318,9 @@ impl<'a> WorkspaceViewModel<'a> {
                     file_name,
                     runway_button,
                     runway_picker,
+                    atc_neighbors_button,
+                    atc_neighbors_popover,
+                    transfers_button,
                     list_buttons,
                     host: host_button(instructor, file_name.is_some(), can_join),
                     join: can_join,
@@ -322,6 +383,7 @@ impl<'a> WorkspaceViewModel<'a> {
                     || admitted_student.is_some_and(|student| student.menu_anchor.is_some()),
                 control_panel,
                 traffic_lists,
+                transfers_hud,
                 menu,
                 pushback,
             }),
@@ -1105,6 +1167,10 @@ mod tests {
         };
         assert!(ws.chrome.allow_aircraft_menu);
         assert!(ws.toolbar.runway_button.is_some());
+        assert!(ws.toolbar.atc_neighbors_button.is_none());
+        assert!(ws.toolbar.atc_neighbors_popover.is_none());
+        assert!(ws.toolbar.transfers_button.is_none());
+        assert!(ws.transfers_hud.is_none());
         assert!(ws
             .student
             .unwrap()
@@ -1131,5 +1197,258 @@ mod tests {
         assert_eq!(menu.rows[0].action, Some(StudentMenuAction::AcceptTransfer));
         assert_eq!(menu.rows[1].label.as_ref(), "Reject Transfer");
         assert_eq!(menu.rows[1].action, Some(StudentMenuAction::RejectTransfer));
+    }
+
+    #[test]
+    fn projects_instructor_atc_neighbors_popover_and_transfers_hud() {
+        use crate::{
+            core::{
+                transfers::AtcNeighborGroup,
+                workspace::{KeyCommand, WorkspaceConfig, WorkspaceEffect, WorkspaceIntent, WorkspaceState},
+            },
+            sector,
+        };
+        use atc_shared::{
+            aircraft::{
+                AircraftOrigin, AircraftState, FlightPlan, FlightRuleType, LabelControlState,
+                MovementMode, PendingTransfer, PhysicalAircraftState, SquawkMode,
+                StudentAircraftState, WakeTurbulenceCategory,
+            },
+            ground::GroundState,
+            ids::{AtcCallsign, PositionId, SessionHash, SessionId},
+            protocol::{ServerEvent, SessionUpdatedPayload, TrainerCommand},
+            role::StudentPositionType,
+            session::{AtcPosition, ConnectionState, SessionState, SessionStatus, StudentPosition},
+        };
+        use gpui::{point, px, size};
+        use time::OffsetDateTime;
+
+        let dir = tempfile::tempdir().unwrap();
+        let manifest = dir.path().join("UKBU.isc");
+        let include = dir.path().join("Include");
+        std::fs::create_dir(&include).unwrap();
+        std::fs::write(&manifest, "[GEO]\nF;ukbb.geo\n").unwrap();
+        std::fs::write(
+            include.join("ukbb.geo"),
+            "50.34;30.89;50.35;30.90;RUNWAY;\n",
+        )
+        .unwrap();
+        let sector = sector::load(&manifest).unwrap();
+        let sector_id = sector.identity.sector_id.clone();
+
+        let mut workspace = WorkspaceState::new(WorkspaceConfig::default());
+        workspace.apply(WorkspaceIntent::StartSectorLoad(manifest));
+        workspace.apply(WorkspaceIntent::SectorLoaded {
+            file_name: "UKBU.isc".into(),
+            result: Ok(Box::new(sector)),
+        });
+
+        // Before a session starts, instructor toolbar omits [ATC] and [TRF] toggles.
+        let local_vm = WorkspaceViewModel::project(&workspace, Bounds::default());
+        let ScreenViewModel::Workspace(local_ws) = local_vm.screen else {
+            panic!("expected workspace");
+        };
+        assert!(local_ws.toolbar.atc_neighbors_button.is_none());
+        assert!(local_ws.toolbar.transfers_button.is_none());
+
+        let make_ac = |id: &str, callsign: &str, pending: Option<PendingTransfer>| AircraftState {
+            aircraft_id: AircraftId::new(id),
+            origin: AircraftOrigin::Scenario,
+            callsign: callsign.into(),
+            aircraft_type: "A320".into(),
+            wake_turbulence: WakeTurbulenceCategory::Medium,
+            flight_plan: FlightPlan {
+                flight_rules: FlightRuleType::Ifr,
+                departure_airfield: "UKBB".into(),
+                destination_airfield: "EPWA".into(),
+                alternate_airfield: None,
+                cruise_altitude_ft: Some(36_000),
+                route: String::new(),
+                remarks: String::new(),
+            },
+            physical: PhysicalAircraftState {
+                lat_deg: 50.34,
+                lon_deg: 30.89,
+                heading_deg: 0.0,
+                altitude_ft: 0.0,
+                ground_speed_kt: 0.0,
+                air_speed_kt: None,
+                movement_mode: MovementMode::Holding,
+                squawk_mode: SquawkMode::Standby,
+                squawk_code: None,
+                stand_label: None,
+                ground_state: GroundState::TaxiOut,
+                active_ground_route: Vec::new(),
+                draft_ground_route: Vec::new(),
+                active_pushback: None,
+                active_ground_leg_speed_kt: None,
+                auto_stopped_for_occupancy: false,
+            },
+            student: StudentAircraftState {
+                label_control: if matches!(pending, Some(PendingTransfer::Outbound { .. })) {
+                    LabelControlState::Assumed
+                } else {
+                    LabelControlState::Free
+                },
+                pending_transfer: pending,
+                ..Default::default()
+            },
+            draft_path: None,
+            active_path: None,
+            revision: 1,
+        };
+
+        workspace.apply(WorkspaceIntent::ServerEventReceived(Box::new(
+            ServerEvent::SessionState(Box::new(SessionState {
+                session_id: SessionId::new("sess_1"),
+                name: "Test".into(),
+                session_hash: SessionHash::new("join-X"),
+                status: SessionStatus::Running,
+                sector_id,
+                sector_name: "UKBU".into(),
+                airport_icao: Some("UKBB".into()),
+                atc_positions: vec![
+                    AtcPosition {
+                        callsign: AtcCallsign::new("UKBB_GND"),
+                        frequency_mhz: "118.050".into(),
+                    },
+                    AtcPosition {
+                        callsign: AtcCallsign::new("UKBB_DEL"),
+                        frequency_mhz: "130.275".into(),
+                    },
+                    AtcPosition {
+                        callsign: AtcCallsign::new("UKBB_1_TWR"),
+                        frequency_mhz: "119.300".into(),
+                    },
+                    AtcPosition {
+                        callsign: AtcCallsign::new("UKBV_CTR"),
+                        frequency_mhz: "135.150".into(),
+                    },
+                    AtcPosition {
+                        callsign: AtcCallsign::new("UKKK_GND"),
+                        frequency_mhz: "119.000".into(),
+                    },
+                ],
+                emulated_neighbors: vec![AtcCallsign::new("UKBB_DEL")],
+                student_position: Some(StudentPosition {
+                    position_id: PositionId::new("pos_1"),
+                    position_type: StudentPositionType::Gnd,
+                    position_callsign: Some(AtcCallsign::new("UKBB_GND")),
+                    frequency_mhz: Some("118.050".into()),
+                    occupied: true,
+                    connection_state: ConnectionState::Connected,
+                }),
+                trainers: Vec::new(),
+                aircraft: vec![
+                    make_ac(
+                        "ac_1",
+                        "WZZ915",
+                        Some(PendingTransfer::Outbound {
+                            to_position: AtcCallsign::new("UKBB_1_TWR"),
+                        }),
+                    ),
+                    make_ac(
+                        "ac_2",
+                        "AUI5101",
+                        Some(PendingTransfer::Inbound {
+                            from_position: AtcCallsign::new("UKBB_DEL"),
+                        }),
+                    ),
+                ],
+                active_runway: "36R".into(),
+                metar: String::new(),
+                server_time: OffsetDateTime::now_utc(),
+                revision: 1,
+            })),
+        )));
+
+        // Open ATC neighbors popover -> emits filter effect, shows Airport + FIR, locks student.
+        let open_atc = workspace.apply(WorkspaceIntent::ToggleAtcNeighbors);
+        assert!(open_atc
+            .effects
+            .iter()
+            .any(|e| matches!(e, WorkspaceEffect::OpenAtcNeighborsFilter { .. })));
+
+        let vm = WorkspaceViewModel::project(
+            &workspace,
+            Bounds::new(point(px(0.0), px(0.0)), size(px(1200.0), px(800.0))),
+        );
+        let ScreenViewModel::Workspace(ws) = vm.screen else {
+            panic!("expected workspace");
+        };
+        assert_eq!(
+            ws.toolbar.atc_neighbors_button.as_ref().unwrap().label.as_ref(),
+            "ATC: DEL ▾"
+        );
+        let popover = ws.toolbar.atc_neighbors_popover.as_ref().unwrap();
+        assert_eq!(popover.header.as_ref(), "EMULATED [ATC] (1)");
+        assert_eq!(popover.rows.len(), 4);
+        assert!(popover.rows[0].locked_by_student);
+        assert_eq!(popover.rows[3].group, AtcNeighborGroup::Fir);
+        assert_eq!(
+            ws.toolbar.transfers_button.as_ref().unwrap().label.as_ref(),
+            "TRF (2)"
+        );
+        assert!(ws.transfers_hud.is_none());
+
+        // Filter reveals off-airport UKKK_GND; toggling UKBB_1_TWR sends SetEmulatedNeighbors.
+        workspace.apply(WorkspaceIntent::SetAtcNeighborsFilter("ukkk".into()));
+        let filtered_vm = WorkspaceViewModel::project(&workspace, Bounds::default());
+        let ScreenViewModel::Workspace(filtered_ws) = filtered_vm.screen else {
+            panic!("expected workspace");
+        };
+        assert_eq!(
+            filtered_ws.toolbar.atc_neighbors_popover.unwrap().rows[0]
+                .callsign
+                .as_str(),
+            "UKKK_GND"
+        );
+
+        let toggle_twr = workspace.apply(WorkspaceIntent::ToggleEmulatedNeighbor(
+            AtcCallsign::new("UKBB_1_TWR"),
+        ));
+        assert!(toggle_twr.effects.iter().any(|e| matches!(
+            e,
+            WorkspaceEffect::SendTrainerCommand(cmd)
+                if matches!(
+                    cmd.as_ref(),
+                    TrainerCommand::SetEmulatedNeighbors { positions }
+                        if positions == &[AtcCallsign::new("UKBB_DEL"), AtcCallsign::new("UKBB_1_TWR")]
+                )
+        )));
+
+        // Escape dismisses ATC popover without clearing selection.
+        let esc = workspace.apply(WorkspaceIntent::Key(KeyCommand::Escape, Bounds::default()));
+        assert!(esc
+            .effects
+            .iter()
+            .any(|e| matches!(e, WorkspaceEffect::CloseAtcNeighborsFilter)));
+
+        // Server updates emulated_neighbors & instructor opens TRANSFERS HUD.
+        workspace.apply(WorkspaceIntent::ServerEventReceived(Box::new(
+            ServerEvent::SessionUpdated(Box::new(SessionUpdatedPayload {
+                status: None,
+                active_runway: None,
+                student_position: None,
+                emulated_neighbors: Some(vec![
+                    AtcCallsign::new("UKBB_DEL"),
+                    AtcCallsign::new("UKBB_1_TWR"),
+                ]),
+                revision: 2,
+            })),
+        )));
+        workspace.apply(WorkspaceIntent::ToggleTransfersHud);
+        let hud_vm = WorkspaceViewModel::project(&workspace, Bounds::default());
+        let ScreenViewModel::Workspace(hud_ws) = hud_vm.screen else {
+            panic!("expected workspace");
+        };
+        assert_eq!(
+            hud_ws.toolbar.atc_neighbors_button.unwrap().label.as_ref(),
+            "ATC: DEL, TWR1 ▾"
+        );
+        let hud = hud_ws.transfers_hud.unwrap();
+        assert_eq!(hud.header.as_ref(), "TRANSFERS (2)");
+        assert_eq!(hud.from_student[0].callsign.as_ref(), "WZZ915");
+        assert_eq!(hud.to_student[0].callsign.as_ref(), "AUI5101");
     }
 }

@@ -1,13 +1,17 @@
-use gpui::{deferred, div, prelude::*, px, rgb};
+use gpui::{deferred, div, prelude::*, px, rgb, Entity};
 
 use crate::core::{
     lists::{ListToggleButtonProps, TrafficListKind},
     runways::{RunwayButtonProps, RunwayPickerProps},
+    transfers::{AtcNeighborsButtonProps, AtcNeighborsPopoverProps, TransfersButtonProps},
     view_model::{HostBannerProps, ScenarioBarProps, StudentBannerProps, ToolbarProps},
 };
 
 use super::{
-    overlays::runway_picker::render_runway_picker,
+    overlays::{
+        atc_neighbors::render_atc_neighbors_popover, runway_picker::render_runway_picker,
+    },
+    text_input::TextInput,
     theme::{
         toolbar_button, AIRCRAFT_SELECTED, ANCHOR_MAIN, BORDER, BUTTON_BG, BUTTON_HOVER, MUTED,
         PANEL, PILL_CYAN_BG, SELECTED, TEXT,
@@ -15,7 +19,11 @@ use super::{
     UiDispatcher, UiEvent,
 };
 
-pub(super) fn render_toolbar(props: &ToolbarProps<'_>, dispatch: &UiDispatcher) -> gpui::Div {
+pub(super) fn render_toolbar(
+    props: &ToolbarProps<'_>,
+    atc_filter_input: Option<&Entity<TextInput>>,
+    dispatch: &UiDispatcher,
+) -> gpui::Div {
     div()
         .flex()
         .items_center()
@@ -36,10 +44,12 @@ pub(super) fn render_toolbar(props: &ToolbarProps<'_>, dispatch: &UiDispatcher) 
             )
         })
         .when_some(props.file_name, |bar, name| {
-            let has_runway_button = props.runway_button.is_some();
+            let has_left_controls = props.runway_button.is_some()
+                || props.atc_neighbors_button.is_some()
+                || props.transfers_button.is_some();
             bar.child(
                 div()
-                    .when(!has_runway_button, |label| label.flex_1())
+                    .when(!has_left_controls, |label| label.flex_1())
                     .min_w_0()
                     .truncate()
                     .text_color(rgb(MUTED))
@@ -51,7 +61,20 @@ pub(super) fn render_toolbar(props: &ToolbarProps<'_>, dispatch: &UiDispatcher) 
                     props.runway_picker.as_ref(),
                     dispatch,
                 ))
-                .child(div().flex_1().min_w_0())
+            })
+            .when_some(props.atc_neighbors_button.as_ref(), |bar, button| {
+                bar.child(render_atc_neighbors_control(
+                    button,
+                    props.atc_neighbors_popover.as_ref(),
+                    atc_filter_input,
+                    dispatch,
+                ))
+            })
+            .when_some(props.transfers_button.as_ref(), |bar, button| {
+                bar.child(render_transfers_toggle_button(button, dispatch))
+            })
+            .when(has_left_controls, |bar| {
+                bar.child(div().flex_1().min_w_0())
             })
             .when_some(props.list_buttons.as_ref(), |bar, buttons| {
                 bar.children(
@@ -216,4 +239,80 @@ fn render_runway_control(
         .when_some(picker, |wrapper, props| {
             wrapper.child(deferred(render_runway_picker(props, dispatch)).with_priority(1))
         })
+}
+
+fn render_atc_neighbors_control(
+    button: &AtcNeighborsButtonProps,
+    popover: Option<&AtcNeighborsPopoverProps>,
+    filter_input: Option<&Entity<TextInput>>,
+    dispatch: &UiDispatcher,
+) -> impl IntoElement {
+    let toggle_id = if button.open {
+        "atc-neighbors-toggle-open"
+    } else {
+        "atc-neighbors-toggle-closed"
+    };
+    let highlighted = button.open || button.active_count > 0;
+    let toggle = div()
+        .id(toggle_id)
+        .flex_shrink_0()
+        .px_2()
+        .py_1()
+        .rounded_sm()
+        .border_1()
+        .cursor_pointer()
+        .when(highlighted, |el| {
+            el.bg(rgb(SELECTED))
+                .border_color(rgb(AIRCRAFT_SELECTED))
+                .text_color(rgb(AIRCRAFT_SELECTED))
+        })
+        .when(!highlighted, |el| {
+            el.bg(rgb(BUTTON_BG))
+                .border_color(rgb(BORDER))
+                .text_color(rgb(MUTED))
+                .hover(|style| style.bg(rgb(BUTTON_HOVER)).text_color(rgb(TEXT)))
+        })
+        .when(!button.open, |el| {
+            el.on_click(dispatch.callback(UiEvent::ToggleAtcNeighbors))
+        })
+        .child(button.label.clone());
+
+    div()
+        .relative()
+        .flex_shrink_0()
+        .child(toggle)
+        .when_some(popover, |wrapper, props| {
+            wrapper.child(
+                deferred(render_atc_neighbors_popover(props, filter_input, dispatch))
+                    .with_priority(1),
+            )
+        })
+}
+
+fn render_transfers_toggle_button(
+    button: &TransfersButtonProps,
+    dispatch: &UiDispatcher,
+) -> impl IntoElement {
+    let highlighted = button.open || button.pending_count > 0;
+    div()
+        .id("toggle-transfers-hud")
+        .flex_shrink_0()
+        .px_2()
+        .py_1()
+        .rounded_sm()
+        .border_1()
+        .cursor_pointer()
+        .when(highlighted, |el| {
+            el.bg(rgb(PILL_CYAN_BG))
+                .border_color(rgb(ANCHOR_MAIN))
+                .text_color(rgb(ANCHOR_MAIN))
+        })
+        .when(!highlighted, |el| {
+            el.bg(rgb(BUTTON_BG))
+                .border_color(rgb(BORDER))
+                .text_color(rgb(TEXT))
+                .hover(|style| style.bg(rgb(BUTTON_HOVER)))
+        })
+        .on_click(dispatch.callback(UiEvent::ToggleTransfersHud))
+        .child(button.label.clone())
 }
