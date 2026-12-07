@@ -9,8 +9,8 @@ use atc_client::{
         student_menu::StudentMenuAction,
         transfers::TransferHudAction,
         workspace::{
-            FileKind, KeyCommand, Transition, WorkspaceConfig, WorkspaceEffect, WorkspaceIntent,
-            WorkspaceState,
+            FileKind, HostStartedPayload, KeyCommand, Transition, WorkspaceConfig, WorkspaceEffect,
+            WorkspaceIntent, WorkspaceState,
         },
         ws_base_from_http, CachedSession,
     },
@@ -951,12 +951,22 @@ fn student_runway_picker_isolates_airports_and_waits_for_initial_snapshot_seed()
     snap.airport_icao = None;
     snap.active_runway = "36R".into();
     unbound.apply(WorkspaceIntent::ServerEventReceived(Box::new(
-        ServerEvent::SessionState(Box::new(snap)),
+        ServerEvent::SessionState(Box::new(snap.clone())),
     )));
     assert_eq!(unbound.active_runways().unwrap().dep_runways(), &["36R"]);
 
-    // Switch sidebar to ZZBB, enable 09 there, then return to UKBB: 09 must not leak to UKBB.
-    unbound.apply(WorkspaceIntent::SelectAirport(1));
+    // Local airport switching is blocked for joined students.
+    let blocked = unbound.apply(WorkspaceIntent::SelectAirport(1));
+    assert!(!blocked.changed && blocked.effects.is_empty());
+    assert_eq!(unbound.active_runways().unwrap().dep_runways(), &["36R"]);
+
+    // Server-driven airport switch to ZZBB isolates selections per airport: enabling 09 there
+    // must not leak back to UKBB when the session returns to UKBB.
+    let mut zzbb_snap = snap;
+    zzbb_snap.airport_icao = Some("ZZBB".into());
+    unbound.apply(WorkspaceIntent::ServerEventReceived(Box::new(
+        ServerEvent::SessionState(Box::new(zzbb_snap.clone())),
+    )));
     assert!(unbound.active_runways().unwrap().dep_runways().is_empty());
     assert!(
         unbound
@@ -968,12 +978,15 @@ fn student_runway_picker_isolates_airports_and_waits_for_initial_snapshot_seed()
     );
     assert_eq!(unbound.active_runways().unwrap().dep_runways(), &["09"]);
 
-    unbound.apply(WorkspaceIntent::SelectAirport(0));
+    let mut ukbb_snap = zzbb_snap;
+    ukbb_snap.airport_icao = Some("UKBB".into());
+    unbound.apply(WorkspaceIntent::ServerEventReceived(Box::new(
+        ServerEvent::SessionState(Box::new(ukbb_snap)),
+    )));
     assert_eq!(unbound.active_runways().unwrap().dep_runways(), &["36R"]);
     assert_eq!(unbound.active_runways().unwrap().arr_runways(), &["36R"]);
 
-    // Case 2: Session bound to UKBB (airport_icao = Some("UKBB")) keeps the picker bound to UKBB
-    // even if another airport is clicked in the sidebar.
+    // Case 2: Session bound to UKBB (airport_icao = Some("UKBB")) ignores airport-switching intents.
     let sector = sector::load(&manifest).unwrap();
     let mut bound = WorkspaceState::new(WorkspaceConfig::default());
     open_sector(&mut bound, sector);
@@ -2154,4 +2167,109 @@ fn student_map_context_menu_edits_all_marks_only_when_assumed_and_preserves_visi
         LabelInteractionOutcome::Dragged(AircraftId::new("ac_dep"))
     );
     assert_eq!(offsets.get(&AircraftId::new("ac_dep")), Some([30.0, 25.0]));
+}
+
+#[test]
+fn airport_switching_is_allowed_only_for_local_instructor() {
+    let mut instructor = WorkspaceState::new(WorkspaceConfig::default());
+    let sector = sector_with_anchors(false);
+    let sector_id = sector.identity.sector_id.clone();
+    open_sector(&mut instructor, sector);
+
+    // Local instructor can switch airports via click and Up/Down keyboard shortcuts.
+    assert!(instructor.can_select_airport());
+    assert_eq!(instructor.airport().map(|a| a.id.as_str()), Some("AAAA"));
+
+    assert!(instructor.apply(WorkspaceIntent::NextAirport).changed);
+    assert_eq!(instructor.airport().map(|a| a.id.as_str()), Some("BBBB"));
+
+    assert!(instructor.apply(WorkspaceIntent::PreviousAirport).changed);
+    assert_eq!(instructor.airport().map(|a| a.id.as_str()), Some("AAAA"));
+
+    assert!(instructor.apply(WorkspaceIntent::SelectAirport(1)).changed);
+    assert_eq!(instructor.airport().map(|a| a.id.as_str()), Some("BBBB"));
+
+    // Starting a hosted session immediately disables airport switching.
+    instructor.apply(WorkspaceIntent::HostSessionRequested);
+    assert!(!instructor.can_select_airport());
+    for intent in [
+        WorkspaceIntent::SelectAirport(0),
+        WorkspaceIntent::PreviousAirport,
+        WorkspaceIntent::NextAirport,
+    ] {
+        let transition = instructor.apply(intent);
+        assert!(!transition.changed && transition.effects.is_empty());
+    }
+    assert_eq!(instructor.airport().map(|a| a.id.as_str()), Some("BBBB"));
+
+    // Host startup failure restores Local mode and re-enables airport switching.
+    instructor.apply(WorkspaceIntent::HostStarted(Err("bind failed".into())));
+    assert!(instructor.can_select_airport());
+    assert!(instructor.apply(WorkspaceIntent::PreviousAirport).changed);
+    assert_eq!(instructor.airport().map(|a| a.id.as_str()), Some("AAAA"));
+    assert!(instructor.apply(WorkspaceIntent::NextAirport).changed);
+    assert_eq!(instructor.airport().map(|a| a.id.as_str()), Some("BBBB"));
+
+    // Active hosting blocks manual/keyboard airport switching, while server snapshots still switch.
+    instructor.apply(WorkspaceIntent::HostSessionRequested);
+    instructor.apply(WorkspaceIntent::HostStarted(Ok(Box::new(
+        HostStartedPayload {
+            address: "http://127.0.0.1:8080".into(),
+            join_string: "join-X".into(),
+            session_id: SessionId::new("sess_1"),
+            trainer_token: "trn_1".into(),
+        },
+    ))));
+    assert!(!instructor.can_select_airport());
+    for intent in [
+        WorkspaceIntent::SelectAirport(0),
+        WorkspaceIntent::PreviousAirport,
+        WorkspaceIntent::NextAirport,
+    ] {
+        let transition = instructor.apply(intent);
+        assert!(!transition.changed && transition.effects.is_empty());
+    }
+    assert_eq!(instructor.airport().map(|a| a.id.as_str()), Some("BBBB"));
+
+    let mut snapshot = empty_snapshot();
+    snapshot.sector_id = sector_id.clone();
+    snapshot.airport_icao = Some("AAAA".into());
+    instructor.apply(WorkspaceIntent::ServerEventReceived(Box::new(
+        ServerEvent::SessionState(Box::new(snapshot)),
+    )));
+    assert_eq!(instructor.airport().map(|a| a.id.as_str()), Some("AAAA"));
+    let ignored = instructor.apply(WorkspaceIntent::NextAirport);
+    assert!(!ignored.changed && ignored.effects.is_empty());
+    assert_eq!(instructor.airport().map(|a| a.id.as_str()), Some("AAAA"));
+
+    // Joined student also ignores SelectAirport / NextAirport / PreviousAirport.
+    let mut student = WorkspaceState::new(WorkspaceConfig::default());
+    open_sector(&mut student, sector_with_anchors(false));
+    student.apply(WorkspaceIntent::ShowJoinForm);
+    student.apply(WorkspaceIntent::SubmitJoin {
+        address_result: Ok("http://127.0.0.1:8080".into()),
+        raw_invitation: "join-X".into(),
+    });
+    student.apply(WorkspaceIntent::JoinCompleted {
+        address: "http://127.0.0.1:8080".into(),
+        result: Ok(Box::new(JoinStudentResponse {
+            student_token: StudentToken::new("stu_1"),
+            session_id: SessionId::new("sess_1"),
+            position_id: PositionId::new("pos_1"),
+            position_type: StudentPositionType::Gnd,
+            sector_id,
+            sector_name: "test".into(),
+            airport_icao: Some("AAAA".into()),
+        })),
+    });
+    assert!(!student.can_select_airport());
+    for intent in [
+        WorkspaceIntent::SelectAirport(1),
+        WorkspaceIntent::NextAirport,
+        WorkspaceIntent::PreviousAirport,
+    ] {
+        let transition = student.apply(intent);
+        assert!(!transition.changed && transition.effects.is_empty());
+    }
+    assert_eq!(student.airport().map(|a| a.id.as_str()), Some("AAAA"));
 }

@@ -343,6 +343,17 @@ impl WorkspaceState {
             }
     }
 
+    #[must_use]
+    pub const fn can_select_airport(&self) -> bool {
+        matches!(
+            &self.role,
+            ClientRole::Instructor(InstructorRoleState {
+                hosting: HostingState::Local,
+                ..
+            })
+        ) && self.session.is_none()
+    }
+
     pub(crate) fn can_join(&self) -> bool {
         self.role.instructor().is_some() && self.can_open()
     }
@@ -406,7 +417,8 @@ impl WorkspaceState {
         }
     }
 
-    pub(crate) fn airport(&self) -> Option<&Airport> {
+    #[must_use]
+    pub fn airport(&self) -> Option<&Airport> {
         self.sector.as_ref()?.1.airports.get(self.selected)
     }
 
@@ -512,9 +524,13 @@ impl WorkspaceState {
                     transition.push(Effect::ResetTrafficLayout);
                 }
             }
-            Intent::SelectAirport(index) => self.select_airport(index, &mut transition),
-            Intent::NextAirport => self.select_airport(self.selected + 1, &mut transition),
-            Intent::PreviousAirport if self.selected > 0 => {
+            Intent::SelectAirport(index) if self.can_select_airport() => {
+                self.select_airport(index, &mut transition);
+            }
+            Intent::NextAirport if self.can_select_airport() => {
+                self.select_airport(self.selected + 1, &mut transition);
+            }
+            Intent::PreviousAirport if self.can_select_airport() && self.selected > 0 => {
                 self.select_airport(self.selected - 1, &mut transition);
             }
             Intent::FitAirport(map) => {

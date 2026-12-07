@@ -172,9 +172,10 @@ pub(crate) fn render_workspace(
             overlays::position_login::render_position_login(props, view.error, dispatch),
         ),
         ScreenViewModel::Workspace(props) => {
-            let sidebar = props.sector.map(|sector| {
-                sidebar::render_sidebar(&sector.airports, props.selected, widgets.scroll, dispatch)
-            });
+            let sidebar = props
+                .sidebar
+                .as_ref()
+                .map(|sidebar| sidebar::render_sidebar(sidebar, widgets.scroll, dispatch));
             let status = props.status.as_ref().map(status_bar::render_status_bar);
             root.child(toolbar::render_toolbar(
                 &props.toolbar,
