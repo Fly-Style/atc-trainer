@@ -1696,60 +1696,61 @@ lon = 30.8838963889
 speed_class = "main"
 
 
-# Runway transition anchors (TORA at thresholds, TDZ at +300 m aiming points from ukbu.rwy)
+# Runway transition anchors (TORA at holding-point taxiway lead-in ends from ukbb.geo,
+# TDZ centered between aiming-point markings from ukbb.tfl)
 
 [[anchors]]
 id = "RWY-18L-TORA"
-lat = 50.3605388889
-lon = 30.9064722222
+lat = 50.3587900000
+lon = 30.9063161111
 speed_class = "main"
 capabilities = ["TAXI", "TORA"]
 
 [[anchors]]
 id = "RWY-18L-TDZ"
-lat = 50.3578438847
-lon = 30.9062742287
+lat = 50.3567839931
+lon = 30.9061912847
 speed_class = "main"
 capabilities = ["TDZ"]
 
 [[anchors]]
 id = "RWY-36R-TORA"
-lat = 50.3246194444
-lon = 30.9038333333
+lat = 50.3264661111
+lon = 30.9039333333
 speed_class = "main"
 capabilities = ["TAXI", "TORA"]
 
 [[anchors]]
 id = "RWY-36R-TDZ"
-lat = 50.3273144486
-lon = 30.9040313268
+lat = 50.3285521528
+lon = 30.9041168056
 speed_class = "main"
 capabilities = ["TDZ"]
 
 [[anchors]]
 id = "RWY-18R-TORA"
-lat = 50.3521333333
-lon = 30.8815916667
+lat = 50.3517138889
+lon = 30.8815805556
 speed_class = "main"
 capabilities = ["TAXI", "TORA"]
 
 [[anchors]]
 id = "RWY-18R-TDZ"
-lat = 50.3494382437
-lon = 30.8813965740
+lat = 50.3482594792
+lon = 30.8813092708
 speed_class = "main"
 capabilities = ["TDZ"]
 
 [[anchors]]
 id = "RWY-36L-TORA"
-lat = 50.3207055556
-lon = 30.8793166667
+lat = 50.3212475000
+lon = 30.8793375000
 speed_class = "main"
 capabilities = ["TAXI", "TORA"]
 
 [[anchors]]
 id = "RWY-36L-TDZ"
-lat = 50.3234006452
-lon = 30.8795117593
+lat = 50.3245842014
+lon = 30.8795923958
 speed_class = "main"
 capabilities = ["TDZ"]
