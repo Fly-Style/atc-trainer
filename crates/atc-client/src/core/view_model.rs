@@ -173,6 +173,8 @@ impl<'a> WorkspaceViewModel<'a> {
         let atc_positions =
             session.map_or(&[][..], |session| session.state.atc_positions.as_slice());
         let admitted_student = student.and_then(|_| state.role().student_interaction());
+        let picker_airport = state.runway_picker_airport();
+        let active_runways = state.active_runways();
         let menu = interaction
             .and_then(|interaction| {
                 interaction.menu_anchor?;
@@ -190,9 +192,15 @@ impl<'a> WorkspaceViewModel<'a> {
                 let student_interaction = admitted_student?;
                 student_interaction.menu_anchor?;
                 let session = session?;
+                let target = selected_aircraft_state?;
+                let editor_airport = picker_airport.or(airport);
+                let sid_candidates = state.sid_candidates_for_aircraft(target);
                 student_menu_props(
                     student_interaction,
-                    selected_aircraft_state?,
+                    target,
+                    editor_airport,
+                    active_runways,
+                    &sid_candidates,
                     &session.state.emulated_neighbors,
                     &session.state.atc_positions,
                     map,
@@ -260,8 +268,6 @@ impl<'a> WorkspaceViewModel<'a> {
         });
         let can_join = state.can_join();
         let student_interaction = admitted_student.filter(|interaction| interaction.runways_seeded);
-        let picker_airport = state.runway_picker_airport();
-        let active_runways = state.active_runways();
         let runway_button = student_interaction
             .zip(active_runways)
             .map(|(interaction, active)| {

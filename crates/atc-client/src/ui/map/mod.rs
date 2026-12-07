@@ -183,7 +183,7 @@ pub(super) fn render_map_area(
             props
                 .menu
                 .as_ref()
-                .map(|menu| render_context_menu(menu, dispatch)),
+                .map(|menu| render_context_menu(menu, list_cell_input, dispatch)),
         )
         .children(
             props

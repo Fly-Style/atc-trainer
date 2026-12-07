@@ -52,10 +52,34 @@ use crate::aircraft::MAX_SCRATCHPAD_CHARS;
 /// Maximum valid student-assigned initial climb altitude in feet.
 pub const MAX_ASSIGNED_ALTITUDE_FT: i32 = 60_000;
 
+/// Maximum length of a student-assigned runway or SID identifier, in ASCII characters.
+pub const MAX_ASSIGNED_IDENTIFIER_CHARS: usize = 16;
+
 /// Returns true if a student-assigned climb altitude is within `0..=60_000` ft.
 #[must_use]
 pub const fn is_valid_assigned_altitude(altitude_ft: i32) -> bool {
     altitude_ft >= 0 && altitude_ft <= MAX_ASSIGNED_ALTITUDE_FT
+}
+
+/// Validates and trims a student-assigned runway or SID identifier (non-empty ASCII, at most
+/// [`MAX_ASSIGNED_IDENTIFIER_CHARS`] characters, without control characters).
+///
+/// # Errors
+///
+/// Returns a static message if the input is empty after trimming, non-ASCII, contains control
+/// characters, or exceeds 16 characters.
+pub fn validate_assigned_identifier(raw: &str) -> Result<String, &'static str> {
+    if !raw.is_ascii() || raw.bytes().any(|b| b.is_ascii_control()) {
+        return Err("must be plain ASCII without control characters");
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("must not be empty");
+    }
+    if trimmed.len() > MAX_ASSIGNED_IDENTIFIER_CHARS {
+        return Err("must be at most 16 characters");
+    }
+    Ok(trimmed.to_owned())
 }
 
 /// Validates and normalizes a controller scratchpad (`RMK`, trimmed, `<= 8` Unicode scalar values,
@@ -193,5 +217,22 @@ mod tests {
         assert!(!is_valid_atc_frequency("118.05.0"));
         assert!(!is_valid_atc_frequency(".118"));
         assert!(!is_valid_atc_frequency("118."));
+    }
+
+    #[test]
+    fn assigned_identifier_validation_trims_and_enforces_ascii_and_length() {
+        assert_eq!(validate_assigned_identifier(" 36R "), Ok("36R".into()));
+        assert_eq!(validate_assigned_identifier("BASO1R"), Ok("BASO1R".into()));
+        assert_eq!(
+            validate_assigned_identifier("  1234567890123456  "),
+            Ok("1234567890123456".into())
+        );
+        assert!(validate_assigned_identifier("").is_err());
+        assert!(validate_assigned_identifier("   ").is_err());
+        assert!(validate_assigned_identifier("12345678901234567").is_err());
+        assert!(validate_assigned_identifier("36R\n").is_err());
+        assert!(validate_assigned_identifier("36\tR").is_err());
+        assert!(validate_assigned_identifier("BASO\x071R").is_err());
+        assert!(validate_assigned_identifier("36Я").is_err());
     }
 }

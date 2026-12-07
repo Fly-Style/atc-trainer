@@ -1556,4 +1556,80 @@ mod tests {
         .unwrap();
         assert!(assumed_props.transfer_bar.is_none());
     }
+
+    #[test]
+    fn student_marks_panel_formats_vfr_unset_fields_and_transferred_states() {
+        use super::{control_panel_props_for_session, student_marks_props};
+        use crate::core::transfers::ControlVisualState;
+        use atc_shared::{
+            aircraft::{LabelControlState, StudentStatus},
+            ids::AtcCallsign,
+        };
+
+        // Local scenario preview (not in session) omits the read-only student marks section.
+        let mut aircraft = sample_aircraft(GroundState::New);
+        let role = instructor_selecting(&aircraft.aircraft_id, InteractionMode::Idle);
+        let local_props =
+            control_panel_props_for_session(&role, Some(&aircraft), &[], map_bounds(), false, &[])
+                .unwrap();
+        assert!(local_props.student_marks.is_none());
+
+        // IFR aircraft with all student marks unset falls back to "No student marks".
+        let unset_ifr = student_marks_props(&aircraft);
+        assert_eq!(unset_ifr.line_one.as_ref(), "No student marks");
+        assert_eq!(unset_ifr.line_two.as_ref(), "IFR UKBB→EGLL");
+        assert_eq!(unset_ifr.control_label.as_ref(), "FREE");
+        assert_eq!(unset_ifr.control_state, ControlVisualState::Free);
+
+        // Blank ADEP/ADES falls back to flight rules only on line two.
+        aircraft.flight_plan.departure_airfield.clear();
+        aircraft.flight_plan.destination_airfield.clear();
+        let blank_airfields = student_marks_props(&aircraft);
+        assert_eq!(blank_airfields.line_one.as_ref(), "No student marks");
+        assert_eq!(blank_airfields.line_two.as_ref(), "IFR");
+
+        // VFR aircraft with unset marks shows VFR on line one and suppresses stale SID/climb.
+        aircraft.flight_plan.flight_rules = FlightRuleType::Vfr;
+        aircraft.flight_plan.departure_airfield = "UKBB".into();
+        aircraft.flight_plan.destination_airfield = "UKKK".into();
+        aircraft.student.assigned_sid = Some("IGNORED1R".into());
+        aircraft.student.assigned_altitude_ft = Some(5_000);
+        let unset_vfr = student_marks_props(&aircraft);
+        assert_eq!(unset_vfr.line_one.as_ref(), "VFR");
+        assert_eq!(unset_vfr.line_two.as_ref(), "VFR UKBB→UKKK");
+
+        // VFR aircraft with DepReady, runway, squawk, and scratchpad formats cleanly.
+        aircraft.student.label_control = LabelControlState::Assumed;
+        aircraft.student.status = StudentStatus::DepReady;
+        aircraft.student.assigned_runway = Some("36R".into());
+        aircraft.student.assigned_squawk = Some("7000".into());
+        aircraft.student.scratchpad = Some("N DEP".into());
+        let populated_vfr = student_marks_props(&aircraft);
+        assert_eq!(populated_vfr.line_one.as_ref(), "RDY · 36R · VFR");
+        assert_eq!(
+            populated_vfr.line_two.as_ref(),
+            "7000 · N DEP · VFR UKBB→UKKK"
+        );
+        assert_eq!(populated_vfr.control_label.as_ref(), "ASSUMED");
+        assert_eq!(populated_vfr.control_state, ControlVisualState::Assumed);
+
+        // Parked + Transferred with and without transferred_to.
+        aircraft.student.status = StudentStatus::Parked;
+        aircraft.student.label_control = LabelControlState::Transferred;
+        aircraft.student.transferred_to = Some(AtcCallsign::new("UKBB_1_TWR"));
+        let transferred_named = student_marks_props(&aircraft);
+        assert_eq!(transferred_named.line_one.as_ref(), "PRKD · 36R · VFR");
+        assert_eq!(
+            transferred_named.control_label.as_ref(),
+            "TRANSFERRED → UKBB_1_TWR"
+        );
+        assert_eq!(
+            transferred_named.control_state,
+            ControlVisualState::Transferred
+        );
+
+        aircraft.student.transferred_to = None;
+        let transferred_anon = student_marks_props(&aircraft);
+        assert_eq!(transferred_anon.control_label.as_ref(), "TRANSFERRED");
+    }
 }

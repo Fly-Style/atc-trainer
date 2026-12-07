@@ -169,9 +169,11 @@ pub enum StudentStatus {
     Pushback,
     Startup,
     TaxiOut,
-    TaxiIn,
+    DepReady,
     Lineup,
     Takeoff,
+    TaxiIn,
+    Parked,
 }
 
 impl StudentStatus {
@@ -183,9 +185,11 @@ impl StudentStatus {
             Self::Pushback => Some("PUSH"),
             Self::Startup => Some("STUP"),
             Self::TaxiOut => Some("TXO"),
-            Self::TaxiIn => Some("TXI"),
+            Self::DepReady => Some("RDY"),
             Self::Lineup => Some("LNUP"),
             Self::Takeoff => Some("TKOF"),
+            Self::TaxiIn => Some("TXI"),
+            Self::Parked => Some("PRKD"),
         }
     }
 }
@@ -465,5 +469,28 @@ mod tests {
             serde_json::from_value::<PendingTransfer>(wire).unwrap(),
             outbound
         );
+    }
+
+    #[test]
+    fn student_status_roundtrips_on_wire_with_expected_short_labels() {
+        let cases = [
+            (StudentStatus::None, "none", None),
+            (StudentStatus::Cleared, "cleared", Some("CLR")),
+            (StudentStatus::Pushback, "pushback", Some("PUSH")),
+            (StudentStatus::Startup, "startup", Some("STUP")),
+            (StudentStatus::TaxiOut, "taxi_out", Some("TXO")),
+            (StudentStatus::DepReady, "dep_ready", Some("RDY")),
+            (StudentStatus::Lineup, "lineup", Some("LNUP")),
+            (StudentStatus::Takeoff, "takeoff", Some("TKOF")),
+            (StudentStatus::TaxiIn, "taxi_in", Some("TXI")),
+            (StudentStatus::Parked, "parked", Some("PRKD")),
+        ];
+        for (status, expected_wire, expected_short) in cases {
+            assert_eq!(status.short_label(), expected_short);
+            let wire = serde_json::to_value(status).unwrap();
+            assert_eq!(wire, serde_json::Value::String(expected_wire.into()));
+            let decoded: StudentStatus = serde_json::from_value(wire).unwrap();
+            assert_eq!(decoded, status);
+        }
     }
 }

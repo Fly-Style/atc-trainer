@@ -2,17 +2,25 @@ use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
+use atc_client::core::lists::EditableListCell;
+use atc_client::core::student_menu::StudentMenuAction;
 use atc_client::core::traffic;
+use atc_client::core::workspace::{WorkspaceConfig, WorkspaceEffect, WorkspaceIntent, WorkspaceState};
 use atc_client::core::CachedSession;
 use atc_client::host;
 use atc_client::sector::{self, ScenarioResolveError};
 use atc_client::{core::session::matches_sector, transport::session as transport_session};
 use atc_shared::aircraft::{LabelControlState, MovementMode, StudentStatus};
 use atc_shared::ground::GroundState;
-use atc_shared::protocol::{ClientEvent, ServerEvent, TrainerCommand, TrainerCommandEnvelope};
+use atc_shared::ids::AircraftId;
+use atc_shared::protocol::{
+    ClientEvent, ServerEvent, StudentAircraftChanges, StudentCommand, StudentCommandEnvelope,
+    TrainerCommand, TrainerCommandEnvelope,
+};
 use atc_shared::role::Role;
 use atc_shared::scenario::{ScenarioFile, ScenarioValidationError, StandLookupError};
 use atc_shared::session::SessionState;
+use gpui::{point, px};
 
 fn write_synthetic_coast_sector(root: &Path) -> std::path::PathBuf {
     let manifest = root.join("COAST.isc");
@@ -527,4 +535,172 @@ async fn scenario_resolution_and_student_join_report_clear_errors_on_mismatch_an
         .unwrap();
     assert!(!matches_sector(&admission, Some(&other_sector.identity)));
     assert!(matches_sector(&admission, Some(&coast_sector.identity)));
+}
+
+#[tokio::test]
+async fn student_map_mark_editor_emits_update_command_and_syncs_to_instructor_over_websocket() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = write_synthetic_coast_sector(dir.path());
+    let sector = sector::load(&manifest).unwrap();
+    let scenario_file = ScenarioFile::from_toml_str(SYNTHETIC_SCENARIO_TOML).unwrap();
+    let (airport_idx, resolved) = sector.resolve_scenario(&scenario_file).unwrap();
+    let initial_physical = resolved.aircraft[0].physical.clone();
+
+    let info = host::spawn(
+        sector.identity.clone(),
+        Some(resolved),
+        atc_shared::session::SessionCatalog {
+            anchors: sector.airports[airport_idx].ground_anchors().unwrap(),
+            atc_positions: sector.atc_positions.clone(),
+        },
+    )
+    .unwrap()
+    .await
+    .unwrap()
+    .unwrap();
+
+    let normalized_address = transport_session::host_address(&info.address).unwrap();
+    let mut instructor_ws = transport_session::connect_ws(
+        normalized_address.clone(),
+        info.trainer_token.as_str().to_owned(),
+        info.session_id.clone(),
+    )
+    .await
+    .unwrap();
+    let _ = recv_initial_session(&mut instructor_ws, Role::Trainer).await;
+
+    let admission = transport_session::join(normalized_address.clone(), info.join_string.clone())
+        .await
+        .unwrap();
+    let mut student_ws = transport_session::connect_ws(
+        normalized_address.clone(),
+        admission.student_token.as_str().to_owned(),
+        admission.session_id.clone(),
+    )
+    .await
+    .unwrap();
+    let student_snapshot = recv_initial_session(&mut student_ws, Role::Student).await;
+
+    // Drive the real student WorkspaceState through Position Login and map mark editing.
+    let mut student_workspace = WorkspaceState::new(WorkspaceConfig::default());
+    student_workspace.apply(WorkspaceIntent::StartSectorLoad(manifest.clone()));
+    student_workspace.apply(WorkspaceIntent::SectorLoaded {
+        file_name: "COAST.isc".into(),
+        result: Ok(Box::new(sector::load(&manifest).unwrap())),
+    });
+    student_workspace.apply(WorkspaceIntent::ShowJoinForm);
+    student_workspace.apply(WorkspaceIntent::SubmitJoin {
+        address_result: Ok(normalized_address),
+        raw_invitation: info.join_string,
+    });
+    student_workspace.apply(WorkspaceIntent::JoinCompleted {
+        address: info.address,
+        result: Ok(Box::new(admission)),
+    });
+    student_workspace.apply(WorkspaceIntent::ServerEventReceived(Box::new(
+        ServerEvent::SessionState(Box::new(student_snapshot.state)),
+    )));
+
+    // Confirm position login over the live WebSocket.
+    let login_transition = student_workspace.apply(WorkspaceIntent::ConfirmPositionLogin);
+    let login_cmd = login_transition
+        .effects
+        .into_iter()
+        .find_map(|effect| match effect {
+            WorkspaceEffect::SendStudentCommand(cmd) => Some(*cmd),
+            _ => None,
+        })
+        .expect("ConfirmPositionLogin emits SelectPosition");
+    student_ws
+        .commands
+        .send(ClientEvent::StudentCommand(StudentCommandEnvelope {
+            correlation_id: "login-1".into(),
+            command: login_cmd,
+        }))
+        .unwrap();
+    for (is_student, ws) in [(false, &mut instructor_ws), (true, &mut student_ws)] {
+        let ev = tokio::time::timeout(Duration::from_secs(3), ws.events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        if is_student {
+            student_workspace.apply(WorkspaceIntent::ServerEventReceived(Box::new(ev)));
+        }
+    }
+
+    // Student right-clicks Assumed aircraft ac_001 on map and updates RMK + STS via map editor.
+    student_workspace.apply(WorkspaceIntent::OpenAircraftMenu {
+        aircraft_id: Some(AircraftId::new("ac_001")),
+        anchor: point(px(150.0), px(150.0)),
+    });
+    student_workspace.apply(WorkspaceIntent::ChooseStudentMenuAction(
+        StudentMenuAction::ToggleMarkEditor(EditableListCell::Remarks),
+    ));
+    let rmk_transition = student_workspace.apply(WorkspaceIntent::SubmitListCellInput(" HP B ".into()));
+    let rmk_cmd = rmk_transition
+        .effects
+        .into_iter()
+        .find_map(|effect| match effect {
+            WorkspaceEffect::SendStudentCommand(cmd) => Some(*cmd),
+            _ => None,
+        })
+        .expect("map RMK editor emits StudentCommand::UpdateAircraft");
+    assert!(matches!(
+        &rmk_cmd,
+        StudentCommand::UpdateAircraft { aircraft_id, changes }
+            if aircraft_id == &AircraftId::new("ac_001")
+                && changes.scratchpad.as_ref().and_then(|v| v.as_deref()) == Some("HP B")
+    ));
+    student_ws
+        .commands
+        .send(ClientEvent::StudentCommand(StudentCommandEnvelope {
+            correlation_id: "map-rmk-1".into(),
+            command: rmk_cmd,
+        }))
+        .unwrap();
+
+    for (is_student, ws) in [(false, &mut instructor_ws), (true, &mut student_ws)] {
+        let ev = tokio::time::timeout(Duration::from_secs(3), ws.events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let ServerEvent::AircraftUpdated(updated) = &ev else {
+            panic!("expected AircraftUpdated on live WS, got {ev:?}");
+        };
+        assert_eq!(updated.aircraft.student.scratchpad.as_deref(), Some("HP B"));
+        assert_eq!(updated.aircraft.physical, initial_physical);
+        if is_student {
+            student_workspace.apply(WorkspaceIntent::ServerEventReceived(Box::new(ev)));
+        }
+    }
+
+    // Rejected edit (updating Free aircraft ac_002) returns CommandRejected without broadcasting to instructor.
+    student_ws
+        .commands
+        .send(ClientEvent::StudentCommand(StudentCommandEnvelope {
+            correlation_id: "rej-free-1".into(),
+            command: StudentCommand::UpdateAircraft {
+                aircraft_id: AircraftId::new("ac_002"),
+                changes: StudentAircraftChanges {
+                    status: Some(StudentStatus::DepReady),
+                    ..StudentAircraftChanges::default()
+                },
+            },
+        }))
+        .unwrap();
+    let rej = tokio::time::timeout(Duration::from_secs(3), student_ws.events.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        rej,
+        ServerEvent::CommandRejected(payload)
+            if payload.correlation_id == "rej-free-1" && payload.code == "forbidden"
+    ));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(150), instructor_ws.events.recv())
+            .await
+            .is_err(),
+        "rejected student edit must not broadcast to instructor"
+    );
 }

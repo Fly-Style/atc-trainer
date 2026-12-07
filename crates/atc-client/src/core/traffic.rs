@@ -8,6 +8,7 @@ use atc_shared::{
 use gpui::{point, px, size, Bounds, Pixels, Point, Size};
 
 use super::{
+    lists::{classify_list_bucket, ListBucket},
     session::CachedSession,
     silhouettes::SILHOUETTE_VERTEX_COUNT,
     transfers::{control_accent_rgb, control_visual_state, transfer_badge_parts},
@@ -31,8 +32,9 @@ pub const LABEL_DRAG_THRESHOLD_PX: f32 = 4.0;
 
 pub struct TrafficRenderItem<'a> {
     pub position_m: [f64; 2],
-    pub accent_rgb: u32,
     aircraft: &'a AircraftState,
+    pub accent_rgb: u32,
+    is_arrival: bool,
 }
 
 impl TrafficRenderItem<'_> {
@@ -64,7 +66,16 @@ impl TrafficRenderItem<'_> {
         line1.push('/');
         line1.push_str(wake_code);
 
-        let destination = aircraft.flight_plan.destination_airfield.trim();
+        let airport = if self.is_arrival {
+            let adep = aircraft.flight_plan.departure_airfield.trim();
+            if adep.is_empty() {
+                aircraft.flight_plan.destination_airfield.trim()
+            } else {
+                adep
+            }
+        } else {
+            aircraft.flight_plan.destination_airfield.trim()
+        };
         let runway = aircraft
             .student
             .assigned_runway
@@ -72,19 +83,26 @@ impl TrafficRenderItem<'_> {
             .unwrap_or_default()
             .trim();
         let status = aircraft.student.status.short_label().unwrap_or_default();
+        let scratchpad = aircraft
+            .student
+            .scratchpad
+            .as_deref()
+            .unwrap_or_default()
+            .trim();
         let badge = transfer_badge_parts(&aircraft.student);
         let badge_len = badge
             .as_ref()
             .map_or(0, |(arrow, tag)| arrow.len_utf8() + tag.len());
         let mut line2 = String::with_capacity(
-            destination.len()
+            airport.len()
                 + runway.len()
                 + status.len()
+                + scratchpad.len()
                 + badge_len
                 + ' '.len_utf8()
-                + " · ".len() * 2,
+                + " · ".len() * 3,
         );
-        line2.push_str(destination);
+        line2.push_str(airport);
         if !runway.is_empty() {
             if !line2.is_empty() {
                 line2.push(' ');
@@ -96,6 +114,12 @@ impl TrafficRenderItem<'_> {
                 line2.push_str(" · ");
             }
             line2.push_str(status);
+        }
+        if !scratchpad.is_empty() {
+            if !line2.is_empty() {
+                line2.push_str(" · ");
+            }
+            line2.push_str(scratchpad);
         }
         if let Some((arrow, tag)) = badge {
             if !line2.is_empty() {
@@ -127,6 +151,10 @@ pub fn build_render_items<'a>(
             position_m: viewed_airport
                 .project_geo(aircraft.physical.lat_deg, aircraft.physical.lon_deg),
             accent_rgb: control_accent_rgb(control_visual_state(&aircraft.student)),
+            is_arrival: matches!(
+                classify_list_bucket(aircraft, viewed_airport),
+                ListBucket::Arrival
+            ),
             aircraft,
         })
 }
@@ -596,9 +624,11 @@ mod tests {
             (StudentStatus::Pushback, Some("36R"), "EGLL 36R · PUSH"),
             (StudentStatus::Startup, None, "EGLL · STUP"),
             (StudentStatus::TaxiOut, None, "EGLL · TXO"),
-            (StudentStatus::TaxiIn, None, "EGLL · TXI"),
+            (StudentStatus::DepReady, Some("36R"), "EGLL 36R · RDY"),
             (StudentStatus::Lineup, Some("36R"), "EGLL 36R · LNUP"),
             (StudentStatus::Takeoff, Some("36R"), "EGLL 36R · TKOF"),
+            (StudentStatus::TaxiIn, None, "EGLL · TXI"),
+            (StudentStatus::Parked, Some("36R"), "EGLL 36R · PRKD"),
         ] {
             aircraft[0].student.status = status;
             aircraft[0].student.assigned_runway = runway.map(str::to_owned);
@@ -616,6 +646,128 @@ mod tests {
                 ("AUI101 B738/M", expected)
             );
         }
+    }
+
+    #[test]
+    fn formats_departure_and_arrival_labels_with_scratchpad_transfer_and_omitted_values() {
+        let sector = sector_with_stand();
+        let mut aircraft = stand_scenario(&sector);
+        let airport = &sector.airports[0];
+
+        // Departure with scratchpad + transfer cue.
+        aircraft[0].physical.ground_state = GroundState::TaxiOut;
+        aircraft[0].flight_plan.departure_airfield = "UKBB".into();
+        aircraft[0].flight_plan.destination_airfield = "EGLL".into();
+        aircraft[0].student.status = StudentStatus::TaxiOut;
+        aircraft[0].student.assigned_runway = Some("36R".into());
+        aircraft[0].student.scratchpad = Some("HP B".into());
+        aircraft[0].student.label_control = LabelControlState::Assumed;
+        aircraft[0].student.pending_transfer = Some(PendingTransfer::Outbound {
+            to_position: AtcCallsign::new("UKBB_1_TWR"),
+        });
+        let item = build_render_items(
+            Some("UKBB"),
+            airport,
+            &aircraft,
+            AircraftVisibilityPolicy::all(),
+        )
+        .next()
+        .unwrap();
+        assert_eq!(item.label_lines().1, "EGLL 36R · TXO · HP B · →TWR1");
+
+        // Departure with omitted ADES, runway, and status -> only scratchpad.
+        aircraft[0].flight_plan.destination_airfield.clear();
+        aircraft[0].student.assigned_runway = None;
+        aircraft[0].student.status = StudentStatus::None;
+        aircraft[0].student.pending_transfer = None;
+        let item = build_render_items(
+            Some("UKBB"),
+            airport,
+            &aircraft,
+            AircraftVisibilityPolicy::all(),
+        )
+        .next()
+        .unwrap();
+        assert_eq!(item.label_lines().1, "HP B");
+
+        // Departure with every line-2 token omitted -> empty second line.
+        aircraft[0].student.scratchpad = None;
+        let item = build_render_items(
+            Some("UKBB"),
+            airport,
+            &aircraft,
+            AircraftVisibilityPolicy::all(),
+        )
+        .next()
+        .unwrap();
+        assert_eq!(item.label_lines().1, "");
+
+        // Arrival shows ADEP + RWY + STS + RMK + transfer cue.
+        aircraft[0].physical.ground_state = GroundState::TaxiIn;
+        aircraft[0].flight_plan.departure_airfield = "EPWA".into();
+        aircraft[0].flight_plan.destination_airfield = "UKBB".into();
+        aircraft[0].student.assigned_runway = Some("36R".into());
+        aircraft[0].student.status = StudentStatus::TaxiIn;
+        aircraft[0].student.scratchpad = Some("S103".into());
+        aircraft[0].student.label_control = LabelControlState::Free;
+        aircraft[0].student.pending_transfer = Some(PendingTransfer::Inbound {
+            from_position: AtcCallsign::new("UKBB_1_TWR"),
+        });
+        let item = build_render_items(
+            Some("UKBB"),
+            airport,
+            &aircraft,
+            AircraftVisibilityPolicy::all(),
+        )
+        .next()
+        .unwrap();
+        assert_eq!(item.label_lines().1, "EPWA 36R · TXI · S103 · ←TWR1");
+
+        // Arrival with omitted ADEP falls back to destination ICAO, and supports Parked.
+        aircraft[0].flight_plan.departure_airfield.clear();
+        aircraft[0].student.status = StudentStatus::Parked;
+        aircraft[0].student.scratchpad = None;
+        aircraft[0].student.pending_transfer = None;
+        let item = build_render_items(
+            Some("UKBB"),
+            airport,
+            &aircraft,
+            AircraftVisibilityPolicy::all(),
+        )
+        .next()
+        .unwrap();
+        assert_eq!(item.label_lines().1, "UKBB 36R · PRKD");
+
+        // Airborne arrival into UKBB also formats using ADEP.
+        aircraft[0].physical.ground_state = GroundState::Flight;
+        aircraft[0].flight_plan.departure_airfield = "EDDF".into();
+        aircraft[0].student.assigned_runway = Some("36L".into());
+        aircraft[0].student.status = StudentStatus::None;
+        let item = build_render_items(
+            Some("UKBB"),
+            airport,
+            &aircraft,
+            AircraftVisibilityPolicy::all(),
+        )
+        .next()
+        .unwrap();
+        assert_eq!(item.label_lines().1, "EDDF 36L");
+
+        // Arrival with both ADEP and ADES omitted still formats remaining tokens cleanly.
+        aircraft[0].physical.ground_state = GroundState::Arrived;
+        aircraft[0].flight_plan.departure_airfield.clear();
+        aircraft[0].flight_plan.destination_airfield.clear();
+        aircraft[0].student.assigned_runway = Some("36R".into());
+        aircraft[0].student.scratchpad = Some("G12".into());
+        let item = build_render_items(
+            Some("UKBB"),
+            airport,
+            &aircraft,
+            AircraftVisibilityPolicy::all(),
+        )
+        .next()
+        .unwrap();
+        assert_eq!(item.label_lines().1, "36R · G12");
     }
 
     #[test]

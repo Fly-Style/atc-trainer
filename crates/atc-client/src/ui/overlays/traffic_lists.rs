@@ -872,7 +872,7 @@ fn render_cell_editor(
     }
 }
 
-fn render_cell_editor_body(
+pub(super) fn render_cell_editor_body(
     body: &CellEditorBodyProps,
     cell_input: Option<&Entity<TextInput>>,
     dispatch: &UiDispatcher,
