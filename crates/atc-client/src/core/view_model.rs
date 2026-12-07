@@ -10,6 +10,9 @@ use super::{
     camera::{project_map_point, viewport, MapBounds, SectorCamera},
     context_menu::{context_menu_props_for_session, ContextMenuProps},
     control_panel::{control_panel_props_for_session, ControlPanelProps},
+    flight_plan::{
+        flight_plan_overlay_props, FlightPlanButtonProps, FlightPlanOverlayProps,
+    },
     lists::{
         build_lists, cell_editor_props, list_toggle_buttons, traffic_lists_overlay_props,
         ListToggleButtonProps, TrafficListsOverlayProps,
@@ -18,6 +21,7 @@ use super::{
     role::{ClientRole, HostingState, InteractionMode, StudentRoleState},
     route::{build_route_overlay, RouteOverlayModel},
     runways::{runway_button_props, runway_picker_props, RunwayButtonProps, RunwayPickerProps},
+    session::{session_summary, CachedSession, StreamState},
     student_menu::{student_menu_props, StudentMenuProps},
     traffic::TrafficSource,
     transfers::{
@@ -29,15 +33,30 @@ use super::{
     workspace::WorkspaceState,
 };
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RoleBadgeTone {
+    Student,
+    Instructor,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RoleBadgeProps {
+    pub label: &'static str,
+    pub tone: RoleBadgeTone,
+}
+
 pub(crate) struct ToolbarProps<'a> {
     pub open: Option<bool>,
     pub file_name: Option<&'a SharedString>,
+    pub role_badge: Option<RoleBadgeProps>,
+    pub position_label: Option<SharedString>,
     pub runway_button: Option<RunwayButtonProps>,
     pub runway_picker: Option<RunwayPickerProps>,
     pub atc_neighbors_button: Option<AtcNeighborsButtonProps>,
     pub atc_neighbors_popover: Option<AtcNeighborsPopoverProps>,
     pub transfers_button: Option<TransfersButtonProps>,
     pub list_buttons: Option<[ListToggleButtonProps; 2]>,
+    pub flight_plan_button: Option<FlightPlanButtonProps>,
     pub host: Option<HostButtonProps>,
     pub join: bool,
 }
@@ -55,11 +74,14 @@ pub(crate) struct ScenarioBarProps<'a> {
 pub(crate) struct HostBannerProps<'a> {
     pub address: &'a SharedString,
     pub join_string: &'a SharedString,
-    pub summary: &'a SharedString,
+    pub summary: SharedString,
+    pub student_label: Option<SharedString>,
+    pub metar: Option<SharedString>,
 }
 
-pub(crate) struct StudentBannerProps<'a> {
-    pub summary: &'a SharedString,
+pub(crate) struct StudentBannerProps {
+    pub metar: Option<SharedString>,
+    pub status_summary: SharedString,
 }
 
 pub(crate) struct StatusBarProps {
@@ -100,7 +122,7 @@ pub(crate) struct MapWorkspaceViewModel<'a> {
     pub toolbar: ToolbarProps<'a>,
     pub scenario: Option<ScenarioBarProps<'a>>,
     pub host: Option<HostBannerProps<'a>>,
-    pub student: Option<StudentBannerProps<'a>>,
+    pub student: Option<StudentBannerProps>,
     pub status: Option<StatusBarProps>,
     pub sidebar: Option<SidebarProps<'a>>,
     pub chrome: MapChromeProps<'a>,
@@ -116,6 +138,7 @@ pub(crate) struct MapWorkspaceViewModel<'a> {
     pub control_panel: Option<ControlPanelProps>,
     pub traffic_lists: Option<TrafficListsOverlayProps>,
     pub transfers_hud: Option<TransfersHudProps>,
+    pub flight_plan: Option<FlightPlanOverlayProps>,
     pub menu: Option<AircraftMenuProps>,
     pub has_overlay: bool,
     pub pushback: Option<PushbackPopoverProps<'a>>,
@@ -283,8 +306,10 @@ impl<'a> WorkspaceViewModel<'a> {
             .filter(|interaction| interaction.runway_picker_open)
             .zip(picker_airport.zip(active_runways))
             .map(|(_, (picker_airport, active))| runway_picker_props(picker_airport, active));
-        let (list_buttons, traffic_lists) = if let (Some(_), Some(viewed_airport)) =
-            (traffic.as_ref(), airport)
+        let (list_buttons, traffic_lists, flight_plan_button, flight_plan) = if let (
+            Some(_),
+            Some(viewed_airport),
+        ) = (traffic.as_ref(), airport)
         {
             let lists_state = state.lists();
             let projection = build_lists(
@@ -318,22 +343,53 @@ impl<'a> WorkspaceViewModel<'a> {
                 edit_hint,
                 active_editor,
             );
-            (Some(buttons), overlay)
+            let visible_selected =
+                selected_aircraft_state.filter(|aircraft| visibility.is_visible(aircraft));
+            let fpl_button = FlightPlanButtonProps {
+                open: state.flight_plan_open,
+            };
+            let fpl_overlay = flight_plan_overlay_props(state.flight_plan_open, visible_selected);
+            (Some(buttons), overlay, Some(fpl_button), fpl_overlay)
+        } else {
+            (None, None, None, None)
+        };
+        let (role_badge, position_label) = if student.is_some() {
+            (
+                Some(RoleBadgeProps {
+                    label: "STUDENT",
+                    tone: RoleBadgeTone::Student,
+                }),
+                student_position_label(session),
+            )
+        } else if instructor.is_some_and(|role| {
+            in_session || matches!(role.hosting, HostingState::Hosting(_))
+        }) {
+            (
+                Some(RoleBadgeProps {
+                    label: "INSTRUCTOR",
+                    tone: RoleBadgeTone::Instructor,
+                }),
+                None,
+            )
         } else {
             (None, None)
         };
+        let metar = session_metar(session);
         Self {
             error,
             screen: ScreenViewModel::Workspace(MapWorkspaceViewModel {
                 toolbar: ToolbarProps {
                     open: local.then_some(state.can_open()),
                     file_name,
+                    role_badge,
+                    position_label,
                     runway_button,
                     runway_picker,
                     atc_neighbors_button,
                     atc_neighbors_popover,
                     transfers_button,
                     list_buttons,
+                    flight_plan_button,
                     host: host_button(instructor, file_name.is_some(), can_join),
                     join: can_join,
                 },
@@ -348,11 +404,14 @@ impl<'a> WorkspaceViewModel<'a> {
                     Some(HostBannerProps {
                         address: &host.address,
                         join_string: &host.join_string,
-                        summary: &state.summary,
+                        summary: session_summary(session, state.stream()),
+                        student_label: host_student_label(session),
+                        metar: metar.clone(),
                     })
                 }),
                 student: student.map(|_| StudentBannerProps {
-                    summary: &state.summary,
+                    metar,
+                    status_summary: student_status_summary(session, state.stream(), visibility),
                 }),
                 status: file_name.map(|_| StatusBarProps {
                     hint: status_bar_hint(state.role()),
@@ -404,6 +463,7 @@ impl<'a> WorkspaceViewModel<'a> {
                 control_panel,
                 traffic_lists,
                 transfers_hud,
+                flight_plan,
                 menu,
                 pushback,
             }),
@@ -470,11 +530,86 @@ fn join_screen(
     }
 }
 
+fn session_metar(session: Option<&CachedSession>) -> Option<SharedString> {
+    let metar = session?.state.metar.trim();
+    (!metar.is_empty()).then(|| SharedString::new(metar))
+}
+
+fn student_position_label(session: Option<&CachedSession>) -> Option<SharedString> {
+    let pos = session?.state.student_position.as_ref()?;
+    let callsign = pos.position_callsign.as_ref()?.as_str().trim();
+    if callsign.is_empty() {
+        return None;
+    }
+    match pos
+        .frequency_mhz
+        .as_deref()
+        .map(str::trim)
+        .filter(|freq| !freq.is_empty())
+    {
+        Some(freq) => Some(format!("{callsign} · {freq}").into()),
+        None => Some(SharedString::new(callsign)),
+    }
+}
+
+fn host_student_label(session: Option<&CachedSession>) -> Option<SharedString> {
+    let pos = session?.state.student_position.as_ref()?;
+    if let Some(callsign) = pos
+        .position_callsign
+        .as_ref()
+        .map(|callsign| callsign.as_str().trim())
+        .filter(|callsign| !callsign.is_empty())
+    {
+        return match pos
+            .frequency_mhz
+            .as_deref()
+            .map(str::trim)
+            .filter(|freq| !freq.is_empty())
+        {
+            Some(freq) => Some(format!("Student: {callsign} ({freq})").into()),
+            None => Some(format!("Student: {callsign}").into()),
+        };
+    }
+    pos.occupied
+        .then_some(SharedString::new_static("Student: Selecting position…"))
+}
+
+fn student_status_summary(
+    session: Option<&CachedSession>,
+    stream: StreamState,
+    visibility: AircraftVisibilityPolicy,
+) -> SharedString {
+    let status = match stream {
+        StreamState::Connected => "CONNECTED",
+        StreamState::Connecting => "CONNECTING",
+        StreamState::Disconnected => "DISCONNECTED",
+    };
+    let Some(session) = session else {
+        return SharedString::new_static(status);
+    };
+    let count = session
+        .state
+        .aircraft
+        .iter()
+        .filter(|aircraft| visibility.is_visible(aircraft))
+        .count();
+    match session
+        .state
+        .airport_icao
+        .as_deref()
+        .map(str::trim)
+        .filter(|icao| !icao.is_empty())
+    {
+        Some(icao) => format!("{status} · {icao} · {count} aircraft").into(),
+        None => format!("{status} · {count} aircraft").into(),
+    }
+}
+
 const fn status_bar_hint(role: &ClientRole) -> &'static str {
     if matches!(role, ClientRole::Student(_)) {
-        "Left-click aircraft or list row to select · Click DEP/ARR cells to edit (Assumed only) · Drag labels to reposition · Drag to pan · Scroll to zoom"
+        "Left-click aircraft or list row to select · Right-click for Assume / Transfer / Marks · Click DEP/ARR cells to edit (Assumed only) · Drag labels to reposition · Drag to pan · Scroll to zoom"
     } else {
-        "Left-click aircraft to select · Right-click aircraft for actions · Drag labels to reposition · Click anchors to append route · Drag to pan · Scroll to zoom"
+        "Left-click aircraft or list row to select · Right-click aircraft for ground/transfer actions · Click anchors to append route · Drag labels to reposition · Drag to pan · Scroll to zoom"
     }
 }
 
@@ -521,11 +656,13 @@ mod tests {
             ClientRole::Instructor(crate::core::role::InstructorRoleState::default());
         assert_eq!(
             status_bar_hint(&student),
-            "Left-click aircraft or list row to select · Click DEP/ARR cells to edit (Assumed only) · Drag labels to reposition · Drag to pan · Scroll to zoom"
+            "Left-click aircraft or list row to select · Right-click for Assume / Transfer / Marks · Click DEP/ARR cells to edit (Assumed only) · Drag labels to reposition · Drag to pan · Scroll to zoom"
         );
+        assert!(!status_bar_hint(&student).contains("anchor"));
+        assert!(!status_bar_hint(&student).contains("route"));
         assert_eq!(
             status_bar_hint(&instructor),
-            "Left-click aircraft to select · Right-click aircraft for actions · Drag labels to reposition · Click anchors to append route · Drag to pan · Scroll to zoom"
+            "Left-click aircraft or list row to select · Right-click aircraft for ground/transfer actions · Click anchors to append route · Drag labels to reposition · Drag to pan · Scroll to zoom"
         );
         assert_eq!(picking_prompt(&student, true, true), None);
         assert_eq!(picking_prompt(&instructor, true, true), None);
@@ -1186,7 +1323,19 @@ mod tests {
             panic!("expected live Workspace after SelectPosition acknowledgement");
         };
         assert!(ws.chrome.allow_aircraft_menu);
+        assert_eq!(
+            ws.toolbar.role_badge,
+            Some(RoleBadgeProps {
+                label: "STUDENT",
+                tone: RoleBadgeTone::Student,
+            })
+        );
+        assert_eq!(
+            ws.toolbar.position_label.as_ref().map(AsRef::as_ref),
+            Some("UKBB_1_TWR · 119.300")
+        );
         assert!(ws.toolbar.runway_button.is_some());
+        assert!(ws.toolbar.flight_plan_button.is_some());
         assert!(ws.toolbar.atc_neighbors_button.is_none());
         assert!(ws.toolbar.atc_neighbors_popover.is_none());
         assert!(ws.toolbar.transfers_button.is_none());
@@ -1194,9 +1343,9 @@ mod tests {
         assert!(ws
             .student
             .unwrap()
-            .summary
+            .status_summary
             .as_ref()
-            .starts_with("STUDENT · UKBB_1_TWR · 119.300"));
+            .ends_with("UKBB · 1 aircraft"));
 
         // Right-clicking inbound aircraft opens Student context menu with Accept/Reject.
         workspace.apply(WorkspaceIntent::OpenAircraftMenu {
@@ -1625,5 +1774,282 @@ mod tests {
             panic!("expected student workspace");
         };
         assert!(student_ws.sidebar.is_none());
+    }
+
+    #[test]
+    fn projects_flight_plan_strip_and_session_context_chrome_for_both_roles() {
+        use crate::{
+            core::{
+                context_menu::MenuAction,
+                student_menu::StudentMenuAction,
+                workspace::{
+                    HostStartedPayload, WorkspaceConfig, WorkspaceIntent, WorkspaceState,
+                },
+            },
+            sector,
+        };
+        use atc_shared::{
+            aircraft::{
+                AircraftOrigin, AircraftState, FlightPlan, FlightRuleType, MovementMode,
+                PhysicalAircraftState, SquawkMode, StudentAircraftState, WakeTurbulenceCategory,
+            },
+            ground::GroundState,
+            ids::{AtcCallsign, PositionId, SessionHash, SessionId, StudentToken},
+            protocol::{JoinStudentResponse, ServerEvent},
+            role::StudentPositionType,
+            session::{AtcPosition, ConnectionState, SessionState, SessionStatus, StudentPosition},
+        };
+        use gpui::{point, px, size};
+        use time::OffsetDateTime;
+
+        let dir = tempfile::tempdir().unwrap();
+        let manifest = dir.path().join("UKBU.isc");
+        let include = dir.path().join("Include");
+        std::fs::create_dir(&include).unwrap();
+        std::fs::write(&manifest, "[GEO]\nF;ukbb.geo\n").unwrap();
+        std::fs::write(
+            include.join("ukbb.geo"),
+            "50.34;30.89;50.35;30.90;RUNWAY;\n",
+        )
+        .unwrap();
+        let sector = sector::load(&manifest).unwrap();
+        let sector_id = sector.identity.sector_id.clone();
+
+        let ground_dep = AircraftState {
+            aircraft_id: AircraftId::new("ac_1"),
+            origin: AircraftOrigin::Scenario,
+            callsign: "AUI101".into(),
+            aircraft_type: "B738".into(),
+            wake_turbulence: WakeTurbulenceCategory::Medium,
+            flight_plan: FlightPlan {
+                flight_rules: FlightRuleType::Ifr,
+                departure_airfield: "UKBB".into(),
+                destination_airfield: "EGLL".into(),
+                alternate_airfield: Some("EGKK".into()),
+                cruise_altitude_ft: Some(36_000),
+                route: "KAFEL L984 SUI UN858 ERSIL".into(),
+                remarks: "PBN/B1D1O1S1 REG/UR-PSF".into(),
+            },
+            physical: PhysicalAircraftState {
+                lat_deg: 50.34,
+                lon_deg: 30.89,
+                heading_deg: 180.0,
+                altitude_ft: 420.0,
+                ground_speed_kt: 0.0,
+                air_speed_kt: None,
+                movement_mode: MovementMode::Parked,
+                squawk_mode: SquawkMode::Standby,
+                squawk_code: None,
+                stand_label: Some("100".into()),
+                ground_state: GroundState::Cleared,
+                active_ground_route: Vec::new(),
+                draft_ground_route: Vec::new(),
+                active_pushback: None,
+                active_ground_leg_speed_kt: None,
+                auto_stopped_for_occupancy: false,
+            },
+            student: StudentAircraftState::default(),
+            draft_path: None,
+            active_path: None,
+            revision: 1,
+        };
+        let airborne = AircraftState {
+            aircraft_id: AircraftId::new("ac_2"),
+            callsign: "DLH999".into(),
+            physical: PhysicalAircraftState {
+                ground_state: GroundState::Flight,
+                stand_label: None,
+                ..ground_dep.physical.clone()
+            },
+            ..ground_dep.clone()
+        };
+        let metar = "UKBB 171200Z 02008KT 9999 FEW030 SCT060 18/11 Q1018";
+        let snapshot = SessionState {
+            session_id: SessionId::new("sess_1"),
+            name: "Test".into(),
+            session_hash: SessionHash::new("join-X"),
+            status: SessionStatus::Running,
+            sector_id: sector_id.clone(),
+            sector_name: "UKBU".into(),
+            airport_icao: Some("UKBB".into()),
+            atc_positions: vec![AtcPosition {
+                callsign: AtcCallsign::new("UKBB_GND"),
+                frequency_mhz: "118.050".into(),
+            }],
+            emulated_neighbors: Vec::new(),
+            student_position: Some(StudentPosition {
+                position_id: PositionId::new("pos_1"),
+                position_type: StudentPositionType::Gnd,
+                position_callsign: Some(AtcCallsign::new("UKBB_GND")),
+                frequency_mhz: Some("118.050".into()),
+                occupied: true,
+                connection_state: ConnectionState::Connected,
+            }),
+            trainers: Vec::new(),
+            aircraft: vec![ground_dep, airborne],
+            active_runway: "36R".into(),
+            metar: metar.into(),
+            server_time: OffsetDateTime::now_utc(),
+            revision: 1,
+        };
+        let map = Bounds::new(point(px(0.0), px(0.0)), size(px(1200.0), px(800.0)));
+
+        // Student role: sees STUDENT badge, UKBB_GND · 118.050, METAR, visible count (1, hiding Flight).
+        let mut student = WorkspaceState::new(WorkspaceConfig::default());
+        student.apply(WorkspaceIntent::StartSectorLoad(manifest.clone()));
+        student.apply(WorkspaceIntent::SectorLoaded {
+            file_name: "UKBU.isc".into(),
+            result: Ok(Box::new(sector::load(&manifest).unwrap())),
+        });
+        student.apply(WorkspaceIntent::ShowJoinForm);
+        student.apply(WorkspaceIntent::SubmitJoin {
+            address_result: Ok("http://127.0.0.1:8080".into()),
+            raw_invitation: "join-X".into(),
+        });
+        student.apply(WorkspaceIntent::JoinCompleted {
+            address: "http://127.0.0.1:8080".into(),
+            result: Ok(Box::new(JoinStudentResponse {
+                student_token: StudentToken::new("stu_1"),
+                session_id: SessionId::new("sess_1"),
+                position_id: PositionId::new("pos_1"),
+                position_type: StudentPositionType::Gnd,
+                sector_id,
+                sector_name: "UKBU".into(),
+                airport_icao: Some("UKBB".into()),
+            })),
+        });
+        student.apply(WorkspaceIntent::WebSocketConnected);
+        student.apply(WorkspaceIntent::ServerEventReceived(Box::new(
+            ServerEvent::SessionState(Box::new(snapshot.clone())),
+        )));
+
+        let ScreenViewModel::Workspace(stu_initial) =
+            WorkspaceViewModel::project(&student, map).screen
+        else {
+            panic!("expected student workspace");
+        };
+        assert_eq!(
+            stu_initial.toolbar.role_badge,
+            Some(RoleBadgeProps {
+                label: "STUDENT",
+                tone: RoleBadgeTone::Student,
+            })
+        );
+        assert_eq!(
+            stu_initial
+                .toolbar
+                .position_label
+                .as_ref()
+                .map(AsRef::as_ref),
+            Some("UKBB_GND · 118.050")
+        );
+        assert!(stu_initial.toolbar.flight_plan_button.is_some());
+        assert!(!stu_initial.toolbar.flight_plan_button.unwrap().open);
+        assert!(stu_initial.flight_plan.is_none());
+        let banner = stu_initial.student.expect("student session banner");
+        assert_eq!(banner.metar.as_ref().map(AsRef::as_ref), Some(metar));
+        assert_eq!(
+            banner.status_summary.as_ref(),
+            "CONNECTED · UKBB · 1 aircraft"
+        );
+
+        // Toggle [FPL] with no selection shows empty state; right-click -> View Flight Plan opens with data.
+        student.apply(WorkspaceIntent::ToggleFlightPlan);
+        let ScreenViewModel::Workspace(stu_empty_fpl) =
+            WorkspaceViewModel::project(&student, map).screen
+        else {
+            panic!("expected student workspace");
+        };
+        assert!(stu_empty_fpl.flight_plan.unwrap().plan.is_none());
+
+        student.apply(WorkspaceIntent::CloseFlightPlan);
+        student.apply(WorkspaceIntent::OpenAircraftMenu {
+            aircraft_id: Some(AircraftId::new("ac_1")),
+            anchor: point(px(100.0), px(100.0)),
+        });
+        student.apply(WorkspaceIntent::ChooseStudentMenuAction(
+            StudentMenuAction::ViewFlightPlan,
+        ));
+        let ScreenViewModel::Workspace(stu_fpl) =
+            WorkspaceViewModel::project(&student, map).screen
+        else {
+            panic!("expected student workspace");
+        };
+        assert!(stu_fpl.toolbar.flight_plan_button.unwrap().open);
+        let plan = stu_fpl
+            .flight_plan
+            .expect("flight plan overlay")
+            .plan
+            .expect("selected aircraft flight plan");
+        assert_eq!(plan.callsign.as_ref(), "AUI101");
+        assert_eq!(plan.type_and_wake.as_ref(), "B738/M");
+        assert_eq!(plan.adep.as_ref(), "UKBB");
+        assert_eq!(plan.ades.as_ref(), "EGLL");
+        assert_eq!(plan.altn.as_ref(), "EGKK");
+        assert_eq!(plan.rfl.as_ref(), "FL360");
+        assert_eq!(plan.stand.as_ref(), "100");
+        assert_eq!(plan.route.as_ref(), "KAFEL L984 SUI UN858 ERSIL");
+        assert_eq!(plan.remarks.as_ref(), "PBN/B1D1O1S1 REG/UR-PSF");
+
+        // Instructor role: sees INSTRUCTOR badge, host banner with student callsign + METAR + 2 aircraft,
+        // and can open Flight Plan via context menu even for the airborne Flight aircraft.
+        let mut instructor = WorkspaceState::new(WorkspaceConfig::default());
+        instructor.apply(WorkspaceIntent::StartSectorLoad(manifest));
+        instructor.apply(WorkspaceIntent::SectorLoaded {
+            file_name: "UKBU.isc".into(),
+            result: Ok(Box::new(sector)),
+        });
+        instructor.apply(WorkspaceIntent::HostSessionRequested);
+        instructor.apply(WorkspaceIntent::HostStarted(Ok(Box::new(
+            HostStartedPayload {
+                address: "http://127.0.0.1:8080".into(),
+                join_string: "join-X".into(),
+                session_id: SessionId::new("sess_1"),
+                trainer_token: "trn_1".into(),
+            },
+        ))));
+        instructor.apply(WorkspaceIntent::WebSocketConnected);
+        instructor.apply(WorkspaceIntent::ServerEventReceived(Box::new(
+            ServerEvent::SessionState(Box::new(snapshot)),
+        )));
+        instructor.apply(WorkspaceIntent::OpenAircraftMenu {
+            aircraft_id: Some(AircraftId::new("ac_2")),
+            anchor: point(px(150.0), px(150.0)),
+        });
+        instructor.apply(WorkspaceIntent::ChooseAircraftMenuAction(
+            MenuAction::ViewFlightPlan,
+        ));
+
+        let ScreenViewModel::Workspace(inst_ws) =
+            WorkspaceViewModel::project(&instructor, map).screen
+        else {
+            panic!("expected instructor workspace");
+        };
+        assert_eq!(
+            inst_ws.toolbar.role_badge,
+            Some(RoleBadgeProps {
+                label: "INSTRUCTOR",
+                tone: RoleBadgeTone::Instructor,
+            })
+        );
+        assert!(inst_ws.toolbar.position_label.is_none());
+        assert!(inst_ws.toolbar.runway_button.is_none());
+        assert!(inst_ws.toolbar.atc_neighbors_button.is_some());
+        assert!(inst_ws.toolbar.transfers_button.is_some());
+        assert!(inst_ws.toolbar.flight_plan_button.unwrap().open);
+        let host = inst_ws.host.expect("host banner");
+        assert_eq!(host.summary.as_ref(), "UKBB · 2 aircraft");
+        assert_eq!(
+            host.student_label.as_ref().map(AsRef::as_ref),
+            Some("Student: UKBB_GND (118.050)")
+        );
+        assert_eq!(host.metar.as_ref().map(AsRef::as_ref), Some(metar));
+        let inst_plan = inst_ws
+            .flight_plan
+            .expect("instructor flight plan overlay")
+            .plan
+            .expect("instructor selected flight plan");
+        assert_eq!(inst_plan.callsign.as_ref(), "DLH999");
+        assert_eq!(inst_plan.stand.as_ref(), "---");
     }
 }

@@ -35,6 +35,7 @@ pub enum MenuAction {
     CancelInboundTransfer,
     AcceptOutboundTransfer,
     RejectOutboundTransfer,
+    ViewFlightPlan,
 }
 
 #[derive(Debug, Clone)]
@@ -356,6 +357,15 @@ pub(crate) fn context_menu_props_for_session(
         }
         rows.push(row);
     }
+    let has_flight_plan_break = !rows.is_empty();
+    rows.push(InstructorMenuRow {
+        label: SharedString::new_static("View Flight Plan"),
+        detail: None,
+        indented: false,
+        section_break: has_flight_plan_break,
+        tone: InstructorMenuRowTone::Normal,
+        action: Some(MenuAction::ViewFlightPlan),
+    });
 
     let count = f32::from(u16::try_from(rows.len()).unwrap_or(u16::MAX));
     let width = if has_transfers {
@@ -363,7 +373,7 @@ pub(crate) fn context_menu_props_for_session(
     } else {
         MENU_WIDTH
     };
-    let extra = if has_transfers { px(3.0) } else { px(2.0) };
+    let extra = if has_transfers { px(4.0) } else { px(3.0) };
     let dimensions = size(
         width.min(map.size.width),
         (HEADER_HEIGHT + ROW_HEIGHT * count + extra).min(map.size.height),
@@ -386,6 +396,7 @@ pub enum ContextMenuOutcome {
     Dismissed,
     SubmenuToggled,
     ModeChanged,
+    OpenFlightPlan,
     DispatchCommand(TrainerCommand),
 }
 
@@ -488,6 +499,7 @@ impl InstructorInteraction {
                     TrainerCommand::RejectOutboundTransfer { aircraft_id },
                 );
             }
+            MenuAction::ViewFlightPlan => return ContextMenuOutcome::OpenFlightPlan,
             MenuAction::ToggleTransferSubmenu => return ContextMenuOutcome::Dismissed,
             _ => {}
         }
@@ -518,7 +530,8 @@ impl InstructorInteraction {
             | MenuAction::InitiateInboundTransfer(_)
             | MenuAction::CancelInboundTransfer
             | MenuAction::AcceptOutboundTransfer
-            | MenuAction::RejectOutboundTransfer => return ContextMenuOutcome::Dismissed,
+            | MenuAction::RejectOutboundTransfer
+            | MenuAction::ViewFlightPlan => return ContextMenuOutcome::Dismissed,
         };
         self.mode = InteractionMode::Idle;
         ContextMenuOutcome::DispatchCommand(command)
@@ -882,5 +895,31 @@ mod tests {
             ..Default::default()
         });
         assert!(instructor_transfer_rows(&assumed.student, &two_neighbors, &catalog, false).is_empty());
+
+        // View Flight Plan row appears at the bottom of the instructor menu and opens the strip.
+        interaction.menu_anchor = Some(point(px(120.), px(120.)));
+        let fpl_props = context_menu_props_for_session(
+            &interaction,
+            &assumed,
+            true,
+            &two_neighbors,
+            &catalog,
+            map,
+        )
+        .unwrap();
+        let last = fpl_props.rows.last().expect("view flight plan row");
+        assert_eq!(last.label.as_ref(), "View Flight Plan");
+        assert_eq!(last.action, Some(MenuAction::ViewFlightPlan));
+        assert!(last.section_break);
+        assert!(matches!(
+            interaction.choose_menu_action(
+                MenuAction::ViewFlightPlan,
+                Some(&assumed),
+                true,
+                &two_neighbors,
+            ),
+            ContextMenuOutcome::OpenFlightPlan
+        ));
+        assert!(interaction.menu_anchor.is_none());
     }
 }

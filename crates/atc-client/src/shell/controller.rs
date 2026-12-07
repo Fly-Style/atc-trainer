@@ -136,6 +136,9 @@ impl WorkspaceController {
             UiEvent::ToggleTrafficList(kind) => Intent::ToggleTrafficList(kind),
             UiEvent::CloseTrafficList(kind) => Intent::CloseTrafficList(kind),
             UiEvent::ToggleTrafficListCollapsed(kind) => Intent::ToggleTrafficListCollapsed(kind),
+            UiEvent::ToggleFlightPlan => Intent::ToggleFlightPlan,
+            UiEvent::OpenFlightPlan => Intent::OpenFlightPlan,
+            UiEvent::CloseFlightPlan => Intent::CloseFlightPlan,
             UiEvent::SetTrafficListFilter { kind, filter } => {
                 Intent::SetTrafficListFilter { kind, filter }
             }

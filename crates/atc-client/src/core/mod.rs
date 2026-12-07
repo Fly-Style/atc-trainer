@@ -8,6 +8,7 @@ pub mod visibility;
 pub use session::{ws_base_from_http, CachedSession};
 pub mod context_menu;
 pub mod control_panel;
+pub mod flight_plan;
 pub mod pushback;
 pub mod role;
 pub mod route;

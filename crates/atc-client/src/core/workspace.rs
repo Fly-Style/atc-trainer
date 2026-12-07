@@ -26,7 +26,7 @@ use super::{
         PendingOp, StudentRoleState,
     },
     runways::{ActiveRunways, RunwayUse},
-    session::{matches_sector, session_summary, CachedSession, StreamState},
+    session::{matches_sector, CachedSession, StreamState},
     student_menu::{StudentMenuAction, StudentMenuOutcome},
     traffic::TrafficSource,
     transfers::{
@@ -54,10 +54,10 @@ pub struct WorkspaceState {
     error: Option<SharedString>,
     pub(crate) session: Option<Arc<CachedSession>>,
     stream: StreamState,
-    pub(crate) summary: SharedString,
     pub(crate) anchor_error: Option<SharedString>,
     pub(crate) scenario_summary: Option<SharedString>,
     pub(crate) lists: TrafficListsState,
+    pub(crate) flight_plan_open: bool,
     auto_host: bool,
     // Preserve the local exercise when the student join form is cancelled.
     suspended_scenario: Option<(Option<PathBuf>, Option<Arc<ResolvedScenario>>)>,
@@ -197,6 +197,9 @@ pub enum WorkspaceIntent {
     ToggleTrafficList(TrafficListKind),
     CloseTrafficList(TrafficListKind),
     ToggleTrafficListCollapsed(TrafficListKind),
+    ToggleFlightPlan,
+    OpenFlightPlan,
+    CloseFlightPlan,
     SetTrafficListFilter {
         kind: TrafficListKind,
         filter: ListFilter,
@@ -268,12 +271,12 @@ impl WorkspaceState {
             error: None,
             session: None,
             stream: StreamState::Disconnected,
-            summary: session_summary(None, StreamState::Disconnected),
             auto_host: config.auto_host,
             suspended_scenario: None,
             anchor_error: None,
             scenario_summary: None,
             lists: TrafficListsState::default(),
+            flight_plan_open: false,
         }
     }
 
@@ -519,6 +522,7 @@ impl WorkspaceState {
                 if let Some(instructor) = self.role.instructor_mut() {
                     instructor.scenario = None;
                     self.scenario_summary = None;
+                    self.flight_plan_open = false;
                     instructor.interaction = InstructorInteraction::default();
                     self.error = None;
                     transition.push(Effect::ResetTrafficLayout);
@@ -686,6 +690,24 @@ impl WorkspaceState {
                     self.close_list_editor_if_matching(Some(kind), &mut transition);
                 }
             }
+            Intent::ToggleFlightPlan => {
+                if self.traffic().is_some() && self.airport().is_some() {
+                    self.flight_plan_open = !self.flight_plan_open;
+                    transition.changed = true;
+                }
+            }
+            Intent::OpenFlightPlan => {
+                if self.traffic().is_some() && self.airport().is_some() && !self.flight_plan_open {
+                    self.flight_plan_open = true;
+                    transition.changed = true;
+                }
+            }
+            Intent::CloseFlightPlan => {
+                if self.flight_plan_open {
+                    self.flight_plan_open = false;
+                    transition.changed = true;
+                }
+            }
             Intent::SetTrafficListFilter { kind, filter } => {
                 transition.changed = self.lists.set_filter(kind, filter);
             }
@@ -845,6 +867,7 @@ impl WorkspaceState {
         match result {
             Ok(sector) => {
                 self.sector = Some((file_name, Arc::from(sector)));
+                self.flight_plan_open = false;
                 if let Some(instructor) = self.role.instructor_mut() {
                     instructor.scenario = None;
                     self.scenario_summary = None;
@@ -919,6 +942,7 @@ impl WorkspaceState {
                 self.suspended_scenario = None;
                 self.scenario_summary = None;
                 self.lists = TrafficListsState::student_default();
+                self.flight_plan_open = false;
                 self.role = ClientRole::Student(StudentRoleState::Admitted {
                     address,
                     admission,
@@ -1084,6 +1108,7 @@ impl WorkspaceState {
             ));
         }
         self.role = ClientRole::Student(StudentRoleState::JoinForm);
+        self.flight_plan_open = false;
         self.error = None;
         transition.push(WorkspaceEffect::CancelPointerGesture);
         transition.push(WorkspaceEffect::OpenJoinFormInputs);
@@ -1097,6 +1122,7 @@ impl WorkspaceState {
         }
         let (pending_scenario, scenario) = self.suspended_scenario.take().unwrap_or_default();
         self.lists = TrafficListsState::default();
+        self.flight_plan_open = false;
         self.role = ClientRole::Instructor(InstructorRoleState {
             pending_scenario,
             scenario,
@@ -1343,35 +1369,6 @@ impl WorkspaceState {
 
     fn set_stream(&mut self, state: StreamState) {
         self.stream = state;
-        if self.session.is_none() {
-            self.update_summary();
-        }
-    }
-
-    fn update_summary(&mut self) {
-        let summary = session_summary(self.session.as_deref(), self.stream);
-        self.summary = match self.admitted_student() {
-            Some(admission) => {
-                if let Some(pos) = self
-                    .session
-                    .as_deref()
-                    .and_then(|session| session.state.student_position.as_ref())
-                    .filter(|pos| pos.position_callsign.is_some())
-                {
-                    let callsign = pos
-                        .position_callsign
-                        .as_ref()
-                        .map_or("", AtcCallsign::as_str);
-                    match pos.frequency_mhz.as_deref().filter(|freq| !freq.is_empty()) {
-                        Some(freq) => format!("STUDENT · {callsign} · {freq} · {summary}").into(),
-                        None => format!("STUDENT · {callsign} · {summary}").into(),
-                    }
-                } else {
-                    format!("Joined as Student · {} · {summary}", admission.sector_name).into()
-                }
-            }
-            None => summary,
-        };
     }
 
     fn server_event(&mut self, event: ServerEvent, transition: &mut Transition) {
@@ -1389,7 +1386,6 @@ impl WorkspaceState {
                 }
                 self.session = Some(Arc::new(CachedSession::from_snapshot(*snapshot)));
                 self.sync_student_position_state(transition);
-                self.update_summary();
                 if let Some(icao) = airport {
                     if let Some((_, sector)) = &self.sector {
                         if let Some((index, _)) = sector.find_airport(&icao) {
@@ -1445,9 +1441,7 @@ impl WorkspaceState {
                     return;
                 };
                 let session = Arc::make_mut(session);
-                let count = session.state.aircraft.len();
                 transition.changed = session.apply_event(&other);
-                let mut refresh_summary = count != session.state.aircraft.len();
                 if transition.changed {
                     match &other {
                         ServerEvent::SessionUpdated(payload) => {
@@ -1465,7 +1459,6 @@ impl WorkspaceState {
                             }
                             if payload.student_position.is_some() {
                                 self.sync_student_position_state(transition);
-                                refresh_summary = true;
                             }
                         }
                         ServerEvent::AircraftUpdated(payload) => {
@@ -1493,9 +1486,6 @@ impl WorkspaceState {
                         }
                         _ => {}
                     }
-                }
-                if refresh_summary {
-                    self.update_summary();
                 }
             }
         }
@@ -1930,6 +1920,14 @@ impl WorkspaceState {
                                     }
                                 }
                             }
+                            StudentMenuOutcome::OpenFlightPlan => {
+                                if had_map_editor {
+                                    transition.push(WorkspaceEffect::CloseListCellInput);
+                                    transition.push(WorkspaceEffect::FocusWorkspace);
+                                }
+                                self.flight_plan_open = true;
+                                transition.changed = true;
+                            }
                             StudentMenuOutcome::DispatchCommand(command) => {
                                 if had_map_editor {
                                     transition.push(WorkspaceEffect::CloseListCellInput);
@@ -1987,8 +1985,17 @@ impl WorkspaceState {
                 let outcome =
                     interaction.choose_menu_action(action, selected, in_session, emulated_neighbors);
                 transition.changed = !matches!(outcome, ContextMenuOutcome::Ignored);
-                if let ContextMenuOutcome::DispatchCommand(command) = outcome {
-                    transition.push(WorkspaceEffect::SendTrainerCommand(Box::new(command)));
+                match outcome {
+                    ContextMenuOutcome::DispatchCommand(command) => {
+                        transition.push(WorkspaceEffect::SendTrainerCommand(Box::new(command)));
+                    }
+                    ContextMenuOutcome::OpenFlightPlan => {
+                        self.flight_plan_open = true;
+                    }
+                    ContextMenuOutcome::Ignored
+                    | ContextMenuOutcome::Dismissed
+                    | ContextMenuOutcome::SubmenuToggled
+                    | ContextMenuOutcome::ModeChanged => {}
                 }
             }
             Intent::ControlPanelAction(action) => {
