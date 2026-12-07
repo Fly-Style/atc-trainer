@@ -16,7 +16,7 @@ pub(crate) fn pushback_headings(anchor: &Anchor) -> impl Iterator<Item = u16> + 
         .iter()
         .filter_map(|capability| match *capability {
             AnchorCapability::PushbackFacing(heading) => Some(heading),
-            AnchorCapability::Taxi => None,
+            AnchorCapability::Taxi | AnchorCapability::Tora | AnchorCapability::Tdz => None,
         })
 }
 
@@ -557,6 +557,47 @@ mod tests {
         assert_eq!(
             map_anchor_at(&anchors, project, cursor, map, AnchorFilter::TaxiOnly),
             Some(1)
+        );
+    }
+
+    #[test]
+    fn runway_tdz_and_tora_capabilities_respect_taxi_and_pushback_filters() {
+        let tdz_only = Anchor {
+            id: "RWY-36R-TDZ".into(),
+            lat_deg: 0.0,
+            lon_deg: 0.0,
+            position: [20.0, 20.0],
+            speed_class: AnchorSpeedClass::Main,
+            capabilities: vec![AnchorCapability::Tdz],
+        };
+        let tora_taxi = Anchor {
+            id: "RWY-36R-TORA".into(),
+            lat_deg: 0.0,
+            lon_deg: 0.0,
+            position: [26.0, 20.0],
+            speed_class: AnchorSpeedClass::Main,
+            capabilities: vec![AnchorCapability::Taxi, AnchorCapability::Tora],
+        };
+        assert!(!supports_taxi(&tdz_only));
+        assert!(!supports_pushback(&tdz_only));
+        assert!(supports_taxi(&tora_taxi));
+        assert!(!supports_pushback(&tora_taxi));
+
+        let map = Bounds::new(point(px(0.0), px(0.0)), size(px(100.0), px(100.0)));
+        let anchors = [tdz_only, tora_taxi];
+        let project = |pos| crate::core::camera::pixel_point(gpui::Point::default(), pos);
+        let cursor = point(px(20.0), px(20.0));
+        assert_eq!(
+            map_anchor_at(&anchors, project, cursor, map, AnchorFilter::All),
+            Some(0)
+        );
+        assert_eq!(
+            map_anchor_at(&anchors, project, cursor, map, AnchorFilter::TaxiOnly),
+            Some(1)
+        );
+        assert_eq!(
+            map_anchor_at(&anchors, project, cursor, map, AnchorFilter::PushbackOnly),
+            None
         );
     }
 }

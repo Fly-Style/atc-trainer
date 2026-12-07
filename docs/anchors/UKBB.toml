@@ -1694,3 +1694,62 @@ id = "HOLD-MAIN-TWY-2-02"
 lat = 50.3367955556
 lon = 30.8838963889
 speed_class = "main"
+
+
+# Runway transition anchors (TORA at thresholds, TDZ at +300 m aiming points from ukbu.rwy)
+
+[[anchors]]
+id = "RWY-18L-TORA"
+lat = 50.3605388889
+lon = 30.9064722222
+speed_class = "main"
+capabilities = ["TAXI", "TORA"]
+
+[[anchors]]
+id = "RWY-18L-TDZ"
+lat = 50.3578438847
+lon = 30.9062742287
+speed_class = "main"
+capabilities = ["TDZ"]
+
+[[anchors]]
+id = "RWY-36R-TORA"
+lat = 50.3246194444
+lon = 30.9038333333
+speed_class = "main"
+capabilities = ["TAXI", "TORA"]
+
+[[anchors]]
+id = "RWY-36R-TDZ"
+lat = 50.3273144486
+lon = 30.9040313268
+speed_class = "main"
+capabilities = ["TDZ"]
+
+[[anchors]]
+id = "RWY-18R-TORA"
+lat = 50.3521333333
+lon = 30.8815916667
+speed_class = "main"
+capabilities = ["TAXI", "TORA"]
+
+[[anchors]]
+id = "RWY-18R-TDZ"
+lat = 50.3494382437
+lon = 30.8813965740
+speed_class = "main"
+capabilities = ["TDZ"]
+
+[[anchors]]
+id = "RWY-36L-TORA"
+lat = 50.3207055556
+lon = 30.8793166667
+speed_class = "main"
+capabilities = ["TAXI", "TORA"]
+
+[[anchors]]
+id = "RWY-36L-TDZ"
+lat = 50.3234006452
+lon = 30.8795117593
+speed_class = "main"
+capabilities = ["TDZ"]

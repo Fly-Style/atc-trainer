@@ -58,6 +58,81 @@ fn ground_catalog_is_optional_and_roundtrips_with_heading_capabilities() {
 }
 
 #[test]
+fn tora_and_tdz_capabilities_roundtrip_and_coexist_with_taxi_and_pushback() {
+    let request = assert_wire_roundtrip::<CreateSessionRequest>(json!({
+        "name": "Tower",
+        "sector_id": null,
+        "sector_name": null,
+        "airport_icao": "UKBB",
+        "active_runway": "36R",
+        "metar": null,
+        "initial_aircraft": [],
+        "ground_anchors": [
+            {
+                "id": "RWY-36R-TORA",
+                "lat_deg": 50.3246194444,
+                "lon_deg": 30.9038333333,
+                "speed_class": "main",
+                "capabilities": [
+                    {"kind": "taxi"},
+                    {"kind": "tora"}
+                ]
+            },
+            {
+                "id": "RWY-36R-TDZ",
+                "lat_deg": 50.3273144486,
+                "lon_deg": 30.9040313268,
+                "speed_class": "main",
+                "capabilities": [
+                    {"kind": "tdz"}
+                ]
+            },
+            {
+                "id": "MULTI",
+                "lat_deg": 50.33,
+                "lon_deg": 30.90,
+                "speed_class": "standard",
+                "capabilities": [
+                    {"kind": "taxi"},
+                    {"kind": "pushback_facing", "facing_deg": 180},
+                    {"kind": "tora"},
+                    {"kind": "tdz"}
+                ]
+            }
+        ]
+    }));
+    assert_eq!(
+        request.ground_anchors[0].capabilities,
+        [AnchorCapability::Taxi, AnchorCapability::Tora]
+    );
+    assert_eq!(
+        request.ground_anchors[1].capabilities,
+        [AnchorCapability::Tdz]
+    );
+    assert_eq!(
+        request.ground_anchors[2].capabilities,
+        [
+            AnchorCapability::Taxi,
+            AnchorCapability::PushbackFacing(180),
+            AnchorCapability::Tora,
+            AnchorCapability::Tdz,
+        ]
+    );
+    for invalid in [
+        json!({"kind": "TORA"}),
+        json!({"kind": "TDZ"}),
+        json!({"kind": "tora_36r"}),
+        json!({"kind": "tora", "facing_deg": 90}),
+        json!({"kind": "tdz", "facing_deg": 90}),
+    ] {
+        assert!(
+            serde_json::from_value::<AnchorCapability>(invalid.clone()).is_err(),
+            "expected invalid capability payload to fail: {invalid}"
+        );
+    }
+}
+
+#[test]
 fn ground_state_and_routes_roundtrip_as_physical_state() {
     for (state, name) in [
         (GroundState::New, "new"),

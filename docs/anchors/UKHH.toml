@@ -537,3 +537,34 @@ lon = 36.3066504167
 id = "HOLD-D"
 lat = 49.9271540278
 lon = 36.2805084722
+
+
+# Runway transition anchors (TORA at thresholds, TDZ at +300 m aiming points from ukbu.rwy)
+
+[[anchors]]
+id = "RWY-07-TORA"
+lat = 49.9254500000
+lon = 36.2734888889
+speed_class = "main"
+capabilities = ["TAXI", "TORA"]
+
+[[anchors]]
+id = "RWY-07-TDZ"
+lat = 49.9257917484
+lon = 36.2776460480
+speed_class = "main"
+capabilities = ["TDZ"]
+
+[[anchors]]
+id = "RWY-25-TORA"
+lat = 49.9282888889
+lon = 36.3080222222
+speed_class = "main"
+capabilities = ["TAXI", "TORA"]
+
+[[anchors]]
+id = "RWY-25-TDZ"
+lat = 49.9279471405
+lon = 36.3038650631
+speed_class = "main"
+capabilities = ["TDZ"]

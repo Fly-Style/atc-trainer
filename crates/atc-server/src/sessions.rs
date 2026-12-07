@@ -419,7 +419,7 @@ fn normalize_atc_positions(positions: Vec<AtcPosition>) -> Result<Vec<AtcPositio
 
 fn validate_catalog(anchors: &[GroundAnchor]) -> Result<(), AppError> {
     let mut ids = HashSet::with_capacity(anchors.len());
-    let mut headings = HashSet::new();
+    let mut seen_capabilities = HashSet::new();
     for anchor in anchors {
         let id = anchor.id.as_str();
         if id.is_empty()
@@ -436,12 +436,16 @@ fn validate_catalog(anchors: &[GroundAnchor]) -> Result<(), AppError> {
                 "Invalid position or missing capabilities for anchor {id}"
             )));
         }
-        headings.clear();
-        for capability in &anchor.capabilities {
-            if matches!(capability, AnchorCapability::PushbackFacing(heading) if *heading >= 360 || !headings.insert(*heading))
-            {
+        seen_capabilities.clear();
+        for &capability in &anchor.capabilities {
+            if matches!(capability, AnchorCapability::PushbackFacing(heading) if heading >= 360) {
                 return Err(AppError::BadRequest(format!(
-                    "Invalid or duplicate pushback heading on anchor {id}"
+                    "Invalid pushback heading on anchor {id}"
+                )));
+            }
+            if !seen_capabilities.insert(capability) {
+                return Err(AppError::BadRequest(format!(
+                    "Duplicate capability {capability:?} on anchor {id}"
                 )));
             }
         }
