@@ -6,7 +6,7 @@ use std::{
 use atc_shared::ids::AircraftId;
 use gpui::{
     div, prelude::*, rgb, Bounds, Context, Entity, FocusHandle, KeyDownEvent, MouseButton, Pixels,
-    Point, ScrollHandle, Task, Window,
+    Point, ScrollHandle, Subscription, Task, Window,
 };
 
 use crate::{
@@ -40,6 +40,7 @@ pub(super) struct WorkspaceController {
     pub(super) airport_scroll: ScrollHandle,
     pub(super) join_inputs: Option<JoinFormInputs>,
     pub(super) list_cell_input: Option<Entity<TextInput>>,
+    pub(super) atc_filter_input: Option<(Entity<TextInput>, Subscription)>,
     canvas_bounds: Rc<Cell<Bounds<Pixels>>>,
     pub(super) traffic_layout: Rc<RefCell<TrafficLayout>>,
     map_press: Option<MapPress>,
@@ -64,6 +65,7 @@ impl WorkspaceController {
             airport_scroll: ScrollHandle::new(),
             join_inputs: None,
             list_cell_input: None,
+            atc_filter_input: None,
             canvas_bounds: Rc::default(),
             traffic_layout: Rc::default(),
             map_press: None,
@@ -114,6 +116,18 @@ impl WorkspaceController {
             UiEvent::ClearRoute => Intent::ClearRoute,
             UiEvent::CloseControlPanel => Intent::SelectAircraft(None),
             UiEvent::ControlPanelAction(action) => Intent::ControlPanelAction(action),
+            UiEvent::ToggleAtcNeighbors => Intent::ToggleAtcNeighbors,
+            UiEvent::DismissAtcNeighbors => Intent::DismissAtcNeighbors,
+            UiEvent::ToggleEmulatedNeighbor(callsign) => Intent::ToggleEmulatedNeighbor(callsign),
+            UiEvent::ToggleTransfersHud => Intent::ToggleTransfersHud,
+            UiEvent::CloseTransfersHud => Intent::CloseTransfersHud,
+            UiEvent::TransferHudAction {
+                aircraft_id,
+                action,
+            } => Intent::TransferHudAction {
+                aircraft_id,
+                action,
+            },
             UiEvent::ToggleRunwayPicker => Intent::ToggleRunwayPicker,
             UiEvent::DismissRunwayPicker => Intent::DismissRunwayPicker,
             UiEvent::ToggleActiveRunway { runway, kind } => {
@@ -463,6 +477,7 @@ impl Render for WorkspaceController {
                 scroll: &self.airport_scroll,
                 join_inputs: self.join_inputs.as_ref(),
                 list_cell_input: self.list_cell_input.as_ref(),
+                atc_filter_input: self.atc_filter_input.as_ref().map(|(input, _)| input),
                 canvas_bounds: Rc::clone(&self.canvas_bounds),
                 traffic_layout: Rc::clone(&self.traffic_layout),
                 owner: cx.entity_id(),

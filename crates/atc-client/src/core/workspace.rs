@@ -29,7 +29,11 @@ use super::{
     session::{matches_sector, session_summary, CachedSession, StreamState},
     student_menu::{StudentMenuAction, StudentMenuOutcome},
     traffic::TrafficSource,
-    transfers::{effective_atc_positions, preselect_login_position},
+    transfers::{
+        atc_neighbors_filter_placeholder, command_for_transfer_hud_action,
+        effective_atc_positions, preselect_login_position, toggle_emulated_neighbor,
+        TransferHudAction,
+    },
     visibility::AircraftVisibilityPolicy,
 };
 use crate::sector::{Airport, Sector, SidProcedure};
@@ -174,6 +178,16 @@ pub enum WorkspaceIntent {
     ChooseAircraftMenuAction(MenuAction),
     ChooseStudentMenuAction(StudentMenuAction),
     ControlPanelAction(ControlPanelAction),
+    ToggleAtcNeighbors,
+    DismissAtcNeighbors,
+    SetAtcNeighborsFilter(String),
+    ToggleEmulatedNeighbor(AtcCallsign),
+    ToggleTransfersHud,
+    CloseTransfersHud,
+    TransferHudAction {
+        aircraft_id: AircraftId,
+        action: TransferHudAction,
+    },
     ToggleRunwayPicker,
     DismissRunwayPicker,
     ToggleActiveRunway {
@@ -224,6 +238,10 @@ pub enum WorkspaceEffect {
     },
     SubmitListCellInput,
     CloseListCellInput,
+    OpenAtcNeighborsFilter {
+        placeholder: SharedString,
+    },
+    CloseAtcNeighborsFilter,
     FocusWorkspace,
 }
 
@@ -677,6 +695,102 @@ impl WorkspaceState {
             Intent::ClearListCellValue => {
                 self.submit_list_cell_input("", &mut transition);
             }
+            Intent::ToggleAtcNeighbors => {
+                if let Some(session) = self.session.as_deref() {
+                    let catalog_len = effective_atc_positions(
+                        &session.state.atc_positions,
+                        session.state.airport_icao.as_deref(),
+                    )
+                    .len();
+                    if let Some(instructor) = self.role.instructor_mut() {
+                        instructor.atc_neighbors_open = !instructor.atc_neighbors_open;
+                        instructor.atc_neighbors_filter.clear();
+                        if instructor.atc_neighbors_open {
+                            transition.push(Effect::OpenAtcNeighborsFilter {
+                                placeholder: atc_neighbors_filter_placeholder(catalog_len),
+                            });
+                        } else {
+                            transition.push(Effect::CloseAtcNeighborsFilter);
+                            transition.push(Effect::FocusWorkspace);
+                        }
+                    }
+                }
+            }
+            Intent::DismissAtcNeighbors => {
+                if let Some(instructor) = self.role.instructor_mut() {
+                    if instructor.atc_neighbors_open {
+                        instructor.atc_neighbors_open = false;
+                        instructor.atc_neighbors_filter.clear();
+                        transition.push(Effect::CloseAtcNeighborsFilter);
+                        transition.push(Effect::FocusWorkspace);
+                    }
+                }
+            }
+            Intent::SetAtcNeighborsFilter(query) => {
+                if let Some(instructor) = self.role.instructor_mut() {
+                    if instructor.atc_neighbors_open && instructor.atc_neighbors_filter != query {
+                        instructor.atc_neighbors_filter = query;
+                        transition.changed = true;
+                    }
+                }
+            }
+            Intent::ToggleEmulatedNeighbor(callsign) => {
+                if self.role.instructor().is_some() {
+                    if let Some(session) = self.session.as_deref() {
+                        let student_callsign = session
+                            .state
+                            .student_position
+                            .as_ref()
+                            .and_then(|pos| pos.position_callsign.as_ref());
+                        if let Some(command) = toggle_emulated_neighbor(
+                            &session.state.emulated_neighbors,
+                            &session.state.atc_positions,
+                            session.state.airport_icao.as_deref(),
+                            student_callsign,
+                            &callsign,
+                        ) {
+                            transition.push(Effect::SendTrainerCommand(Box::new(command)));
+                        }
+                    }
+                }
+            }
+            Intent::ToggleTransfersHud => {
+                if self.session.is_some() {
+                    if let Some(instructor) = self.role.instructor_mut() {
+                        instructor.transfers_hud_open = !instructor.transfers_hud_open;
+                        transition.changed = true;
+                    }
+                }
+            }
+            Intent::CloseTransfersHud => {
+                if let Some(instructor) = self.role.instructor_mut() {
+                    if instructor.transfers_hud_open {
+                        instructor.transfers_hud_open = false;
+                        transition.changed = true;
+                    }
+                }
+            }
+            Intent::TransferHudAction {
+                aircraft_id,
+                action,
+            } => {
+                if self.role.instructor().is_some() {
+                    if let Some(command) = self
+                        .session
+                        .as_deref()
+                        .and_then(|session| {
+                            session
+                                .state
+                                .aircraft
+                                .iter()
+                                .find(|entry| entry.aircraft_id == aircraft_id)
+                        })
+                        .and_then(|aircraft| command_for_transfer_hud_action(aircraft, action))
+                    {
+                        transition.push(Effect::SendTrainerCommand(Box::new(command)));
+                    }
+                }
+            }
             Intent::Key(key, map) => return self.apply_key(key, map),
             command => self.interact(command, &mut transition),
         }
@@ -719,6 +833,11 @@ impl WorkspaceState {
                     instructor.scenario = None;
                     self.scenario_summary = None;
                     instructor.interaction = InstructorInteraction::default();
+                    if instructor.atc_neighbors_open {
+                        instructor.atc_neighbors_open = false;
+                        instructor.atc_neighbors_filter.clear();
+                        transition.push(WorkspaceEffect::CloseAtcNeighborsFilter);
+                    }
                 }
                 transition.push(WorkspaceEffect::ResetTrafficLayout);
                 self.select_airport(0, transition);
@@ -938,6 +1057,11 @@ impl WorkspaceState {
 
     fn open_join_form(&mut self, transition: &mut Transition) {
         if let Some(instructor) = self.role.instructor_mut() {
+            if instructor.atc_neighbors_open {
+                instructor.atc_neighbors_open = false;
+                instructor.atc_neighbors_filter.clear();
+                transition.push(WorkspaceEffect::CloseAtcNeighborsFilter);
+            }
             self.suspended_scenario = Some((
                 instructor.pending_scenario.take(),
                 instructor.scenario.take(),
@@ -1185,6 +1309,11 @@ impl WorkspaceState {
         self.set_stream(StreamState::Connecting);
         if let Some(instructor) = self.role.instructor_mut() {
             instructor.interaction = InstructorInteraction::default();
+            if instructor.atc_neighbors_open {
+                instructor.atc_neighbors_open = false;
+                instructor.atc_neighbors_filter.clear();
+                transition.push(WorkspaceEffect::CloseAtcNeighborsFilter);
+            }
         }
         transition.push(WorkspaceEffect::ResetTrafficLayout);
         transition.push(WorkspaceEffect::ConnectWebSocket(Box::new(
@@ -1306,13 +1435,16 @@ impl WorkspaceState {
                 if transition.changed {
                     match &other {
                         ServerEvent::SessionUpdated(payload) => {
-                            if payload
-                                .emulated_neighbors
-                                .as_ref()
-                                .is_some_and(Vec::is_empty)
-                            {
-                                if let Some(student) = self.role.student_interaction_mut() {
-                                    student.transfer_submenu_open = false;
+                            if let Some(neighbors) = payload.emulated_neighbors.as_ref() {
+                                if neighbors.is_empty() {
+                                    if let Some(student) = self.role.student_interaction_mut() {
+                                        student.transfer_submenu_open = false;
+                                    }
+                                }
+                                if neighbors.len() < 2 {
+                                    if let Some(instructor) = self.role.instructor_mut() {
+                                        instructor.interaction.transfer_submenu_open = false;
+                                    }
                                 }
                             }
                             if payload.student_position.is_some() {
@@ -1684,6 +1816,11 @@ impl WorkspaceState {
         let Some(instructor) = self.role.instructor_mut() else {
             return;
         };
+        let in_session = self.session.is_some();
+        let emulated_neighbors = self
+            .session
+            .as_deref()
+            .map_or(&[][..], |session| session.state.emulated_neighbors.as_slice());
         let aircraft = aircraft(self.session.as_deref(), instructor.scenario.as_deref());
         let find = |id: &AircraftId| aircraft.iter().find(|entry| &entry.aircraft_id == id);
         let selected = instructor
@@ -1704,25 +1841,40 @@ impl WorkspaceState {
                 if let Some(id) = aircraft_id.filter(|id| find(id).is_some()) {
                     interaction.select(Some(id));
                     interaction.menu_anchor = Some(anchor);
+                    interaction.transfer_submenu_open = false;
                     transition.push(WorkspaceEffect::FocusWorkspace);
                     transition.push(WorkspaceEffect::CancelPointerGesture);
                 }
             }
             Intent::DismissAircraftMenu => {
-                transition.changed = interaction.menu_anchor.take().is_some();
+                transition.changed = interaction.dismiss_menu();
             }
             Intent::ChooseAircraftMenuAction(action) => {
-                let outcome = interaction.choose_menu_action(action, selected);
+                let outcome =
+                    interaction.choose_menu_action(action, selected, in_session, emulated_neighbors);
                 transition.changed = !matches!(outcome, ContextMenuOutcome::Ignored);
                 if let ContextMenuOutcome::DispatchCommand(command) = outcome {
                     transition.push(WorkspaceEffect::SendTrainerCommand(Box::new(command)));
                 }
             }
             Intent::ControlPanelAction(action) => {
-                if let Some(command) =
-                    selected.and_then(|aircraft| control_panel::command_for_action(aircraft, action))
-                {
-                    transition.push(WorkspaceEffect::SendTrainerCommand(Box::new(command)));
+                let is_transfer_action = matches!(
+                    action,
+                    ControlPanelAction::AcceptOutboundTransfer
+                        | ControlPanelAction::RejectOutboundTransfer
+                        | ControlPanelAction::CancelInboundTransfer
+                        | ControlPanelAction::InitiateInboundTransfer(_)
+                );
+                if !is_transfer_action || in_session {
+                    if let Some(command) = selected.and_then(|aircraft| {
+                        control_panel::command_for_action_in_session(
+                            aircraft,
+                            action,
+                            emulated_neighbors,
+                        )
+                    }) {
+                        transition.push(WorkspaceEffect::SendTrainerCommand(Box::new(command)));
+                    }
                 }
             }
             Intent::ClickPushbackMap { hit_anchor }
@@ -1826,6 +1978,13 @@ impl WorkspaceState {
         }
         if matches!(key, KeyCommand::Escape) {
             if let Some(instructor) = self.role.instructor_mut() {
+                if instructor.atc_neighbors_open {
+                    instructor.atc_neighbors_open = false;
+                    instructor.atc_neighbors_filter.clear();
+                    transition.push(WorkspaceEffect::CloseAtcNeighborsFilter);
+                    transition.push(WorkspaceEffect::FocusWorkspace);
+                    return transition;
+                }
                 transition
                     .effects
                     .push(WorkspaceEffect::CancelPointerGesture);
@@ -1833,7 +1992,7 @@ impl WorkspaceState {
                 transition.changed = interaction.dismiss_pushback_target()
                     || interaction.cancel_pushback()
                     || interaction.cancel_route_picking()
-                    || interaction.menu_anchor.take().is_some()
+                    || interaction.dismiss_menu()
                     || interaction.select(None);
             } else if let Some(student) = self.role.student_interaction_mut() {
                 if student.active_cell_editor.take().is_some() {

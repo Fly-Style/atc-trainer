@@ -45,6 +45,9 @@ pub struct InstructorRoleState {
     pub hosting: HostingState,
     pub pending_scenario: Option<PathBuf>,
     pub scenario: Option<Arc<ResolvedScenario>>,
+    pub atc_neighbors_open: bool,
+    pub atc_neighbors_filter: String,
+    pub transfers_hud_open: bool,
 }
 
 #[derive(Debug, Default)]
@@ -233,10 +236,17 @@ pub struct InstructorInteraction {
     pub selected_aircraft: Option<AircraftId>,
     pub mode: InteractionMode,
     pub menu_anchor: Option<Point<Pixels>>,
+    pub transfer_submenu_open: bool,
     pub(crate) pending_route: Option<PendingRouteEdit>,
 }
 
 impl InstructorInteraction {
+    pub(crate) const fn dismiss_menu(&mut self) -> bool {
+        let changed = self.menu_anchor.take().is_some() || self.transfer_submenu_open;
+        self.transfer_submenu_open = false;
+        changed
+    }
+
     pub(crate) fn select(&mut self, aircraft: Option<AircraftId>) -> bool {
         if aircraft.is_some() && self.selected_aircraft == aircraft {
             return false;
@@ -244,6 +254,7 @@ impl InstructorInteraction {
         let changed = self.selected_aircraft != aircraft
             || self.mode != InteractionMode::Idle
             || self.menu_anchor.is_some()
+            || self.transfer_submenu_open
             || self.pending_route.is_some();
         *self = Self {
             selected_aircraft: aircraft,

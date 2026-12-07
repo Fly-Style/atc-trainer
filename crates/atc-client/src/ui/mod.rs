@@ -19,6 +19,7 @@ use crate::core::{
     runways::RunwayUse,
     student_menu::StudentMenuAction,
     traffic::TrafficLayout,
+    transfers::TransferHudAction,
     view_model::{ScreenViewModel, WorkspaceViewModel},
 };
 
@@ -69,6 +70,15 @@ pub(crate) enum UiEvent {
     ClearRoute,
     CloseControlPanel,
     ControlPanelAction(ControlPanelAction),
+    ToggleAtcNeighbors,
+    DismissAtcNeighbors,
+    ToggleEmulatedNeighbor(AtcCallsign),
+    ToggleTransfersHud,
+    CloseTransfersHud,
+    TransferHudAction {
+        aircraft_id: AircraftId,
+        action: TransferHudAction,
+    },
     DismissAircraftMenu,
     ChooseAircraftMenuAction(MenuAction),
     ChooseStudentMenuAction(StudentMenuAction),
@@ -139,6 +149,7 @@ pub(crate) struct WorkspaceWidgets<'a> {
     pub scroll: &'a ScrollHandle,
     pub join_inputs: Option<&'a JoinFormInputs>,
     pub list_cell_input: Option<&'a Entity<text_input::TextInput>>,
+    pub atc_filter_input: Option<&'a Entity<text_input::TextInput>>,
     pub canvas_bounds: Rc<Cell<Bounds<Pixels>>>,
     pub traffic_layout: Rc<RefCell<TrafficLayout>>,
     pub owner: EntityId,
@@ -165,7 +176,11 @@ pub(crate) fn render_workspace(
                 sidebar::render_sidebar(&sector.airports, props.selected, widgets.scroll, dispatch)
             });
             let status = props.status.as_ref().map(status_bar::render_status_bar);
-            root.child(toolbar::render_toolbar(&props.toolbar, dispatch))
+            root.child(toolbar::render_toolbar(
+                &props.toolbar,
+                widgets.atc_filter_input,
+                dispatch,
+            ))
                 .children(
                     props
                         .scenario

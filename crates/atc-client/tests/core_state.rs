@@ -1,11 +1,13 @@
 use atc_client::{
     core::{
         context_menu::MenuAction,
+        control_panel::ControlPanelAction,
         lists::{EditableListCell, ListFilter, TrafficListKind, ASSUME_TO_EDIT_HINT},
         role::{ClientRole, HostingState, InteractionMode, PendingOp, StudentRoleState},
         runways::RunwayUse,
         session::StreamState,
         student_menu::StudentMenuAction,
+        transfers::TransferHudAction,
         workspace::{
             FileKind, KeyCommand, Transition, WorkspaceConfig, WorkspaceEffect, WorkspaceIntent,
             WorkspaceState,
@@ -1601,6 +1603,165 @@ fn student_position_login_gates_workspace_and_student_menu_drives_transfers() {
                 cmd.as_ref(),
                 StudentCommand::CancelTransfer { aircraft_id }
                     if aircraft_id == &AircraftId::new("ac_out")
+            )
+    )));
+
+    // Student workspace strictly ignores all instructor neighbor/transfer intents.
+    for intent in [
+        WorkspaceIntent::ToggleAtcNeighbors,
+        WorkspaceIntent::ToggleEmulatedNeighbor(AtcCallsign::new("BBBB_DEL")),
+        WorkspaceIntent::ToggleTransfersHud,
+        WorkspaceIntent::TransferHudAction {
+            aircraft_id: AircraftId::new("ac_out"),
+            action: TransferHudAction::AcceptOutbound,
+        },
+        WorkspaceIntent::ControlPanelAction(ControlPanelAction::AcceptOutboundTransfer),
+    ] {
+        let ignored = workspace.apply(intent);
+        assert!(ignored.effects.is_empty());
+    }
+}
+
+#[test]
+fn instructor_emulated_neighbors_and_hybrid_transfers_drive_trainer_commands() {
+    let sector = sector_with_anchors(false);
+    let sector_id = sector.identity.sector_id.clone();
+
+    let mut workspace = WorkspaceState::new(WorkspaceConfig::default());
+    open_sector(&mut workspace, sector);
+
+    let mut ac_free = sample_aircraft("ac_free", 0.001, 0.001);
+    ac_free.physical.ground_state = GroundState::Arrived;
+    let mut ac_out = sample_aircraft("ac_out", 0.002, 0.002);
+    ac_out.student.label_control = LabelControlState::Assumed;
+    ac_out.student.pending_transfer = Some(atc_shared::aircraft::PendingTransfer::Outbound {
+        to_position: AtcCallsign::new("BBBB_TWR"),
+    });
+    let mut ac_in = sample_aircraft("ac_in", 0.003, 0.003);
+    ac_in.student.pending_transfer = Some(atc_shared::aircraft::PendingTransfer::Inbound {
+        from_position: AtcCallsign::new("BBBB_DEL"),
+    });
+
+    let mut snapshot = empty_snapshot();
+    snapshot.sector_id = sector_id;
+    snapshot.airport_icao = Some("BBBB".into());
+    snapshot.atc_positions = vec![
+        atc_shared::session::AtcPosition {
+            callsign: AtcCallsign::new("BBBB_DEL"),
+            frequency_mhz: "130.275".into(),
+        },
+        atc_shared::session::AtcPosition {
+            callsign: AtcCallsign::new("BBBB_GND"),
+            frequency_mhz: "118.050".into(),
+        },
+        atc_shared::session::AtcPosition {
+            callsign: AtcCallsign::new("BBBB_TWR"),
+            frequency_mhz: "119.300".into(),
+        },
+    ];
+    snapshot.emulated_neighbors = vec![
+        AtcCallsign::new("BBBB_DEL"),
+        AtcCallsign::new("BBBB_TWR"),
+    ];
+    snapshot.student_position = Some(atc_shared::session::StudentPosition {
+        position_id: PositionId::new("pos_1"),
+        position_type: StudentPositionType::Gnd,
+        position_callsign: Some(AtcCallsign::new("BBBB_GND")),
+        frequency_mhz: Some("118.050".into()),
+        occupied: true,
+        connection_state: atc_shared::session::ConnectionState::Connected,
+    });
+    snapshot.aircraft = vec![ac_free, ac_out, ac_in];
+
+    workspace.apply(WorkspaceIntent::ServerEventReceived(Box::new(
+        ServerEvent::SessionState(Box::new(snapshot)),
+    )));
+
+    // Student's active position cannot be toggled online; active neighbors toggle cleanly.
+    assert!(workspace
+        .apply(WorkspaceIntent::ToggleEmulatedNeighbor(AtcCallsign::new(
+            "BBBB_GND"
+        )))
+        .effects
+        .is_empty());
+    let remove_del = workspace.apply(WorkspaceIntent::ToggleEmulatedNeighbor(AtcCallsign::new(
+        "BBBB_DEL",
+    )));
+    assert!(remove_del.effects.iter().any(|e| matches!(
+        e,
+        WorkspaceEffect::SendTrainerCommand(cmd)
+            if matches!(
+                cmd.as_ref(),
+                TrainerCommand::SetEmulatedNeighbors { positions }
+                    if positions == &[AtcCallsign::new("BBBB_TWR")]
+            )
+    )));
+
+    // Right-click menu with 2 online neighbors toggles submenu and initiates inbound transfer.
+    workspace.apply(WorkspaceIntent::OpenAircraftMenu {
+        aircraft_id: Some(AircraftId::new("ac_free")),
+        anchor: point(px(100.0), px(100.0)),
+    });
+    let sub = workspace.apply(WorkspaceIntent::ChooseAircraftMenuAction(
+        MenuAction::ToggleTransferSubmenu,
+    ));
+    assert!(sub.changed && sub.effects.is_empty());
+    let init = workspace.apply(WorkspaceIntent::ChooseAircraftMenuAction(
+        MenuAction::InitiateInboundTransfer(AtcCallsign::new("BBBB_TWR")),
+    ));
+    assert!(init.effects.iter().any(|e| matches!(
+        e,
+        WorkspaceEffect::SendTrainerCommand(cmd)
+            if matches!(
+                cmd.as_ref(),
+                TrainerCommand::InitiateInboundTransfer { aircraft_id, from_position }
+                    if aircraft_id == &AircraftId::new("ac_free")
+                        && from_position.as_str() == "BBBB_TWR"
+            )
+    )));
+
+    // Control panel bar dispatches AcceptOutboundTransfer on selected outbound aircraft.
+    workspace.apply(WorkspaceIntent::SelectAircraft(Some(AircraftId::new(
+        "ac_out",
+    ))));
+    let accept_panel = workspace.apply(WorkspaceIntent::ControlPanelAction(
+        ControlPanelAction::AcceptOutboundTransfer,
+    ));
+    assert!(accept_panel.effects.iter().any(|e| matches!(
+        e,
+        WorkspaceEffect::SendTrainerCommand(cmd)
+            if matches!(
+                cmd.as_ref(),
+                TrainerCommand::AcceptOutboundTransfer { aircraft_id }
+                    if aircraft_id == &AircraftId::new("ac_out")
+            )
+    )));
+
+    // TRANSFERS HUD dispatches 1-click RejectOutbound and CancelInbound regardless of selection.
+    let reject_hud = workspace.apply(WorkspaceIntent::TransferHudAction {
+        aircraft_id: AircraftId::new("ac_out"),
+        action: TransferHudAction::RejectOutbound,
+    });
+    assert!(reject_hud.effects.iter().any(|e| matches!(
+        e,
+        WorkspaceEffect::SendTrainerCommand(cmd)
+            if matches!(
+                cmd.as_ref(),
+                TrainerCommand::RejectOutboundTransfer { aircraft_id }
+                    if aircraft_id == &AircraftId::new("ac_out")
+            )
+    )));
+    let cancel_hud = workspace.apply(WorkspaceIntent::TransferHudAction {
+        aircraft_id: AircraftId::new("ac_in"),
+        action: TransferHudAction::CancelInbound,
+    });
+    assert!(cancel_hud.effects.iter().any(|e| matches!(
+        e,
+        WorkspaceEffect::SendTrainerCommand(cmd)
+            if matches!(
+                cmd.as_ref(),
+                TrainerCommand::CancelInboundTransfer { aircraft_id }
+                    if aircraft_id == &AircraftId::new("ac_in")
             )
     )));
 }

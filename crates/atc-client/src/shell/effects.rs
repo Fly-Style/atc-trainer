@@ -158,6 +158,15 @@ impl WorkspaceController {
             }
             Effect::SubmitListCellInput => self.submit_list_cell_input(window, cx),
             Effect::CloseListCellInput => self.list_cell_input = None,
+            Effect::OpenAtcNeighborsFilter { placeholder } => {
+                let input = cx.new(|cx| TextInput::new(placeholder, cx));
+                let subscription = cx.observe(&input, |controller, input, cx| {
+                    let query = input.read(cx).value().to_owned();
+                    controller.dispatch(WorkspaceIntent::SetAtcNeighborsFilter(query), None, cx);
+                });
+                self.atc_filter_input = Some((input, subscription));
+            }
+            Effect::CloseAtcNeighborsFilter => self.atc_filter_input = None,
             Effect::FocusWorkspace => {
                 if let Some(window) = window {
                     self.focus.focus(window);

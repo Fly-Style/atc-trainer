@@ -13,7 +13,7 @@ use super::theme::{BORDER, MUTED, TEXT};
 
 pub(crate) struct TextInput {
     focus: FocusHandle,
-    placeholder: &'static str,
+    placeholder: SharedString,
     value: String,
     anchor: usize,
     cursor: usize,
@@ -22,12 +22,12 @@ pub(crate) struct TextInput {
 }
 
 impl TextInput {
-    pub(crate) fn new(placeholder: &'static str, cx: &Context<Self>) -> Self {
+    pub(crate) fn new(placeholder: impl Into<SharedString>, cx: &Context<Self>) -> Self {
         Self::with_value(placeholder, String::new(), cx)
     }
 
     pub(crate) fn with_value(
-        placeholder: &'static str,
+        placeholder: impl Into<SharedString>,
         initial_value: impl Into<String>,
         cx: &Context<Self>,
     ) -> Self {
@@ -35,7 +35,7 @@ impl TextInput {
         let cursor = value.len();
         Self {
             focus: cx.focus_handle().tab_stop(true),
-            placeholder,
+            placeholder: placeholder.into(),
             value,
             anchor: 0,
             cursor,
@@ -297,7 +297,7 @@ impl Render for TextInput {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let empty = self.value.is_empty();
         let display: SharedString = if empty {
-            self.placeholder.into()
+            self.placeholder.clone()
         } else {
             self.value.clone().into()
         };
@@ -355,7 +355,7 @@ impl Render for TextInput {
         .h(px(20.));
 
         div()
-            .id(self.placeholder)
+            .id(self.placeholder.clone())
             .track_focus(&self.focus)
             .cursor(CursorStyle::IBeam)
             .on_key_down(cx.listener(Self::on_key_down))

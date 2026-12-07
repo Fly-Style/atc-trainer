@@ -3,18 +3,24 @@ use super::{
     role::{InstructorInteraction, InteractionMode},
 };
 use atc_shared::{
-    aircraft::{AircraftState, PhysicalAircraftState},
+    aircraft::{
+        AircraftState, LabelControlState, PendingTransfer, PhysicalAircraftState,
+        StudentAircraftState,
+    },
+    ids::AtcCallsign,
     protocol::TrainerCommand,
+    session::AtcPosition,
     GroundState,
 };
 use gpui::{point, px, size, Bounds, Pixels, Point, SharedString, Size};
 
 const MENU_WIDTH: Pixels = px(202.0);
+const TRANSFER_MENU_WIDTH: Pixels = px(244.0);
 pub(crate) const HEADER_HEIGHT: Pixels = px(28.0);
 pub(crate) const ROW_HEIGHT: Pixels = px(28.0);
 const CURSOR_GAP: Pixels = px(8.0);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MenuAction {
     ClearanceReceived,
     Pushback { with_startup: bool },
@@ -24,9 +30,14 @@ pub enum MenuAction {
     Stop,
     MarkDepReady,
     Shutdown,
+    ToggleTransferSubmenu,
+    InitiateInboundTransfer(AtcCallsign),
+    CancelInboundTransfer,
+    AcceptOutboundTransfer,
+    RejectOutboundTransfer,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(crate) struct MenuRow {
     pub label: &'static str,
     pub action: Option<MenuAction>,
@@ -46,6 +57,27 @@ impl MenuRow {
             action: enabled.then_some(action),
         }
     }
+}
+
+/// Visual tone hint for a row in the instructor aircraft context menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstructorMenuRowTone {
+    Normal,
+    AccentGreen,
+    AccentAmber,
+    AccentCyan,
+    Muted,
+}
+
+/// Read-only row in the instructor aircraft context menu.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstructorMenuRow {
+    pub label: SharedString,
+    pub detail: Option<SharedString>,
+    pub action: Option<MenuAction>,
+    pub tone: InstructorMenuRowTone,
+    pub indented: bool,
+    pub section_break: bool,
 }
 
 fn menu_rows(physical: &PhysicalAircraftState) -> [Option<MenuRow>; 4] {
@@ -167,27 +199,174 @@ pub(crate) const fn ground_state_label(state: GroundState) -> &'static str {
     }
 }
 
+/// Builds instructor transfer context-menu rows appended below Phase 3 ground actions in a live
+/// session.
+#[must_use]
+pub fn instructor_transfer_rows(
+    student: &StudentAircraftState,
+    emulated_neighbors: &[AtcCallsign],
+    atc_positions: &[AtcPosition],
+    transfer_submenu_open: bool,
+) -> Vec<InstructorMenuRow> {
+    let freq_for = |callsign: &AtcCallsign| {
+        atc_positions
+            .iter()
+            .find(|pos| pos.callsign.as_str().eq_ignore_ascii_case(callsign.as_str()))
+            .map(|pos| SharedString::from(pos.frequency_mhz.clone()))
+    };
+
+    match &student.pending_transfer {
+        Some(PendingTransfer::Outbound { to_position }) => vec![
+            InstructorMenuRow {
+                label: format!("Accept Transfer (→ {to_position})").into(),
+                detail: None,
+                indented: false,
+                section_break: false,
+                tone: InstructorMenuRowTone::AccentGreen,
+                action: Some(MenuAction::AcceptOutboundTransfer),
+            },
+            InstructorMenuRow {
+                label: SharedString::new_static("Reject Transfer"),
+                detail: None,
+                indented: false,
+                section_break: false,
+                tone: InstructorMenuRowTone::Normal,
+                action: Some(MenuAction::RejectOutboundTransfer),
+            },
+        ],
+        Some(PendingTransfer::Inbound { from_position }) => vec![InstructorMenuRow {
+            label: format!("Cancel Inbound Transfer (← {from_position})").into(),
+            detail: None,
+            indented: false,
+            section_break: false,
+            tone: InstructorMenuRowTone::AccentAmber,
+            action: Some(MenuAction::CancelInboundTransfer),
+        }],
+        None if student.label_control != LabelControlState::Assumed => match emulated_neighbors {
+            [] => vec![InstructorMenuRow {
+                label: SharedString::new_static("Transfer as ▸"),
+                detail: Some(SharedString::new_static("No online neighbors")),
+                indented: false,
+                section_break: false,
+                tone: InstructorMenuRowTone::Muted,
+                action: None,
+            }],
+            [single] => vec![InstructorMenuRow {
+                label: format!("Transfer as {single}").into(),
+                detail: freq_for(single),
+                indented: false,
+                section_break: false,
+                tone: InstructorMenuRowTone::AccentAmber,
+                action: Some(MenuAction::InitiateInboundTransfer(single.clone())),
+            }],
+            neighbors => {
+                let mut rows = Vec::with_capacity(
+                    1 + usize::from(transfer_submenu_open) * neighbors.len(),
+                );
+                rows.push(InstructorMenuRow {
+                    label: SharedString::new_static(if transfer_submenu_open {
+                        "Transfer as ▾"
+                    } else {
+                        "Transfer as ▸"
+                    }),
+                    detail: None,
+                    indented: false,
+                    section_break: false,
+                    tone: InstructorMenuRowTone::AccentAmber,
+                    action: Some(MenuAction::ToggleTransferSubmenu),
+                });
+                if transfer_submenu_open {
+                    for neighbor in neighbors {
+                        rows.push(InstructorMenuRow {
+                            label: format!("← {neighbor}").into(),
+                            detail: freq_for(neighbor),
+                            indented: true,
+                            section_break: false,
+                            tone: InstructorMenuRowTone::Normal,
+                            action: Some(MenuAction::InitiateInboundTransfer(neighbor.clone())),
+                        });
+                    }
+                }
+                rows
+            }
+        },
+        None => Vec::new(),
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct ContextMenuProps {
     pub bounds: Bounds<Pixels>,
     pub header: SharedString,
-    pub rows: [Option<MenuRow>; 4],
+    pub rows: Vec<InstructorMenuRow>,
 }
 
+#[cfg(test)]
 pub(crate) fn context_menu_props(
     interaction: &InstructorInteraction,
     aircraft: &AircraftState,
+    map: Bounds<Pixels>,
+) -> Option<ContextMenuProps> {
+    context_menu_props_for_session(interaction, aircraft, false, &[], &[], map)
+}
+
+pub(crate) fn context_menu_props_for_session(
+    interaction: &InstructorInteraction,
+    aircraft: &AircraftState,
+    in_session: bool,
+    emulated_neighbors: &[AtcCallsign],
+    atc_positions: &[AtcPosition],
     map: Bounds<Pixels>,
 ) -> Option<ContextMenuProps> {
     let cursor = interaction.menu_anchor?;
     if interaction.selected_aircraft.as_ref() != Some(&aircraft.aircraft_id) {
         return None;
     }
-    let rows = menu_rows(&aircraft.physical);
-    let count: f32 = rows.iter().flatten().map(|_| 1.0).sum();
+    let ground_rows = menu_rows(&aircraft.physical);
+    let transfer_rows = if in_session {
+        instructor_transfer_rows(
+            &aircraft.student,
+            emulated_neighbors,
+            atc_positions,
+            interaction.transfer_submenu_open,
+        )
+    } else {
+        Vec::new()
+    };
+    let has_transfers = !transfer_rows.is_empty();
+    let mut rows = Vec::with_capacity(4 + transfer_rows.len());
+    for row in ground_rows.into_iter().flatten() {
+        let tone = if row.action.is_some() {
+            InstructorMenuRowTone::Normal
+        } else {
+            InstructorMenuRowTone::Muted
+        };
+        rows.push(InstructorMenuRow {
+            label: SharedString::new_static(row.label),
+            detail: None,
+            indented: false,
+            section_break: false,
+            tone,
+            action: row.action,
+        });
+    }
+    for (index, mut row) in transfer_rows.into_iter().enumerate() {
+        if index == 0 && !rows.is_empty() {
+            row.section_break = true;
+        }
+        rows.push(row);
+    }
+
+    let count = f32::from(u16::try_from(rows.len()).unwrap_or(u16::MAX));
+    let width = if has_transfers {
+        TRANSFER_MENU_WIDTH
+    } else {
+        MENU_WIDTH
+    };
+    let extra = if has_transfers { px(3.0) } else { px(2.0) };
     let dimensions = size(
-        MENU_WIDTH.min(map.size.width),
-        (HEADER_HEIGHT + ROW_HEIGHT * count + px(2.0)).min(map.size.height),
+        width.min(map.size.width),
+        (HEADER_HEIGHT + ROW_HEIGHT * count + extra).min(map.size.height),
     );
     Some(ContextMenuProps {
         bounds: Bounds::new(popover_offset(cursor, map, dimensions), dimensions),
@@ -205,6 +384,7 @@ pub(crate) fn context_menu_props(
 pub enum ContextMenuOutcome {
     Ignored,
     Dismissed,
+    SubmenuToggled,
     ModeChanged,
     DispatchCommand(TrainerCommand),
 }
@@ -214,23 +394,111 @@ impl InstructorInteraction {
         &mut self,
         action: MenuAction,
         aircraft: Option<&AircraftState>,
+        in_session: bool,
+        emulated_neighbors: &[AtcCallsign],
     ) -> ContextMenuOutcome {
-        if self.menu_anchor.take().is_none() {
+        if self.menu_anchor.is_none() {
             return ContextMenuOutcome::Ignored;
         }
         let Some(aircraft) = aircraft
             .filter(|aircraft| self.selected_aircraft.as_ref() == Some(&aircraft.aircraft_id))
         else {
+            self.dismiss_menu();
             return ContextMenuOutcome::Dismissed;
         };
+
+        if matches!(action, MenuAction::ToggleTransferSubmenu) {
+            let can_toggle = in_session
+                && aircraft.student.label_control != LabelControlState::Assumed
+                && aircraft.student.pending_transfer.is_none()
+                && emulated_neighbors.len() >= 2;
+            if can_toggle {
+                self.transfer_submenu_open = !self.transfer_submenu_open;
+                return ContextMenuOutcome::SubmenuToggled;
+            }
+            self.transfer_submenu_open = false;
+            return ContextMenuOutcome::Dismissed;
+        }
+
+        self.dismiss_menu();
+        let aircraft_id = aircraft.aircraft_id.clone();
+
+        match action {
+            MenuAction::InitiateInboundTransfer(from_position) => {
+                if !in_session
+                    || aircraft.student.label_control == LabelControlState::Assumed
+                    || aircraft.student.pending_transfer.is_some()
+                {
+                    return ContextMenuOutcome::Dismissed;
+                }
+                let Some(canonical) = emulated_neighbors.iter().find(|neighbor| {
+                    neighbor
+                        .as_str()
+                        .eq_ignore_ascii_case(from_position.as_str())
+                }) else {
+                    return ContextMenuOutcome::Dismissed;
+                };
+                self.mode = InteractionMode::Idle;
+                return ContextMenuOutcome::DispatchCommand(
+                    TrainerCommand::InitiateInboundTransfer {
+                        aircraft_id,
+                        from_position: canonical.clone(),
+                    },
+                );
+            }
+            MenuAction::CancelInboundTransfer => {
+                if !in_session
+                    || !matches!(
+                        aircraft.student.pending_transfer,
+                        Some(PendingTransfer::Inbound { .. })
+                    )
+                {
+                    return ContextMenuOutcome::Dismissed;
+                }
+                self.mode = InteractionMode::Idle;
+                return ContextMenuOutcome::DispatchCommand(
+                    TrainerCommand::CancelInboundTransfer { aircraft_id },
+                );
+            }
+            MenuAction::AcceptOutboundTransfer => {
+                if !in_session
+                    || !matches!(
+                        aircraft.student.pending_transfer,
+                        Some(PendingTransfer::Outbound { .. })
+                    )
+                {
+                    return ContextMenuOutcome::Dismissed;
+                }
+                self.mode = InteractionMode::Idle;
+                return ContextMenuOutcome::DispatchCommand(
+                    TrainerCommand::AcceptOutboundTransfer { aircraft_id },
+                );
+            }
+            MenuAction::RejectOutboundTransfer => {
+                if !in_session
+                    || !matches!(
+                        aircraft.student.pending_transfer,
+                        Some(PendingTransfer::Outbound { .. })
+                    )
+                {
+                    return ContextMenuOutcome::Dismissed;
+                }
+                self.mode = InteractionMode::Idle;
+                return ContextMenuOutcome::DispatchCommand(
+                    TrainerCommand::RejectOutboundTransfer { aircraft_id },
+                );
+            }
+            MenuAction::ToggleTransferSubmenu => return ContextMenuOutcome::Dismissed,
+            _ => {}
+        }
+
         if !menu_rows(&aircraft.physical)
             .into_iter()
             .flatten()
-            .any(|row| row.action == Some(action))
+            .any(|row| row.action.as_ref() == Some(&action))
         {
             return ContextMenuOutcome::Dismissed;
         }
-        let aircraft_id = aircraft.aircraft_id.clone();
         let command = match action {
             MenuAction::Pushback { with_startup } => {
                 self.mode = InteractionMode::pick_pushback(with_startup);
@@ -246,6 +514,11 @@ impl InstructorInteraction {
             MenuAction::Stop => TrainerCommand::StopGroundAircraft { aircraft_id },
             MenuAction::MarkDepReady => TrainerCommand::MarkDepReady { aircraft_id },
             MenuAction::Shutdown => TrainerCommand::MarkShutdown { aircraft_id },
+            MenuAction::ToggleTransferSubmenu
+            | MenuAction::InitiateInboundTransfer(_)
+            | MenuAction::CancelInboundTransfer
+            | MenuAction::AcceptOutboundTransfer
+            | MenuAction::RejectOutboundTransfer => return ContextMenuOutcome::Dismissed,
         };
         self.mode = InteractionMode::Idle;
         ContextMenuOutcome::DispatchCommand(command)
@@ -410,5 +683,204 @@ mod tests {
             let actual = popover_offset(point(px(cursor.0), px(cursor.1)), map, menu);
             assert_eq!(actual, point(px(offset.0), px(offset.1)));
         }
+    }
+
+    #[test]
+    fn instructor_transfer_menu_handles_single_vs_multi_neighbors_and_pending_states() {
+        use super::{
+            context_menu_props_for_session, instructor_transfer_rows, ContextMenuOutcome, MenuAction,
+        };
+        use crate::core::role::InstructorInteraction;
+        use atc_shared::{
+            aircraft::{
+                AircraftOrigin, AircraftState, FlightPlan, FlightRuleType, LabelControlState,
+                PendingTransfer, StudentAircraftState, WakeTurbulenceCategory,
+            },
+            ids::{AircraftId, AtcCallsign},
+            protocol::TrainerCommand,
+            session::AtcPosition,
+        };
+
+        let sample_ac = |student: StudentAircraftState| AircraftState {
+            aircraft_id: AircraftId::new("ac_1"),
+            origin: AircraftOrigin::Scenario,
+            callsign: "AUI208".into(),
+            aircraft_type: "B77W".into(),
+            wake_turbulence: WakeTurbulenceCategory::Heavy,
+            flight_plan: FlightPlan {
+                flight_rules: FlightRuleType::Ifr,
+                departure_airfield: "EDDF".into(),
+                destination_airfield: "UKBB".into(),
+                alternate_airfield: None,
+                cruise_altitude_ft: Some(36_000),
+                route: String::new(),
+                remarks: String::new(),
+            },
+            physical: physical(GroundState::Arrived),
+            student,
+            draft_path: None,
+            active_path: None,
+            revision: 1,
+        };
+        let catalog = vec![
+            AtcPosition {
+                callsign: AtcCallsign::new("UKBB_DEL"),
+                frequency_mhz: "130.275".into(),
+            },
+            AtcPosition {
+                callsign: AtcCallsign::new("UKBB_1_TWR"),
+                frequency_mhz: "119.300".into(),
+            },
+        ];
+        let map = Bounds::new(point(px(0.), px(0.)), size(px(800.), px(600.)));
+
+        // 0 online neighbors -> disabled cue.
+        let free = sample_ac(StudentAircraftState::default());
+        let empty = instructor_transfer_rows(&free.student, &[], &catalog, false);
+        assert_eq!(empty.len(), 1);
+        assert_eq!(empty[0].label.as_ref(), "Transfer as ▸");
+        assert_eq!(
+            empty[0].detail.as_ref().map(AsRef::as_ref),
+            Some("No online neighbors")
+        );
+        assert!(empty[0].action.is_none());
+
+        // 1 online neighbor -> direct 1-click InitiateInboundTransfer.
+        let one_neighbor = vec![AtcCallsign::new("UKBB_1_TWR")];
+        let single = instructor_transfer_rows(&free.student, &one_neighbor, &catalog, false);
+        assert_eq!(single.len(), 1);
+        assert_eq!(single[0].label.as_ref(), "Transfer as UKBB_1_TWR");
+        assert_eq!(
+            single[0].action,
+            Some(MenuAction::InitiateInboundTransfer(AtcCallsign::new(
+                "UKBB_1_TWR"
+            )))
+        );
+
+        let mut interaction = InstructorInteraction {
+            selected_aircraft: Some(free.aircraft_id.clone()),
+            menu_anchor: Some(point(px(120.), px(120.))),
+            ..Default::default()
+        };
+        assert!(matches!(
+            interaction.choose_menu_action(
+                MenuAction::InitiateInboundTransfer(AtcCallsign::new("UKBB_1_TWR")),
+                Some(&free),
+                true,
+                &one_neighbor,
+            ),
+            ContextMenuOutcome::DispatchCommand(TrainerCommand::InitiateInboundTransfer {
+                aircraft_id,
+                from_position,
+            }) if aircraft_id == free.aircraft_id && from_position == AtcCallsign::new("UKBB_1_TWR")
+        ));
+
+        // >=2 online neighbors -> expandable submenu keeping menu open, then dispatches on click.
+        let two_neighbors = vec![
+            AtcCallsign::new("UKBB_1_TWR"),
+            AtcCallsign::new("UKBB_DEL"),
+        ];
+        interaction.menu_anchor = Some(point(px(120.), px(120.)));
+        assert!(matches!(
+            interaction.choose_menu_action(
+                MenuAction::ToggleTransferSubmenu,
+                Some(&free),
+                true,
+                &two_neighbors,
+            ),
+            ContextMenuOutcome::SubmenuToggled
+        ));
+        assert!(interaction.transfer_submenu_open);
+        assert!(interaction.menu_anchor.is_some());
+
+        let props = context_menu_props_for_session(
+            &interaction,
+            &free,
+            true,
+            &two_neighbors,
+            &catalog,
+            map,
+        )
+        .unwrap();
+        let indented: Vec<_> = props
+            .rows
+            .iter()
+            .filter(|row| row.indented)
+            .map(|row| (row.label.as_ref(), row.detail.as_ref().map(AsRef::as_ref)))
+            .collect();
+        assert_eq!(
+            indented,
+            vec![
+                ("← UKBB_1_TWR", Some("119.300")),
+                ("← UKBB_DEL", Some("130.275")),
+            ]
+        );
+        assert!(props.rows.iter().any(|row| row.section_break));
+
+        // Offline neighbor rejected cleanly.
+        assert!(matches!(
+            interaction.choose_menu_action(
+                MenuAction::InitiateInboundTransfer(AtcCallsign::new("UKBV_CTR")),
+                Some(&free),
+                true,
+                &two_neighbors,
+            ),
+            ContextMenuOutcome::Dismissed
+        ));
+
+        // PendingOutbound offers Accept / Reject.
+        let outbound = sample_ac(StudentAircraftState {
+            label_control: LabelControlState::Assumed,
+            pending_transfer: Some(PendingTransfer::Outbound {
+                to_position: AtcCallsign::new("UKBB_1_TWR"),
+            }),
+            ..Default::default()
+        });
+        let out_rows = instructor_transfer_rows(&outbound.student, &two_neighbors, &catalog, false);
+        assert_eq!(out_rows[0].label.as_ref(), "Accept Transfer (→ UKBB_1_TWR)");
+        assert_eq!(out_rows[0].action, Some(MenuAction::AcceptOutboundTransfer));
+        assert_eq!(out_rows[1].label.as_ref(), "Reject Transfer");
+        assert_eq!(out_rows[1].action, Some(MenuAction::RejectOutboundTransfer));
+        interaction.menu_anchor = Some(point(px(120.), px(120.)));
+        assert!(matches!(
+            interaction.choose_menu_action(
+                MenuAction::AcceptOutboundTransfer,
+                Some(&outbound),
+                true,
+                &two_neighbors,
+            ),
+            ContextMenuOutcome::DispatchCommand(TrainerCommand::AcceptOutboundTransfer { .. })
+        ));
+
+        // PendingInbound offers Cancel Inbound Transfer.
+        let inbound = sample_ac(StudentAircraftState {
+            label_control: LabelControlState::Free,
+            pending_transfer: Some(PendingTransfer::Inbound {
+                from_position: AtcCallsign::new("UKBB_DEL"),
+            }),
+            ..Default::default()
+        });
+        let in_rows = instructor_transfer_rows(&inbound.student, &two_neighbors, &catalog, false);
+        assert_eq!(
+            in_rows[0].label.as_ref(),
+            "Cancel Inbound Transfer (← UKBB_DEL)"
+        );
+        interaction.menu_anchor = Some(point(px(120.), px(120.)));
+        assert!(matches!(
+            interaction.choose_menu_action(
+                MenuAction::CancelInboundTransfer,
+                Some(&inbound),
+                true,
+                &two_neighbors,
+            ),
+            ContextMenuOutcome::DispatchCommand(TrainerCommand::CancelInboundTransfer { .. })
+        ));
+
+        // Assumed with no pending transfer appends no transfer rows.
+        let assumed = sample_ac(StudentAircraftState {
+            label_control: LabelControlState::Assumed,
+            ..Default::default()
+        });
+        assert!(instructor_transfer_rows(&assumed.student, &two_neighbors, &catalog, false).is_empty());
     }
 }

@@ -1,5 +1,5 @@
 use crate::core::{
-    context_menu::{ContextMenuProps, HEADER_HEIGHT, ROW_HEIGHT},
+    context_menu::{ContextMenuProps, InstructorMenuRowTone, HEADER_HEIGHT, ROW_HEIGHT},
     student_menu::{StudentMenuProps, StudentMenuRowTone},
     view_model::AircraftMenuProps,
 };
@@ -65,19 +65,43 @@ fn render_instructor_menu(
     dispatch: &UiDispatcher,
 ) -> gpui::Stateful<gpui::Div> {
     menu_shell(props.bounds, props.header.clone(), dispatch).children(
-        props.rows.iter().flatten().map(|row| {
+        props.rows.iter().enumerate().map(|(index, row)| {
+            let color = match row.tone {
+                InstructorMenuRowTone::Normal => TEXT,
+                InstructorMenuRowTone::AccentGreen => AIRCRAFT_SELECTED,
+                InstructorMenuRowTone::AccentAmber => ROUTE_AMBER,
+                InstructorMenuRowTone::AccentCyan => ANCHOR_MAIN,
+                InstructorMenuRowTone::Muted => MUTED,
+            };
             div()
-                .id(row.label)
+                .id(("instructor-menu-row", index))
                 .flex()
                 .items_center()
+                .justify_between()
+                .gap_2()
                 .h(ROW_HEIGHT)
                 .flex_shrink_0()
-                .px_3()
+                .when(row.section_break, |el| {
+                    el.border_t_1().border_color(rgb(BORDER))
+                })
+                .when(row.indented, |el| {
+                    el.pl(px(20.0)).pr_3().bg(rgb(LIST_ROW_HOVER))
+                })
+                .when(!row.indented, |el| el.px_3())
                 .text_sm()
-                .child(div().truncate().child(row.label))
-                .when(row.action.is_none(), |row| row.text_color(rgb(MUTED)))
-                .when_some(row.action, |row, action| {
-                    row.cursor_pointer()
+                .text_color(rgb(color))
+                .child(div().truncate().child(row.label.clone()))
+                .when_some(row.detail.as_ref(), |el, detail| {
+                    el.child(
+                        div()
+                            .flex_shrink_0()
+                            .text_xs()
+                            .text_color(rgb(MUTED))
+                            .child(detail.clone()),
+                    )
+                })
+                .when_some(row.action.clone(), |el, action| {
+                    el.cursor_pointer()
                         .hover(|style| style.bg(rgb(SELECTED)))
                         .on_click(dispatch.callback(UiEvent::ChooseAircraftMenuAction(action)))
                 })

@@ -21,6 +21,7 @@ use super::{
         control_panel::render_control_panel,
         pushback_picker::render_pushback_picker,
         traffic_lists::{render_arrivals_overlay, render_departures_overlay},
+        transfers_hud::render_transfers_hud,
     },
     theme::MUTED,
     UiDispatcher, UiEvent, WorkspaceWidgets,
@@ -166,6 +167,12 @@ pub(super) fn render_map_area(
                 .as_ref()
                 .map(|arr| render_arrivals_overlay(lists, arr, list_cell_input, dispatch))
         }))
+        .children(
+            props
+                .transfers_hud
+                .as_ref()
+                .map(|hud| render_transfers_hud(hud, dispatch)),
+        )
         .children(
             props
                 .control_panel
