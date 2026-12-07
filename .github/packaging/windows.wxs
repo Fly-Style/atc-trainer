@@ -17,14 +17,14 @@
     </Directory>
 
     <ComponentGroup Id="ProductComponents">
-      <Component Id="ApplicationFiles" Directory="INSTALLFOLDER" Guid="*" Win64="yes">
+      <Component Id="ApplicationFiles" Directory="INSTALLFOLDER" Guid="{F597F3DC-66B1-40BD-AA5F-0AA4E7B5EA2F}" Win64="yes">
         <File Id="ClientExe" Source="$(var.ProjectDir)\target\release\atc-client.exe" />
         <File Id="ServerExe" Source="$(var.ProjectDir)\target\release\atc-server.exe" />
         <File Id="ServerConfig" Source="$(var.ProjectDir)\server.toml" />
         <RegistryValue Root="HKCU" Key="Software\ATCTrainer" Name="InstallFolder" Type="integer" Value="1" KeyPath="yes" />
         <RemoveFolder Id="RemoveInstallFolder" Directory="INSTALLFOLDER" On="uninstall" />
       </Component>
-      <Component Id="DefaultScenario" Directory="ScenarioFolder" Guid="*" Win64="yes">
+      <Component Id="DefaultScenario" Directory="ScenarioFolder" Guid="{B5F6CDD5-658E-4118-A349-8DBEC3E273EC}" Win64="yes">
         <File Id="DefaultScenarioFile" Source="$(var.ProjectDir)\docs\scenario-gnd-36-medium.toml" />
         <RegistryValue Root="HKCU" Key="Software\ATCTrainer" Name="Scenario" Type="integer" Value="1" KeyPath="yes" />
         <RemoveFolder Id="RemoveScenarioFolder" Directory="ScenarioFolder" On="uninstall" />
