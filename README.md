@@ -39,6 +39,15 @@ Each phase maps to a GitHub **Epic** and builds incrementally through the five c
 
 ## Quick Start
 
+### Portable downloads
+
+- **Windows x64** — Extract `atc-trainer-windows-x64.zip` and open `atc-client.exe`.
+- **Linux x64** — Extract `atc-trainer-linux-x64.zip` and run `./atc-client` from the extracted folder. The build targets Ubuntu 24.04 desktop with a working Vulkan driver.
+
+Both archives include the standalone server. To start it, run `atc-server.exe` on Windows or `./atc-server` on Linux from the folder containing `server.toml`. To host a sample exercise, open a compatible local Aurora sector in the desktop app and choose a scenario from `docs/scenarios/`. The `docs/anchors/` files go beside the sector manifest as described below.
+
+### Build from source
+
 Requires the Rust toolchain pinned in [rust-toolchain.toml](rust-toolchain.toml) (`1.100.0`).
 
 ```bash
