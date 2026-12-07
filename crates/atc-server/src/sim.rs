@@ -1,3 +1,5 @@
+pub mod airborne;
+
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
@@ -7,10 +9,13 @@ use atc_shared::ground::{
     GroundState, PushbackPlan,
 };
 use atc_shared::ids::AircraftId;
+use atc_shared::performance::AircraftPerformance;
 use atc_shared::protocol::{AircraftEventPayload, ServerEvent};
 use atc_shared::session::SessionStatus;
 use tokio::task::JoinHandle;
 use tokio::time::{interval_at, Instant, MissedTickBehavior};
+
+pub use airborne::{step_airborne, AirborneMotion, AirborneTarget, TurnDirection};
 
 use crate::sessions::{lock_session, publish_session_events, SessionRecord};
 
@@ -75,6 +80,7 @@ enum ActiveMotion {
     Taxi(Box<TaxiRoute>),
     Pushback(Box<PushbackMotion>),
     FlightPath(Box<FlightPathMotion>),
+    Airborne(Box<AirborneMotion>),
 }
 
 impl AircraftMotion {
@@ -149,6 +155,15 @@ impl AircraftMotion {
         self.active = ActiveMotion::FlightPath(Box::new(FlightPathMotion::new(aircraft, path)));
     }
 
+    /// Start or update continuous airborne motion governed by `performance` and `target`.
+    pub fn set_airborne_target(
+        &mut self,
+        performance: AircraftPerformance,
+        target: AirborneTarget,
+    ) {
+        self.active = ActiveMotion::Airborne(Box::new(AirborneMotion::new(performance, target)));
+    }
+
     /// Request finite braking. Unvisited anchors remain available for resuming.
     pub fn request_stop(&mut self) {
         if let ActiveMotion::Taxi(route) = &mut self.active {
@@ -190,8 +205,14 @@ impl AircraftMotion {
         matches!(self.active, ActiveMotion::FlightPath(_))
     }
 
-    /// Advance pushback, taxiing, or an active `FlightPath` and report whether state changed.
-    /// Pass the other aircraft as observed at the start of the tick, excluding this aircraft.
+    #[must_use]
+    pub const fn is_airborne_active(&self) -> bool {
+        matches!(self.active, ActiveMotion::Airborne(_))
+    }
+
+    /// Advance pushback, taxiing, an active `FlightPath`, or continuous airborne motion and
+    /// report whether state changed. Pass the other aircraft as observed at the start of the
+    /// tick, excluding this aircraft.
     pub fn step(
         &mut self,
         aircraft: &mut PhysicalAircraftState,
@@ -209,6 +230,10 @@ impl AircraftMotion {
                 self.active = ActiveMotion::Idle;
             }
             return true;
+        }
+
+        if let ActiveMotion::Airborne(airborne) = &self.active {
+            return airborne.step(aircraft, dt_secs);
         }
 
         match aircraft.movement_mode {
@@ -261,7 +286,8 @@ impl AircraftMotion {
                     }
                     ActiveMotion::Idle
                     | ActiveMotion::Pushback(_)
-                    | ActiveMotion::FlightPath(_) => false,
+                    | ActiveMotion::FlightPath(_)
+                    | ActiveMotion::Airborne(_) => false,
                 };
                 if aircraft.movement_mode == MovementMode::Holding
                     && aircraft.active_ground_route.is_empty()
