@@ -16,8 +16,10 @@ wake_turbulence = "M"
 flight_rules = "ifr"
 departure_airfield = "UKBB"
 destination_airfield = "EGLL"
+alternate_airfield = "EGKK"
 cruise_altitude_ft = 36000
 route = "KEDUB L984 SUI"
+remarks = "PBN/A1B1C1D1L1O1S1"
 
 [aircraft.physical]
 ground_state = "new"
@@ -25,12 +27,14 @@ stand = "100"
 heading_deg = 180.0
 movement_mode = "parked"
 squawk_mode = "standby"
+squawk_code = "2000"
 
 [aircraft.student]
 label_control = "assumed"
 status = "cleared"
 assigned_runway = "36R"
 assigned_sid = "KEDUB1D"
+assigned_squawk = "4201"
 assigned_altitude_ft = 5000
 
 [[aircraft]]
@@ -79,8 +83,10 @@ squawk_mode = "standby"
 
 [aircraft.student]
 label_control = "transferred"
+transferred_to = "UKBB_1_TWR"
 status = "pushback"
 assigned_runway = "36R"
+scratchpad = "HP B 36R"
 
 [[aircraft]]
 aircraft_id = "ac_004"
@@ -119,6 +125,9 @@ wake_turbulence = "H"
 flight_rules = "ifr"
 departure_airfield = "EPWA"
 destination_airfield = "UKBB"
+cruise_altitude_ft = 35000
+route = "TOLPA M857 KEDUB"
+remarks = "REQ STAND 106"
 
 [aircraft.physical]
 ground_state = "arrived"
@@ -128,3 +137,39 @@ lon = 30.9012627778
 heading_deg = 270.0
 movement_mode = "holding"
 squawk_mode = "standby"
+squawk_code = "3142"
+
+[aircraft.student]
+label_control = "free"
+status = "none"
+assigned_runway = "36R"
+scratchpad = "STND 106"
+
+[[aircraft]]
+aircraft_id = "ac_006"
+callsign = "LOT751"
+aircraft_type = "B738"
+wake_turbulence = "M"
+
+[aircraft.flight_plan]
+flight_rules = "ifr"
+departure_airfield = "EPWA"
+destination_airfield = "UKBB"
+cruise_altitude_ft = 33000
+route = "TOLPA M857 KEDUB"
+
+[aircraft.physical]
+ground_state = "flight"
+# Airborne arrival inside 5 NM of UKBB to exercise DEL/GND GroundState::Flight filtering.
+lat = 50.3900
+lon = 30.8950
+heading_deg = 180.0
+altitude_ft = 4500.0
+ground_speed_kt = 210.0
+movement_mode = "airborne"
+squawk_mode = "charlie"
+squawk_code = "5241"
+
+[aircraft.student]
+label_control = "free"
+status = "none"
