@@ -15,7 +15,7 @@ pub(super) fn paint_airport(
     bounds: Bounds<Pixels>,
     window: &mut Window,
     cx: &mut App,
-) {
+) -> Vec<Bounds<Pixels>> {
     // Fills share the same transform as the linework and are painted beneath it.
     for fill in &airport.fills {
         if let Some((first, rest)) = fill.vertices.split_first() {
@@ -70,10 +70,11 @@ pub(super) fn paint_airport(
             window.paint_path(path, rgb(color));
         }
     }
-    paint_labels(airport, anchors, project, bounds, window, cx);
+    let occupied = paint_labels(airport, anchors, project, bounds, window, cx);
     if !anchors.is_empty() {
         paint_anchors(anchors, anchor_mode, project, bounds, window, cx);
     }
+    occupied
 }
 
 fn paint_labels(
@@ -83,7 +84,7 @@ fn paint_labels(
     bounds: Bounds<Pixels>,
     window: &mut Window,
     cx: &mut App,
-) {
+) -> Vec<Bounds<Pixels>> {
     let font = window.text_style().font();
     let mut occupied: Vec<_> = anchors
         .iter()
@@ -152,4 +153,5 @@ fn paint_labels(
             );
         }
     }
+    occupied
 }

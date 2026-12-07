@@ -896,7 +896,7 @@ mod tests {
             Some("UKBB"),
             airport,
             &traffic,
-            AircraftVisibilityPolicy::tower(),
+            AircraftVisibilityPolicy::tower(Some(airport.reference_lon_lat)),
         )
         .map(|item| item.aircraft_id().clone())
         .collect();

@@ -11,6 +11,7 @@ use atc_shared::{
 use gpui::{Bounds, Pixels, Point, SharedString};
 
 use super::{
+    airspace::{AirspaceLayer, AirspaceOverlayState},
     anchors::{airport_anchors, map_anchor_at, AnchorFilter},
     camera::{project_map_point, viewport, MapBounds, SectorCamera},
     context_menu::{ContextMenuOutcome, MenuAction},
@@ -58,6 +59,7 @@ pub struct WorkspaceState {
     pub(crate) scenario_summary: Option<SharedString>,
     pub(crate) lists: TrafficListsState,
     pub(crate) flight_plan_open: bool,
+    pub(crate) airspace: AirspaceOverlayState,
     auto_host: bool,
     // Preserve the local exercise when the student join form is cancelled.
     suspended_scenario: Option<(Option<PathBuf>, Option<Arc<ResolvedScenario>>)>,
@@ -200,6 +202,7 @@ pub enum WorkspaceIntent {
     ToggleFlightPlan,
     OpenFlightPlan,
     CloseFlightPlan,
+    ToggleAirspaceLayer(AirspaceLayer),
     SetTrafficListFilter {
         kind: TrafficListKind,
         filter: ListFilter,
@@ -277,6 +280,7 @@ impl WorkspaceState {
             scenario_summary: None,
             lists: TrafficListsState::default(),
             flight_plan_open: false,
+            airspace: AirspaceOverlayState::default(),
         }
     }
 
@@ -296,7 +300,11 @@ impl WorkspaceState {
                 self.admitted_student()
                     .map(|admission| admission.position_type)
             });
-        AircraftVisibilityPolicy::for_role(&self.role, student_position_type)
+        let aerodrome = self
+            .runway_picker_airport()
+            .or_else(|| self.airport())
+            .map(|airport| airport.reference_lon_lat);
+        AircraftVisibilityPolicy::for_role(&self.role, student_position_type, aerodrome)
     }
 
     #[must_use]
@@ -699,6 +707,12 @@ impl WorkspaceState {
                 transition.changed = self.lists.toggle_collapsed(kind);
                 if self.lists.panel(kind).collapsed {
                     self.close_list_editor_if_matching(Some(kind), &mut transition);
+                }
+            }
+            Intent::ToggleAirspaceLayer(layer) => {
+                if self.airport().is_some() {
+                    self.airspace.toggle(layer);
+                    transition.changed = true;
                 }
             }
             Intent::ToggleFlightPlan => {
