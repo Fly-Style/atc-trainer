@@ -1,4 +1,5 @@
 pub mod airborne;
+pub mod runway;
 
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
@@ -10,12 +11,13 @@ use atc_shared::ground::{
 };
 use atc_shared::ids::AircraftId;
 use atc_shared::performance::AircraftPerformance;
-use atc_shared::protocol::{AircraftEventPayload, ServerEvent};
+use atc_shared::protocol::{AircraftEventPayload, AircraftRemovedPayload, ServerEvent};
 use atc_shared::session::SessionStatus;
 use tokio::task::JoinHandle;
 use tokio::time::{interval_at, Instant, MissedTickBehavior};
 
 pub use airborne::{step_airborne, AirborneMotion, AirborneTarget, TurnDirection};
+use runway::{Approach, Rollout, RunwayNext, TakeoffRoll};
 
 use crate::sessions::{lock_session, publish_session_events, SessionRecord};
 
@@ -64,6 +66,8 @@ impl From<&PhysicalAircraftState> for TrafficSnapshot {
 pub struct PendingSimEmit {
     pub aircraft_id: AircraftId,
     pub event: Arc<ServerEvent>,
+    pub action: &'static str,
+    pub result: &'static str,
 }
 
 /// Per-aircraft movement state covering both ground routes and airborne `FlightPath` routes.
@@ -81,6 +85,9 @@ enum ActiveMotion {
     Pushback(Box<PushbackMotion>),
     FlightPath(Box<FlightPathMotion>),
     Airborne(Box<AirborneMotion>),
+    Takeoff(Box<TakeoffRoll>),
+    Approach(Box<Approach>),
+    Rollout(Box<Rollout>),
 }
 
 impl AircraftMotion {
@@ -164,6 +171,31 @@ impl AircraftMotion {
         self.active = ActiveMotion::Airborne(Box::new(AirborneMotion::new(performance, target)));
     }
 
+    /// Replace the motion with an already prepared airborne motion.
+    pub fn set_airborne(&mut self, motion: AirborneMotion) {
+        self.active = ActiveMotion::Airborne(Box::new(motion));
+    }
+
+    /// Start a line-up and takeoff roll that `TakeoffRoll::start` prepared.
+    pub fn start_takeoff(&mut self, roll: TakeoffRoll) {
+        self.active = ActiveMotion::Takeoff(Box::new(roll));
+    }
+
+    /// Start an approach to a `TDZ` anchor.
+    pub fn start_approach(&mut self, approach: Approach) {
+        self.active = ActiveMotion::Approach(Box::new(approach));
+    }
+
+    /// Start a braking roll on the runway.
+    pub fn start_rollout(&mut self, rollout: Rollout) {
+        self.active = ActiveMotion::Rollout(Box::new(rollout));
+    }
+
+    #[must_use]
+    pub const fn is_takeoff_active(&self) -> bool {
+        matches!(self.active, ActiveMotion::Takeoff(_))
+    }
+
     /// Request finite braking. Unvisited anchors remain available for resuming.
     pub fn request_stop(&mut self) {
         if let ActiveMotion::Taxi(route) = &mut self.active {
@@ -236,6 +268,22 @@ impl AircraftMotion {
             return airborne.step(aircraft, dt_secs);
         }
 
+        let next = match &mut self.active {
+            ActiveMotion::Takeoff(roll) => Some(roll.step(aircraft, dt_secs)),
+            ActiveMotion::Approach(approach) => Some(approach.step(aircraft, dt_secs)),
+            ActiveMotion::Rollout(rollout) => Some(rollout.step(aircraft, dt_secs)),
+            _ => None,
+        };
+        if let Some(next) = next {
+            match next {
+                RunwayNext::Stay => {}
+                RunwayNext::Airborne(motion) => self.set_airborne(motion),
+                RunwayNext::Rollout(rollout) => self.start_rollout(rollout),
+                RunwayNext::Idle => self.active = ActiveMotion::Idle,
+            }
+            return true;
+        }
+
         match aircraft.movement_mode {
             MovementMode::Pushback => {
                 let Some(plan) = &aircraft.active_pushback else {
@@ -287,7 +335,10 @@ impl AircraftMotion {
                     ActiveMotion::Idle
                     | ActiveMotion::Pushback(_)
                     | ActiveMotion::FlightPath(_)
-                    | ActiveMotion::Airborne(_) => false,
+                    | ActiveMotion::Airborne(_)
+                    | ActiveMotion::Takeoff(_)
+                    | ActiveMotion::Approach(_)
+                    | ActiveMotion::Rollout(_) => false,
                 };
                 if aircraft.movement_mode == MovementMode::Holding
                     && aircraft.active_ground_route.is_empty()
@@ -338,6 +389,8 @@ pub fn step_session_into(
         revision,
         ..
     } = rec;
+    let airport = runway::airport_reference(anchors);
+    let mut left_tower_view = false;
 
     for (idx, ac) in aircraft.iter_mut().enumerate() {
         let needs_pushback_entry = ac.physical.movement_mode == MovementMode::Pushback
@@ -369,7 +422,20 @@ pub fn step_session_into(
             motions.remove(&ac.aircraft_id);
         }
 
-        if changed {
+        if runway::departure_left_tower_view(&ac.physical, airport) {
+            motions.remove(&ac.aircraft_id);
+            left_tower_view = true;
+            *revision = revision.saturating_add(1);
+            emits.push(PendingSimEmit {
+                aircraft_id: ac.aircraft_id.clone(),
+                event: Arc::new(ServerEvent::AircraftRemoved(AircraftRemovedPayload {
+                    aircraft_id: ac.aircraft_id.clone(),
+                    revision: *revision,
+                })),
+                action: "left_tower_view",
+                result: "removed",
+            });
+        } else if changed {
             *revision = revision.saturating_add(1);
             ac.revision = *revision;
             emits.push(PendingSimEmit {
@@ -379,8 +445,14 @@ pub fn step_session_into(
                         aircraft: ac.clone(),
                     },
                 ))),
+                action: "sim_tick",
+                result: "state updated",
             });
         }
+    }
+
+    if left_tower_view {
+        aircraft.retain(|ac| !runway::departure_left_tower_view(&ac.physical, airport));
     }
 }
 
@@ -443,8 +515,8 @@ async fn run_session_loop(session: Weak<Mutex<SessionRecord>>) {
                 log.write(
                     "system:sim",
                     Some(&update.aircraft_id),
-                    "sim_tick",
-                    "state updated",
+                    update.action,
+                    update.result,
                 );
             }
         }
@@ -479,9 +551,15 @@ impl LocalPlane {
         ]
     }
 
-    fn locate(self, [east, north]: [f64; 2], aircraft: &mut PhysicalAircraftState) {
-        aircraft.lat_deg = self.lat_deg + north / METRES_PER_DEGREE;
-        aircraft.lon_deg = wrap_longitude(self.lon_deg + east / self.east_scale);
+    fn unproject(self, [east, north]: [f64; 2]) -> (f64, f64) {
+        (
+            self.lat_deg + north / METRES_PER_DEGREE,
+            wrap_longitude(self.lon_deg + east / self.east_scale),
+        )
+    }
+
+    fn locate(self, position: [f64; 2], aircraft: &mut PhysicalAircraftState) {
+        (aircraft.lat_deg, aircraft.lon_deg) = self.unproject(position);
     }
 }
 

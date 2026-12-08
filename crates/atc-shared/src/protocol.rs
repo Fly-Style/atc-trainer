@@ -1,5 +1,5 @@
 use crate::aircraft::{
-    AircraftState, FlightPath, FlightPlan, MovementMode, SquawkMode, StudentStatus,
+    AircraftState, FlightPath, FlightPlan, LandingOption, MovementMode, SquawkMode, StudentStatus,
     WakeTurbulenceCategory,
 };
 use crate::ground::{deserialize_facing_deg, GroundAnchor};
@@ -257,6 +257,16 @@ pub enum TrainerCommand {
     },
     StopGroundAircraft {
         aircraft_id: AircraftId,
+    },
+    /// Line up and take off from a `TORA` anchor, or after a stop-and-go on the runway.
+    Takeoff {
+        aircraft_id: AircraftId,
+    },
+    /// Fly an approach to a `TDZ` anchor and do the selected landing option there.
+    Land {
+        aircraft_id: AircraftId,
+        anchor_id: GroundAnchorId,
+        option: LandingOption,
     },
     TriggerGoAround {
         aircraft_id: AircraftId,

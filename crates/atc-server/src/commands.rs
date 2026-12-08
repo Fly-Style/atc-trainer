@@ -1,12 +1,13 @@
 pub(crate) mod ground;
+pub(crate) mod runway;
 pub(crate) mod transfers;
 
 use std::fmt;
 use std::sync::{Arc, Mutex};
 
 use atc_shared::aircraft::{
-    AircraftOrigin, AircraftState, FlightPath, LabelControlState, MovementMode, PathPoint,
-    PhysicalAircraftState, StudentAircraftState, TargetAltitude,
+    AircraftOrigin, AircraftState, FlightPath, LabelControlState, MovementMode,
+    PhysicalAircraftState, StudentAircraftState,
 };
 use atc_shared::ground::GroundState;
 use atc_shared::ids::{AircraftId, SessionId};
@@ -211,39 +212,69 @@ fn handle_trainer_command(
             &aircraft_id,
             ground::GroundCommand::MarkShutdown,
         ),
+        TrainerCommand::Takeoff { aircraft_id } => {
+            let (emit, runway) = {
+                let mut rec = lock_session(arc)?;
+                let idx = aircraft_index(&rec, &aircraft_id)?;
+                let runway = runway::takeoff(&mut rec, idx)?;
+                (prepare_aircraft_updated(&mut rec, idx), runway)
+            };
+            emit.finish(actor, "takeoff", format_args!("runway {runway}"));
+            Ok(())
+        }
+        TrainerCommand::Land {
+            aircraft_id,
+            anchor_id,
+            option,
+        } => {
+            let (emit, runway) = {
+                let mut rec = lock_session(arc)?;
+                let idx = flight_aircraft_index(&rec, &aircraft_id)?;
+                let runway = runway::land(&mut rec, idx, &anchor_id, option)?;
+                (prepare_aircraft_updated(&mut rec, idx), runway)
+            };
+            emit.finish(actor, "land", format_args!("runway {runway} {option:?}"));
+            Ok(())
+        }
         TrainerCommand::TriggerGoAround { aircraft_id } => {
             let emit = {
                 let mut rec = lock_session(arc)?;
                 let idx = flight_aircraft_index(&rec, &aircraft_id)?;
-                let path = go_around_path(&rec.aircraft[idx].physical, &rec.active_runway);
-                start_flight_path(&mut rec, idx, path);
+                runway::trigger_go_around(&mut rec, idx)?;
                 prepare_aircraft_updated(&mut rec, idx)
             };
-            emit.finish(actor, "trigger_go_around", "runway heading");
+            emit.finish(actor, "trigger_go_around", "climb out");
             Ok(())
         }
         TrainerCommand::TriggerRejectedTakeoff { aircraft_id } => {
             let emit = {
                 let mut rec = lock_session(arc)?;
                 let idx = aircraft_index(&rec, &aircraft_id)?;
-                let aircraft = &mut rec.aircraft[idx];
-                if aircraft.physical.active_pushback.is_some()
-                    || aircraft.physical.movement_mode == MovementMode::Taxiing
-                {
-                    return Err(AppError::BadRequest(
-                        "Cannot reject takeoff during ground movement".into(),
-                    ));
-                }
-                aircraft.active_path = None;
-                aircraft.draft_path = None;
-                aircraft.physical.ground_speed_kt = 0.0;
-                aircraft.physical.movement_mode = MovementMode::Holding;
-                if rec
-                    .motions
-                    .get(&aircraft_id)
-                    .is_some_and(AircraftMotion::is_flight_path_active)
-                {
-                    rec.motions.remove(&aircraft_id);
+                if !runway::reject_takeoff(&mut rec, idx) {
+                    let aircraft = &mut rec.aircraft[idx];
+                    if aircraft.physical.ground_state == GroundState::Flight {
+                        return Err(AppError::BadRequest(
+                            "Cannot reject takeoff in flight".into(),
+                        ));
+                    }
+                    if aircraft.physical.active_pushback.is_some()
+                        || aircraft.physical.movement_mode == MovementMode::Taxiing
+                    {
+                        return Err(AppError::BadRequest(
+                            "Cannot reject takeoff during ground movement".into(),
+                        ));
+                    }
+                    aircraft.active_path = None;
+                    aircraft.draft_path = None;
+                    aircraft.physical.ground_speed_kt = 0.0;
+                    aircraft.physical.movement_mode = MovementMode::Holding;
+                    if rec
+                        .motions
+                        .get(&aircraft_id)
+                        .is_some_and(AircraftMotion::is_flight_path_active)
+                    {
+                        rec.motions.remove(&aircraft_id);
+                    }
                 }
                 prepare_aircraft_updated(&mut rec, idx)
             };
@@ -411,6 +442,7 @@ fn spawn_aircraft(
                 active_pushback: None,
                 active_ground_leg_speed_kt: None,
                 auto_stopped_for_occupancy: false,
+                runway_clearance: None,
             },
             student: StudentAircraftState::default(),
             draft_path: initial_path,
@@ -703,46 +735,13 @@ fn validate_path(path: &FlightPath) -> Result<(), AppError> {
 fn start_flight_path(rec: &mut SessionRecord, idx: usize, mut path: FlightPath) {
     path.launched = true;
     let aircraft = &mut rec.aircraft[idx];
+    aircraft.physical.runway_clearance = None;
     rec.motions
         .entry(aircraft.aircraft_id.clone())
         .or_default()
         .start_flight_path(&aircraft.physical, &path);
     aircraft.draft_path = None;
     aircraft.active_path = Some(path);
-}
-
-fn wrap_longitude(lon_deg: f64) -> f64 {
-    (lon_deg + 180.0).rem_euclid(360.0) - 180.0
-}
-
-fn go_around_path(aircraft: &PhysicalAircraftState, active_runway: &str) -> FlightPath {
-    let course = active_runway
-        .trim_end_matches(['L', 'C', 'R'])
-        .parse::<f64>()
-        .map_or(f64::from(aircraft.heading_deg), |runway| runway * 10.0)
-        .to_radians();
-    let distance = (5.0_f64 / 60.0).to_radians();
-    let lat = aircraft.lat_deg.to_radians();
-    let target_lat = (lat.sin() * distance.cos())
-        .mul_add(1.0, lat.cos() * distance.sin() * course.cos())
-        .asin();
-    let lon_offset = (course.sin() * distance.sin() * lat.cos())
-        .atan2(lat.sin().mul_add(-target_lat.sin(), distance.cos()));
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "target go-around altitude in feet fits cleanly in i32"
-    )]
-    let value_ft = (aircraft.altitude_ft + 1000.0) as i32;
-    FlightPath {
-        points: vec![PathPoint {
-            seq: 1,
-            lat_deg: target_lat.to_degrees(),
-            lon_deg: wrap_longitude(aircraft.lon_deg + lon_offset.to_degrees()),
-            target_speed_kt: aircraft.air_speed_kt.unwrap_or(140.0),
-            target_altitude: TargetAltitude::MslFt { value_ft },
-        }],
-        launched: true,
-    }
 }
 
 #[cfg(test)]
@@ -769,7 +768,7 @@ mod tests {
         }
     }
 
-    fn sample_record(position_type: StudentPositionType) -> Arc<Mutex<SessionRecord>> {
+    pub(super) fn sample_record(position_type: StudentPositionType) -> Arc<Mutex<SessionRecord>> {
         let (broadcaster, _) = broadcast::channel(8);
         Arc::new(Mutex::new(SessionRecord {
             anchors: Vec::new(),
@@ -1211,11 +1210,20 @@ mod tests {
         use TrainerCommand::{
             ApproveStartup, LaunchPath, MarkClearanceReceived, MarkDepReady, MarkShutdown,
             MoveGroundAircraft, SetGroundRoute, SetPath, SetSpeed, StartPushback,
-            StopGroundAircraft, TriggerGoAround,
+            StopGroundAircraft, Takeoff, TriggerGoAround,
         };
         let arc = sample_record(StudentPositionType::Gnd);
         let id = || AircraftId::new("ac_t");
-        let path = go_around_path(&arc.lock().unwrap().aircraft[0].physical, "18");
+        let path = FlightPath {
+            points: vec![atc_shared::aircraft::PathPoint {
+                seq: 1,
+                lat_deg: 0.1,
+                lon_deg: 0.1,
+                target_speed_kt: 140.0,
+                target_altitude: atc_shared::aircraft::TargetAltitude::MslFt { value_ft: 2_000 },
+            }],
+            launched: false,
+        };
         let commands: &[(TrainerCommand, &[GroundState])] = &[
             (MarkClearanceReceived { aircraft_id: id() }, &[New]),
             (
@@ -1258,6 +1266,15 @@ mod tests {
             ),
             (LaunchPath { aircraft_id: id() }, &[Flight]),
             (TriggerGoAround { aircraft_id: id() }, &[Flight]),
+            (Takeoff { aircraft_id: id() }, &[TaxiOut, DepReady]),
+            (
+                TrainerCommand::Land {
+                    aircraft_id: id(),
+                    anchor_id: "PB".into(),
+                    option: atc_shared::aircraft::LandingOption::FullStop,
+                },
+                &[Flight],
+            ),
         ];
         for state in [
             New, Cleared, Pushback, Startup, TaxiOut, DepReady, Arrived, TaxiIn, Shutdown, Flight,

@@ -272,6 +272,36 @@ pub struct PhysicalAircraftState {
     pub active_ground_leg_speed_kt: Option<u8>,
     #[serde(default, skip_serializing_if = "is_default")]
     pub auto_stopped_for_occupancy: bool,
+    /// Instructor runway clearance that the server is flying, independent of student marks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runway_clearance: Option<RunwayClearance>,
+}
+
+/// Action that an aircraft on approach does at the `TDZ` anchor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LandingOption {
+    /// Touch down, stop on the runway and wait for an instructor taxi route.
+    FullStop,
+    /// Touch down and stop on the runway, ready for a new takeoff.
+    StopAndGo,
+    /// Touch down and climb out again.
+    TouchAndGo,
+    /// Fly over the runway without a touchdown and climb out again.
+    LowPass,
+}
+
+/// Active instructor runway clearance on a runway designator such as `18L`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RunwayClearance {
+    /// Line-up, takeoff roll and departure climb until the aircraft leaves the tower view.
+    Takeoff { runway: String },
+    /// Approach to the runway `TDZ` anchor, then the selected landing option.
+    Landing {
+        runway: String,
+        option: LandingOption,
+    },
 }
 
 /// Maximum length of a student controller scratchpad (`RMK`), in Unicode scalar values.

@@ -963,6 +963,7 @@ mod tests {
                 active_pushback: None,
                 active_ground_leg_speed_kt: None,
                 auto_stopped_for_occupancy: false,
+                runway_clearance: None,
             },
             student: StudentAircraftState {
                 label_control: LabelControlState::Assumed,
@@ -1197,6 +1198,7 @@ mod tests {
                 active_pushback: None,
                 active_ground_leg_speed_kt: None,
                 auto_stopped_for_occupancy: false,
+                runway_clearance: None,
             },
             student: StudentAircraftState {
                 label_control: LabelControlState::Free,
@@ -1473,6 +1475,7 @@ mod tests {
                 active_pushback: None,
                 active_ground_leg_speed_kt: None,
                 auto_stopped_for_occupancy: false,
+                runway_clearance: None,
             },
             student: StudentAircraftState {
                 label_control: if matches!(pending, Some(PendingTransfer::Outbound { .. })) {
@@ -1935,6 +1938,7 @@ mod tests {
                 active_pushback: None,
                 active_ground_leg_speed_kt: None,
                 auto_stopped_for_occupancy: false,
+                runway_clearance: None,
             },
             student: StudentAircraftState::default(),
             draft_path: None,

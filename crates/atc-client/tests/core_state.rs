@@ -88,6 +88,7 @@ fn sample_aircraft(id: &str, lon: f64, lat: f64) -> AircraftState {
             active_pushback: None,
             active_ground_leg_speed_kt: None,
             auto_stopped_for_occupancy: false,
+            runway_clearance: None,
             ground_speed_kt: 0.0,
             air_speed_kt: None,
             vertical_speed_fpm: 0.0,

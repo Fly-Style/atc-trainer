@@ -26,7 +26,7 @@ fn unavailable(state: GroundState) -> AppError {
     AppError::BadRequest(format!("Ground command unavailable in state {state:?}"))
 }
 
-fn anchor_with<'a>(
+pub(super) fn anchor_with<'a>(
     catalog: &'a [GroundAnchor],
     id: &GroundAnchorId,
     capability: AnchorCapability,
@@ -134,6 +134,12 @@ pub(super) fn apply(
             }
             if p.movement_mode == MovementMode::Taxiing {
                 return Err(AppError::BadRequest("Aircraft is already taxiing".into()));
+            }
+            if matches!(
+                p.movement_mode,
+                MovementMode::Lineup | MovementMode::TakeoffRoll | MovementMode::LandingRoll
+            ) {
+                return Err(AppError::BadRequest("Aircraft is on a runway roll".into()));
             }
             let others = before
                 .iter()
