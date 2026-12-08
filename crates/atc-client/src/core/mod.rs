@@ -1,4 +1,5 @@
 pub mod airspace;
+pub mod approach_gate;
 pub mod anchors;
 pub mod camera;
 pub mod lists;
