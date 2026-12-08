@@ -803,4 +803,33 @@ assigned_squawk = "4123"
         .unwrap();
         assert_eq!(minsk.airport_icao, "UMMS");
     }
+
+    #[test]
+    fn parses_and_resolves_the_checked_in_runway_demo_scenario() {
+        let demo = ScenarioFile::from_toml_str(include_str!(
+            "../../../docs/scenarios/ukbb-runway-demo.toml"
+        ))
+        .unwrap()
+        .resolve_with_anchors(no_stand_lookup, |anchor| match anchor {
+            "RWY-36R-TORA" => Ok((50.326_466, 30.903_933)),
+            _ => Err(AnchorLookupError::NotFound {
+                anchor: anchor.into(),
+            }),
+        })
+        .unwrap();
+        assert_eq!(demo.initial_active_runway, "36R");
+        let states: Vec<_> = demo
+            .aircraft
+            .iter()
+            .map(|aircraft| aircraft.physical.ground_state)
+            .collect();
+        assert_eq!(
+            states,
+            [
+                GroundState::DepReady,
+                GroundState::Flight,
+                GroundState::Flight
+            ]
+        );
+    }
 }

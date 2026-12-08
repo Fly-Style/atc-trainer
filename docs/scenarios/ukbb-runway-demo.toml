@@ -1,0 +1,86 @@
+# UKBB runway operations sample (issue #119).
+# AUI101 waits at RWY-36R-TORA, ready for a takeoff command.
+# WZZ915 flies 4.5 NM south of RWY-36R-TDZ at 2,500 ft, ready for a land command.
+# URVFR flies south of RWY-36L-TDZ at 1,200 ft, ready for a touch-and-go or a low pass.
+scenario_id = "ukbb_runway_demo"
+name = "UKBB Runway Demo"
+sector = "UKBU"
+airport = "UKBB"
+student_position_type = "twr"
+initial_active_runway = "36R"
+metar = "UKBB 081200Z 36008KT 9999 FEW030 05/01 Q1018"
+
+[[aircraft]]
+aircraft_id = "ac_dep"
+callsign = "AUI101"
+aircraft_type = "A320"
+wake_turbulence = "M"
+
+[aircraft.flight_plan]
+flight_rules = "ifr"
+departure_airfield = "UKBB"
+destination_airfield = "EPWA"
+cruise_altitude_ft = 34000
+route = "KEDUB L984 SUI"
+
+[aircraft.physical]
+ground_state = "dep_ready"
+anchor = "RWY-36R-TORA"
+heading_deg = 300.0
+movement_mode = "holding"
+squawk_mode = "charlie"
+squawk_code = "4201"
+
+[aircraft.student]
+label_control = "assumed"
+assigned_sid = "KEDUB1D"
+scratchpad = "RWY36R"
+
+[[aircraft]]
+aircraft_id = "ac_arr"
+callsign = "WZZ915"
+aircraft_type = "A320"
+wake_turbulence = "M"
+
+[aircraft.flight_plan]
+flight_rules = "ifr"
+departure_airfield = "LHBP"
+destination_airfield = "UKBB"
+
+[aircraft.physical]
+ground_state = "flight"
+lat = 50.2536
+lon = 30.9116
+heading_deg = 0.0
+altitude_ft = 2500.0
+ground_speed_kt = 160.0
+air_speed_kt = 160.0
+movement_mode = "airborne"
+squawk_mode = "charlie"
+squawk_code = "4202"
+
+[aircraft.student]
+label_control = "assumed"
+
+[[aircraft]]
+aircraft_id = "ac_vfr"
+callsign = "URVFR"
+aircraft_type = "C172"
+wake_turbulence = "L"
+
+[aircraft.flight_plan]
+flight_rules = "vfr"
+departure_airfield = "UKBB"
+destination_airfield = "UKBB"
+
+[aircraft.physical]
+ground_state = "flight"
+lat = 50.2896
+lon = 30.8830
+heading_deg = 0.0
+altitude_ft = 1200.0
+ground_speed_kt = 85.0
+air_speed_kt = 85.0
+movement_mode = "airborne"
+squawk_mode = "charlie"
+squawk_code = "7000"
