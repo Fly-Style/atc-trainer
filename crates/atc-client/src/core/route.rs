@@ -620,6 +620,7 @@ mod tests {
                     0.0
                 },
                 air_speed_kt: None,
+                vertical_speed_fpm: 0.0,
                 movement_mode,
                 squawk_mode: SquawkMode::Standby,
                 squawk_code: None,

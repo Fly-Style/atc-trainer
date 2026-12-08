@@ -1,7 +1,8 @@
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, ops::Range, sync::Arc};
 
 use atc_shared::{
-    aircraft::{AircraftModel, AircraftState},
+    aircraft::{AircraftModel, AircraftState, FlightRuleType},
+    ground::GroundState,
     ids::AircraftId,
     scenario::ResolvedScenario,
 };
@@ -16,19 +17,133 @@ use super::{
 };
 use crate::sector::{self, Airport};
 
-/// Typography, padding, and interaction constants for aircraft labels (both roles).
-pub const LABEL_PRIMARY_FONT_PX: f32 = 13.0;
-pub const LABEL_SECONDARY_FONT_PX: f32 = 12.0;
-pub const LABEL_PRIMARY_LINE_HEIGHT_PX: f32 = 16.0;
-pub const LABEL_SECONDARY_LINE_HEIGHT_PX: f32 = 15.0;
+/// Padding and interaction constants for aircraft labels (both roles).
 pub const LABEL_LINE_GAP_PX: f32 = 1.0;
 pub const LABEL_ACCENT_WIDTH_PX: f32 = 2.0;
-pub const LABEL_TEXT_LEFT_INSET_PX: f32 = 10.0;
-pub const LABEL_TEXT_RIGHT_INSET_PX: f32 = 9.0;
-pub const LABEL_TEXT_VERTICAL_PAD_PX: f32 = 5.0;
+pub const LABEL_BORDER_WIDTH_PX: f32 = 0.5;
 pub const LABEL_DEFAULT_GAP_PX: f32 = 18.0;
 pub const LABEL_MAX_OFFSET_PX: f32 = 240.0;
 pub const LABEL_DRAG_THRESHOLD_PX: f32 = 4.0;
+/// Vertical speed (ft/min) above which an airborne label shows a climb or descent sign.
+pub const LABEL_TREND_THRESHOLD_FPM: f32 = 100.0;
+
+/// Font size and line height of one aircraft label row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LabelFont {
+    Primary,
+    Secondary,
+    CompactPrimary,
+    CompactSecondary,
+}
+
+impl LabelFont {
+    #[must_use]
+    pub const fn size_px(self) -> f32 {
+        match self {
+            Self::Primary => 13.0,
+            Self::Secondary => 12.0,
+            Self::CompactPrimary => 11.0,
+            Self::CompactSecondary => 9.0,
+        }
+    }
+
+    #[must_use]
+    pub const fn line_height_px(self) -> f32 {
+        match self {
+            Self::Primary => 16.0,
+            Self::Secondary => 15.0,
+            Self::CompactPrimary => 13.0,
+            Self::CompactSecondary => 11.0,
+        }
+    }
+}
+
+/// Where the aircraft is; selects the label border colour.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LabelSurface {
+    Ground,
+    Airborne,
+}
+
+/// One text row of an aircraft label.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LabelRow {
+    pub text: String,
+    pub font: LabelFont,
+    /// Byte range of the wake turbulence category letter, painted in its own colour.
+    pub wake: Option<Range<usize>>,
+}
+
+impl LabelRow {
+    fn plain(text: String, font: LabelFont) -> Self {
+        Self {
+            text,
+            font,
+            wake: None,
+        }
+    }
+
+    /// `callsign`, then `before_wake`, the wake letter, and `after_wake`.
+    fn identity(
+        callsign: &str,
+        before_wake: &str,
+        wake: &str,
+        after_wake: &str,
+        font: LabelFont,
+    ) -> Self {
+        let start = callsign.len() + before_wake.len();
+        Self {
+            text: format!("{callsign}{before_wake}{wake}{after_wake}"),
+            font,
+            wake: Some(start..start + wake.len()),
+        }
+    }
+}
+
+/// Text rows and box style of one aircraft label.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AircraftLabel {
+    pub surface: LabelSurface,
+    /// Smaller padding for the default airborne label.
+    pub compact: bool,
+    pub rows: Vec<LabelRow>,
+}
+
+impl AircraftLabel {
+    /// Left and top distance from the box origin to the first text row.
+    #[must_use]
+    pub fn text_inset(&self) -> Point<Pixels> {
+        if self.compact {
+            point(px(7.0), px(3.0))
+        } else {
+            point(px(10.0), px(5.0))
+        }
+    }
+
+    fn right_inset_px(&self) -> f32 {
+        if self.compact {
+            4.0
+        } else {
+            5.0
+        }
+    }
+
+    /// Outer box size around rows whose widest shaped line is `text_width`.
+    #[must_use]
+    pub fn box_size(&self, text_width: Pixels) -> Size<Pixels> {
+        let inset = self.text_inset();
+        let text_height: f32 = self
+            .rows
+            .iter()
+            .map(|row| row.font.line_height_px())
+            .sum::<f32>()
+            + LABEL_LINE_GAP_PX * self.rows.len().saturating_sub(1) as f32;
+        size(
+            text_width + inset.x + px(self.right_inset_px()),
+            px(text_height) + inset.y * 2.0,
+        )
+    }
+}
 
 pub struct TrafficRenderItem<'a> {
     pub position_m: [f64; 2],
@@ -53,19 +168,97 @@ impl TrafficRenderItem<'_> {
         self.aircraft.model()
     }
 
+    /// Projects the label text: `expanded` is true while the cursor is on the aircraft or label.
     #[must_use]
-    pub fn label_lines(&self) -> (String, String) {
+    pub fn label(&self, expanded: bool, transition_altitude_ft: i32) -> AircraftLabel {
         let aircraft = self.aircraft;
-        let wake_code = aircraft.wake_turbulence.as_code();
-        let mut line1 = String::with_capacity(
-            aircraft.callsign.len() + aircraft.aircraft_type.len() + wake_code.len() + 2,
-        );
-        line1.push_str(&aircraft.callsign);
-        line1.push(' ');
-        line1.push_str(&aircraft.aircraft_type);
-        line1.push('/');
-        line1.push_str(wake_code);
+        let callsign = aircraft.callsign.as_str();
+        let wake = aircraft.wake_turbulence.as_code();
+        let rules = match aircraft.flight_plan.flight_rules {
+            FlightRuleType::Ifr => " I",
+            FlightRuleType::Vfr => " V",
+        };
+        if aircraft.physical.ground_state != GroundState::Flight {
+            let rows = if expanded {
+                let before_wake = format!(" {}/", aircraft.aircraft_type);
+                let detail = self.ground_detail_line();
+                let mut rows = vec![LabelRow::identity(
+                    callsign,
+                    &before_wake,
+                    wake,
+                    "",
+                    LabelFont::Primary,
+                )];
+                if !detail.is_empty() {
+                    rows.push(LabelRow::plain(detail, LabelFont::Secondary));
+                }
+                rows
+            } else {
+                vec![LabelRow::identity(
+                    callsign,
+                    " ",
+                    wake,
+                    rules,
+                    LabelFont::Primary,
+                )]
+            };
+            return AircraftLabel {
+                surface: LabelSurface::Ground,
+                compact: false,
+                rows,
+            };
+        }
 
+        let physical = &aircraft.physical;
+        let route = aircraft
+            .student
+            .assigned_sid
+            .as_deref()
+            .map(str::trim)
+            .filter(|sid| !sid.is_empty())
+            .unwrap_or("—");
+        let altitude = format_label_altitude(
+            physical.altitude_ft,
+            physical.vertical_speed_fpm,
+            transition_altitude_ft,
+        );
+        let rows = if expanded {
+            let speed = if physical.ground_speed_kt.is_finite() {
+                physical.ground_speed_kt.max(0.0).round() as u32
+            } else {
+                0
+            };
+            let scratchpad = aircraft
+                .student
+                .scratchpad
+                .as_deref()
+                .map(str::trim)
+                .filter(|scratchpad| !scratchpad.is_empty());
+            let third = match scratchpad {
+                Some(scratchpad) => format!("{altitude} · {scratchpad}"),
+                None => altitude,
+            };
+            vec![
+                LabelRow::identity(callsign, " ", wake, "", LabelFont::Primary),
+                LabelRow::plain(format!("{route} {speed:03}"), LabelFont::Secondary),
+                LabelRow::plain(third, LabelFont::Secondary),
+            ]
+        } else {
+            vec![
+                LabelRow::identity(callsign, " ", wake, rules, LabelFont::CompactPrimary),
+                LabelRow::plain(format!("{route} {altitude}"), LabelFont::CompactSecondary),
+            ]
+        };
+        AircraftLabel {
+            surface: LabelSurface::Airborne,
+            compact: !expanded,
+            rows,
+        }
+    }
+
+    /// Ground detail row: airfield, runway, status, scratchpad, and transfer cue.
+    fn ground_detail_line(&self) -> String {
+        let aircraft = self.aircraft;
         let airport = if self.is_arrival {
             let adep = aircraft.flight_plan.departure_airfield.trim();
             if adep.is_empty() {
@@ -128,8 +321,38 @@ impl TrafficRenderItem<'_> {
             line2.push(arrow);
             line2.push_str(&tag);
         }
-        (line1, line2)
+        line2
     }
+}
+
+/// Formats an airborne altitude in hundreds of feet with a climb (`+`) or descent (`-`) sign.
+///
+/// At and above `transition_altitude_ft` the value is a flight level, such as `F090`.
+#[must_use]
+pub fn format_label_altitude(
+    altitude_ft: f32,
+    vertical_speed_fpm: f32,
+    transition_altitude_ft: i32,
+) -> String {
+    let altitude_ft = if altitude_ft.is_finite() {
+        altitude_ft.max(0.0)
+    } else {
+        0.0
+    };
+    let hundreds = (altitude_ft / 100.0).round() as u32;
+    let prefix = if altitude_ft >= transition_altitude_ft as f32 {
+        "F"
+    } else {
+        ""
+    };
+    let trend = if vertical_speed_fpm > LABEL_TREND_THRESHOLD_FPM {
+        "+"
+    } else if vertical_speed_fpm < -LABEL_TREND_THRESHOLD_FPM {
+        "-"
+    } else {
+        ""
+    };
+    format!("{prefix}{hundreds:03}{trend}")
 }
 
 pub fn build_render_items<'a>(
@@ -259,6 +482,8 @@ pub(crate) struct TrafficLayout {
     pub label_offsets: LabelOffsetStore,
     pub labels: Vec<RenderedAircraftLabel>,
     pub markers: Vec<RenderedAircraftMarker>,
+    /// Aircraft whose label is expanded because the cursor is on its label or silhouette.
+    pub hovered: Option<AircraftId>,
 }
 
 impl TrafficLayout {
@@ -271,6 +496,23 @@ impl TrafficLayout {
             .rev()
             .find(|marker| marker.contains(position))
             .map(|marker| AircraftHit::Silhouette(&marker.aircraft_id))
+    }
+
+    /// Sets the hovered aircraft from the cursor `position` (`None` when the cursor left the map).
+    ///
+    /// Returns `true` when the hovered aircraft changed and the map must repaint.
+    pub fn update_hover(&mut self, position: Option<Point<Pixels>>) -> bool {
+        let hovered = position
+            .and_then(|position| self.hit_test(position))
+            .map(|hit| match hit {
+                AircraftHit::Label(label) => label.aircraft_id.clone(),
+                AircraftHit::Silhouette(id) => id.clone(),
+            });
+        if hovered == self.hovered {
+            return false;
+        }
+        self.hovered = hovered;
+        true
     }
 }
 
@@ -286,18 +528,20 @@ pub fn hit_test_label(
         .find(|label| label.bounds.contains(&position))
 }
 
-/// Computes the outer dimensions of an aircraft label box from its widest shaped text line.
+/// Resizes a placed label to `dimensions` while keeping its origin, moved only to stay inside `map`.
 #[must_use]
-pub fn label_box_dimensions(text_width: Pixels, has_second_line: bool) -> Size<Pixels> {
-    let text_height = if has_second_line {
-        LABEL_PRIMARY_LINE_HEIGHT_PX + LABEL_LINE_GAP_PX + LABEL_SECONDARY_LINE_HEIGHT_PX
-    } else {
-        LABEL_PRIMARY_LINE_HEIGHT_PX
-    };
-    size(
-        text_width + px(LABEL_TEXT_LEFT_INSET_PX + LABEL_TEXT_RIGHT_INSET_PX),
-        px(text_height + LABEL_TEXT_VERTICAL_PAD_PX * 2.0),
-    )
+pub fn grow_label_in_place(
+    label: Bounds<Pixels>,
+    dimensions: Size<Pixels>,
+    map: Bounds<Pixels>,
+) -> Bounds<Pixels> {
+    let max_x = (map.bottom_right().x - dimensions.width).max(map.origin.x);
+    let max_y = (map.bottom_right().y - dimensions.height).max(map.origin.y);
+    let origin = point(
+        label.origin.x.min(max_x).max(map.origin.x),
+        label.origin.y.min(max_y).max(map.origin.y),
+    );
+    Bounds::new(origin, dimensions)
 }
 
 /// Places a label from a custom per-aircraft screen-space offset, clamping the box inside `map`.
@@ -509,6 +753,14 @@ impl TrafficSource {
             Self::Scenario(scenario) => Some(scenario.airport_icao.as_str()),
         }
     }
+
+    #[must_use]
+    pub(crate) fn transition_altitude_ft(&self) -> i32 {
+        match self {
+            Self::Session(session) => session.state.transition_altitude_ft,
+            Self::Scenario(scenario) => scenario.transition_altitude_ft,
+        }
+    }
 }
 
 pub(crate) fn label_placement(
@@ -569,7 +821,9 @@ mod tests {
     use std::fs;
 
     use atc_shared::{
-        aircraft::{AircraftState, LabelControlState, PendingTransfer, StudentStatus},
+        aircraft::{
+            AircraftState, FlightRuleType, LabelControlState, PendingTransfer, StudentStatus,
+        },
         ground::GroundState,
         ids::{AircraftId, AtcCallsign},
         scenario::ScenarioFile,
@@ -578,13 +832,40 @@ mod tests {
 
     use super::{
         build_render_items, clamp_label_offset, control_accent_rgb, default_label_placement,
-        hit_test_label, label_box_dimensions, leader_line_endpoints, placed_label_from_offset,
-        AircraftVisibilityPolicy, LabelDrag, LabelInteractionOutcome, LabelOffsetStore,
-        RenderedAircraftLabel, LABEL_DRAG_THRESHOLD_PX, LABEL_MAX_OFFSET_PX,
-        LABEL_PRIMARY_FONT_PX, LABEL_SECONDARY_FONT_PX,
+        format_label_altitude, grow_label_in_place, hit_test_label, leader_line_endpoints,
+        placed_label_from_offset, AircraftHit, AircraftLabel, AircraftVisibilityPolicy, LabelDrag,
+        LabelFont, LabelInteractionOutcome, LabelOffsetStore, LabelRow, LabelSurface,
+        RenderedAircraftLabel, TrafficLayout, TrafficRenderItem, LABEL_DRAG_THRESHOLD_PX,
+        LABEL_MAX_OFFSET_PX,
     };
     use crate::core::transfers::ControlVisualState;
     use crate::sector::{self, Sector};
+
+    fn expanded_lines(item: &TrafficRenderItem<'_>) -> (String, String) {
+        let label = item.label(true, atc_shared::session::DEFAULT_TRANSITION_ALTITUDE_FT);
+        let row = |index: usize| {
+            label
+                .rows
+                .get(index)
+                .map(|row| row.text.clone())
+                .unwrap_or_default()
+        };
+        (row(0), row(1))
+    }
+
+    fn two_row_box(text_width: f32) -> gpui::Size<gpui::Pixels> {
+        let row = |font| LabelRow {
+            text: String::new(),
+            font,
+            wake: None,
+        };
+        AircraftLabel {
+            surface: LabelSurface::Ground,
+            compact: false,
+            rows: vec![row(LabelFont::Primary), row(LabelFont::Secondary)],
+        }
+        .box_size(px(text_width))
+    }
 
     fn sector_with_stand() -> Sector {
         let directory = tempfile::tempdir().unwrap();
@@ -640,7 +921,7 @@ mod tests {
             )
             .next()
             .unwrap();
-            let (first, second) = item.label_lines();
+            let (first, second) = expanded_lines(&item);
             assert_eq!(
                 (first.as_str(), second.as_str()),
                 ("AUI101 B738/M", expected)
@@ -673,7 +954,7 @@ mod tests {
         )
         .next()
         .unwrap();
-        assert_eq!(item.label_lines().1, "EGLL 36R · TXO · HP B · →TWR1");
+        assert_eq!(expanded_lines(&item).1, "EGLL 36R · TXO · HP B · →TWR1");
 
         // Departure with omitted ADES, runway, and status -> only scratchpad.
         aircraft[0].flight_plan.destination_airfield.clear();
@@ -688,7 +969,7 @@ mod tests {
         )
         .next()
         .unwrap();
-        assert_eq!(item.label_lines().1, "HP B");
+        assert_eq!(expanded_lines(&item).1, "HP B");
 
         // Departure with every line-2 token omitted -> empty second line.
         aircraft[0].student.scratchpad = None;
@@ -700,7 +981,7 @@ mod tests {
         )
         .next()
         .unwrap();
-        assert_eq!(item.label_lines().1, "");
+        assert_eq!(expanded_lines(&item).1, "");
 
         // Arrival shows ADEP + RWY + STS + RMK + transfer cue.
         aircraft[0].physical.ground_state = GroundState::TaxiIn;
@@ -721,7 +1002,7 @@ mod tests {
         )
         .next()
         .unwrap();
-        assert_eq!(item.label_lines().1, "EPWA 36R · TXI · S103 · ←TWR1");
+        assert_eq!(expanded_lines(&item).1, "EPWA 36R · TXI · S103 · ←TWR1");
 
         // Arrival with omitted ADEP falls back to destination ICAO, and supports Parked.
         aircraft[0].flight_plan.departure_airfield.clear();
@@ -736,9 +1017,9 @@ mod tests {
         )
         .next()
         .unwrap();
-        assert_eq!(item.label_lines().1, "UKBB 36R · PRKD");
+        assert_eq!(expanded_lines(&item).1, "UKBB 36R · PRKD");
 
-        // Airborne arrival into UKBB also formats using ADEP.
+        // An airborne arrival uses the airborne rows (SID or "—", then ground speed).
         aircraft[0].physical.ground_state = GroundState::Flight;
         aircraft[0].flight_plan.departure_airfield = "EDDF".into();
         aircraft[0].student.assigned_runway = Some("36L".into());
@@ -751,7 +1032,7 @@ mod tests {
         )
         .next()
         .unwrap();
-        assert_eq!(item.label_lines().1, "EDDF 36L");
+        assert_eq!(expanded_lines(&item).1, "KEDUB1D 000");
 
         // Arrival with both ADEP and ADES omitted still formats remaining tokens cleanly.
         aircraft[0].physical.ground_state = GroundState::Arrived;
@@ -767,7 +1048,7 @@ mod tests {
         )
         .next()
         .unwrap();
-        assert_eq!(item.label_lines().1, "36R · G12");
+        assert_eq!(expanded_lines(&item).1, "36R · G12");
     }
 
     #[test]
@@ -803,7 +1084,7 @@ mod tests {
         .next()
         .unwrap();
         assert_eq!(item.accent_rgb, 0x00ff_c15c);
-        assert_eq!(item.label_lines().1, "EGLL 36R · CLR · ←DEL");
+        assert_eq!(expanded_lines(&item).1, "EGLL 36R · CLR · ←DEL");
 
         // PendingOutbound -> cyan accent + →TWR1 badge.
         aircraft[0].student.label_control = LabelControlState::Assumed;
@@ -819,7 +1100,7 @@ mod tests {
         .next()
         .unwrap();
         assert_eq!(item.accent_rgb, 0x0067_cde8);
-        assert_eq!(item.label_lines().1, "EGLL 36R · CLR · →TWR1");
+        assert_eq!(expanded_lines(&item).1, "EGLL 36R · CLR · →TWR1");
 
         // Transferred -> cyan accent + →TWR1 badge.
         aircraft[0].student.label_control = LabelControlState::Transferred;
@@ -834,7 +1115,7 @@ mod tests {
         .next()
         .unwrap();
         assert_eq!(item.accent_rgb, 0x0067_cde8);
-        assert_eq!(item.label_lines().1, "EGLL 36R · CLR · →TWR1");
+        assert_eq!(expanded_lines(&item).1, "EGLL 36R · CLR · →TWR1");
     }
 
     #[test]
@@ -944,7 +1225,7 @@ mod tests {
     #[test]
     fn placed_label_from_offset_tracks_moving_aircraft_and_clamps_to_viewport() {
         let map = Bounds::new(point(px(0.0), px(0.0)), size(px(800.0), px(600.0)));
-        let dims = label_box_dimensions(px(120.0), true);
+        let dims = two_row_box(120.0);
         let offset = [24.0, -56.0];
 
         let first = placed_label_from_offset(point(px(200.0), px(200.0)), offset, dims, map)
@@ -966,7 +1247,7 @@ mod tests {
     fn default_label_placement_falls_back_in_bounds_when_apron_is_crowded() {
         let map = Bounds::new(point(px(0.0), px(0.0)), size(px(400.0), px(300.0)));
         let anchor = Bounds::new(point(px(190.0), px(140.0)), size(px(20.0), px(20.0)));
-        let dims = label_box_dimensions(px(100.0), true);
+        let dims = two_row_box(100.0);
         let placed = default_label_placement(anchor, dims, px(18.0), map, &[map])
             .expect("crowded apron should still produce a visible in-bounds label");
         assert!(map.contains(&placed.origin));
@@ -1047,10 +1328,10 @@ mod tests {
 
     #[test]
     fn hit_test_label_prefers_topmost_painted_label_and_scales_larger_typography() {
-        assert_eq!(LABEL_PRIMARY_FONT_PX, 13.0);
-        assert_eq!(LABEL_SECONDARY_FONT_PX, 12.0);
+        assert_eq!(LabelFont::Primary.size_px(), 13.0);
+        assert_eq!(LabelFont::Secondary.size_px(), 12.0);
 
-        let dims = label_box_dimensions(px(110.0), true);
+        let dims = two_row_box(110.0);
         let lower = RenderedAircraftLabel {
             aircraft_id: AircraftId::new("ac_lower"),
             aircraft_center: point(px(100.0), px(100.0)),
@@ -1119,6 +1400,165 @@ mod tests {
             layout.hit_test(point(px(60.0), px(25.0))),
             Some(AircraftHit::Silhouette(id)) if id == &marker_id
         ));
+    }
+
+    fn label_texts(label: &AircraftLabel) -> Vec<&str> {
+        label.rows.iter().map(|row| row.text.as_str()).collect()
+    }
+
+    fn wake_letter(label: &AircraftLabel) -> &str {
+        let row = &label.rows[0];
+        &row.text[row.wake.clone().expect("first row marks the wake letter")]
+    }
+
+    #[test]
+    fn ground_label_shows_callsign_wake_and_rules_and_expands_to_detail_on_hover() {
+        let sector = sector_with_stand();
+        let mut aircraft = stand_scenario(&sector);
+        aircraft[0].student.status = StudentStatus::Cleared;
+        aircraft[0].student.assigned_runway = Some("36R".into());
+        let airport = &sector.airports[0];
+        let item = build_render_items(None, airport, &aircraft, AircraftVisibilityPolicy::all())
+            .next()
+            .unwrap();
+
+        let collapsed = item.label(false, 4_000);
+        assert_eq!(collapsed.surface, LabelSurface::Ground);
+        assert!(!collapsed.compact);
+        assert_eq!(label_texts(&collapsed), ["AUI101 M I"]);
+        assert_eq!(wake_letter(&collapsed), "M");
+
+        let expanded = item.label(true, 4_000);
+        assert_eq!(expanded.surface, LabelSurface::Ground);
+        assert_eq!(label_texts(&expanded), ["AUI101 B738/M", "EGLL 36R · CLR"]);
+        assert_eq!(wake_letter(&expanded), "M");
+
+        aircraft[0].flight_plan.flight_rules = FlightRuleType::Vfr;
+        let item = build_render_items(None, airport, &aircraft, AircraftVisibilityPolicy::all())
+            .next()
+            .unwrap();
+        assert_eq!(label_texts(&item.label(false, 4_000)), ["AUI101 M V"]);
+    }
+
+    #[test]
+    fn airborne_label_is_compact_by_default_and_expands_to_speed_altitude_and_scratchpad() {
+        let sector = sector_with_stand();
+        let mut aircraft = stand_scenario(&sector);
+        let physical = &mut aircraft[0].physical;
+        physical.ground_state = GroundState::Flight;
+        physical.altitude_ft = 3_240.0;
+        physical.vertical_speed_fpm = 1_800.0;
+        physical.ground_speed_kt = 164.6;
+        aircraft[0].student.assigned_sid = Some(" LAMET1B ".into());
+        aircraft[0].student.scratchpad = Some("DCT".into());
+        let airport = &sector.airports[0];
+        let item = build_render_items(None, airport, &aircraft, AircraftVisibilityPolicy::all())
+            .next()
+            .unwrap();
+
+        let collapsed = item.label(false, 4_000);
+        assert_eq!(collapsed.surface, LabelSurface::Airborne);
+        assert!(collapsed.compact);
+        assert_eq!(label_texts(&collapsed), ["AUI101 M I", "LAMET1B 032+"]);
+        assert_eq!(
+            collapsed
+                .rows
+                .iter()
+                .map(|row| row.font)
+                .collect::<Vec<_>>(),
+            [LabelFont::CompactPrimary, LabelFont::CompactSecondary]
+        );
+
+        let expanded = item.label(true, 4_000);
+        assert_eq!(expanded.surface, LabelSurface::Airborne);
+        assert!(!expanded.compact);
+        assert_eq!(
+            label_texts(&expanded),
+            ["AUI101 M", "LAMET1B 165", "032+ · DCT"]
+        );
+        assert_eq!(wake_letter(&expanded), "M");
+        assert!(
+            collapsed.box_size(px(80.0)).height < expanded.box_size(px(80.0)).height,
+            "the default airborne label is smaller than the hover label"
+        );
+
+        aircraft[0].student.assigned_sid = None;
+        aircraft[0].student.scratchpad = None;
+        aircraft[0].physical.ground_speed_kt = 95.0;
+        aircraft[0].physical.vertical_speed_fpm = 0.0;
+        let item = build_render_items(None, airport, &aircraft, AircraftVisibilityPolicy::all())
+            .next()
+            .unwrap();
+        assert_eq!(label_texts(&item.label(false, 4_000))[1], "— 032");
+        assert_eq!(label_texts(&item.label(true, 4_000))[1..], ["— 095", "032"]);
+    }
+
+    #[test]
+    fn airborne_altitude_uses_hundreds_flight_level_and_trend_threshold() {
+        assert_eq!(format_label_altitude(3_240.0, 1_800.0, 4_000), "032+");
+        assert_eq!(format_label_altitude(1_500.0, -900.0, 4_000), "015-");
+        assert_eq!(format_label_altitude(2_000.0, 100.0, 4_000), "020");
+        assert_eq!(format_label_altitude(2_000.0, -100.0, 4_000), "020");
+        assert_eq!(format_label_altitude(3_990.0, 0.0, 4_000), "040");
+        assert_eq!(format_label_altitude(4_000.0, 0.0, 4_000), "F040");
+        assert_eq!(format_label_altitude(9_000.0, 500.0, 6_000), "F090+");
+        assert_eq!(format_label_altitude(5_000.0, 0.0, 6_000), "050");
+        assert_eq!(format_label_altitude(f32::NAN, 0.0, 4_000), "000");
+        assert_eq!(format_label_altitude(-50.0, 0.0, 4_000), "000");
+    }
+
+    #[test]
+    fn hovered_label_grows_from_its_origin_and_stays_inside_the_map() {
+        let map = Bounds::new(point(px(0.0), px(0.0)), size(px(400.0), px(300.0)));
+        let placed = Bounds::new(point(px(100.0), px(80.0)), size(px(70.0), px(26.0)));
+        let grown = grow_label_in_place(placed, size(px(120.0), px(58.0)), map);
+        assert_eq!(grown.origin, placed.origin);
+        assert_eq!(grown.size, size(px(120.0), px(58.0)));
+
+        let at_edge = Bounds::new(point(px(330.0), px(274.0)), size(px(70.0), px(26.0)));
+        let grown = grow_label_in_place(at_edge, size(px(120.0), px(58.0)), map);
+        assert_eq!(grown.bottom_right(), map.bottom_right());
+    }
+
+    #[test]
+    fn hover_follows_the_label_or_silhouette_under_the_cursor_and_clears_off_the_map() {
+        let mut layout = TrafficLayout::default();
+        layout.labels.push(RenderedAircraftLabel {
+            aircraft_id: AircraftId::new("ac_label"),
+            aircraft_center: point(px(10.0), px(10.0)),
+            bounds: Bounds::new(point(px(100.0), px(100.0)), size(px(60.0), px(26.0))),
+        });
+        let mut vertices =
+            [point(px(0.0), px(0.0)); crate::core::silhouettes::SILHOUETTE_VERTEX_COUNT];
+        vertices[..4].copy_from_slice(&[
+            point(px(0.0), px(0.0)),
+            point(px(20.0), px(0.0)),
+            point(px(20.0), px(20.0)),
+            point(px(0.0), px(20.0)),
+        ]);
+        layout.markers.push(super::RenderedAircraftMarker {
+            aircraft_id: AircraftId::new("ac_marker"),
+            bounds: Bounds::new(point(px(0.0), px(0.0)), size(px(20.0), px(20.0))),
+            vertices,
+            vertex_count: 4,
+        });
+
+        assert!(layout.update_hover(Some(point(px(110.0), px(110.0)))));
+        assert_eq!(layout.hovered, Some(AircraftId::new("ac_label")));
+        assert!(!layout.update_hover(Some(point(px(120.0), px(112.0)))));
+
+        assert!(layout.update_hover(Some(point(px(10.0), px(10.0)))));
+        assert_eq!(layout.hovered, Some(AircraftId::new("ac_marker")));
+        assert!(matches!(
+            layout.hit_test(point(px(10.0), px(10.0))),
+            Some(AircraftHit::Silhouette(_))
+        ));
+
+        assert!(layout.update_hover(Some(point(px(300.0), px(300.0)))));
+        assert_eq!(layout.hovered, None);
+        layout.hovered = Some(AircraftId::new("ac_label"));
+        assert!(layout.update_hover(None));
+        assert_eq!(layout.hovered, None);
     }
 }
 

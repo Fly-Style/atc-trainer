@@ -73,6 +73,7 @@ fn test_aircraft(
                 0.0
             },
             air_speed_kt: (movement_mode == MovementMode::Airborne).then_some(140.0),
+            vertical_speed_fpm: 0.0,
             movement_mode,
             squawk_mode: SquawkMode::Standby,
             squawk_code: None,

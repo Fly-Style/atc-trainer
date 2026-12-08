@@ -5,9 +5,14 @@ use crate::aircraft::{
 use crate::ground::GroundState;
 use crate::ids::AircraftId;
 use crate::role::StudentPositionType;
+use crate::session::default_transition_altitude_ft;
 use crate::validation::{is_valid_coordinates, is_valid_squawk, validate_scratchpad};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
+
+/// Lowest and highest transition altitude (ft) that a scenario can set.
+pub const MIN_TRANSITION_ALTITUDE_FT: i32 = 1_000;
+pub const MAX_TRANSITION_ALTITUDE_FT: i32 = 20_000;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScenarioFile {
@@ -22,6 +27,9 @@ pub struct ScenarioFile {
     pub initial_active_runway: String,
     #[serde(default)]
     pub metar: String,
+    /// Altitude (ft) at and above which labels show a flight level.
+    #[serde(default = "default_transition_altitude_ft")]
+    pub transition_altitude_ft: i32,
     #[serde(default)]
     pub aircraft: Vec<ScenarioAircraft>,
 }
@@ -73,6 +81,7 @@ pub struct ResolvedScenario {
     pub student_position_type: StudentPositionType,
     pub initial_active_runway: String,
     pub metar: String,
+    pub transition_altitude_ft: i32,
     pub aircraft: Vec<AircraftState>,
 }
 
@@ -102,6 +111,10 @@ pub enum ScenarioValidationError {
     EmptySector,
     #[error("scenario airport must not be empty")]
     EmptyAirport,
+    #[error(
+        "transition_altitude_ft {0} must be between {MIN_TRANSITION_ALTITUDE_FT} and {MAX_TRANSITION_ALTITUDE_FT}"
+    )]
+    InvalidTransitionAltitude(i32),
     #[error("duplicate aircraft_id {0:?}")]
     DuplicateAircraftId(String),
     #[error("aircraft {aircraft_id:?} has empty {field}")]
@@ -202,6 +215,13 @@ impl ScenarioFile {
         if airport.is_empty() {
             return Err(ScenarioValidationError::EmptyAirport);
         }
+        if !(MIN_TRANSITION_ALTITUDE_FT..=MAX_TRANSITION_ALTITUDE_FT)
+            .contains(&self.transition_altitude_ft)
+        {
+            return Err(ScenarioValidationError::InvalidTransitionAltitude(
+                self.transition_altitude_ft,
+            ));
+        }
 
         let mut ids = HashSet::with_capacity(self.aircraft.len());
         let mut aircraft = Vec::with_capacity(self.aircraft.len());
@@ -233,6 +253,7 @@ impl ScenarioFile {
             student_position_type: self.student_position_type,
             initial_active_runway: self.initial_active_runway.clone(),
             metar: self.metar.clone(),
+            transition_altitude_ft: self.transition_altitude_ft,
             aircraft,
         })
     }
@@ -352,6 +373,7 @@ impl ScenarioAircraft {
                 altitude_ft: physical.altitude_ft,
                 ground_speed_kt: physical.ground_speed_kt,
                 air_speed_kt: physical.air_speed_kt,
+                vertical_speed_fpm: 0.0,
                 movement_mode: physical.movement_mode,
                 squawk_mode: physical.squawk_mode,
                 squawk_code: physical.squawk_code.clone(),
@@ -520,6 +542,32 @@ assigned_squawk = "4123"
                 "ac_001".into()
             ))
         );
+    }
+
+    #[test]
+    fn transition_altitude_defaults_resolves_and_rejects_out_of_range_values() {
+        let resolved = parsed_sample().resolve(no_stand_lookup).unwrap();
+        assert_eq!(resolved.transition_altitude_ft, 4_000);
+
+        let custom = SAMPLE.replacen(
+            "student_position_type = \"gnd\"\n",
+            "student_position_type = \"gnd\"\ntransition_altitude_ft = 6000\n",
+            1,
+        );
+        let resolved = ScenarioFile::from_toml_str(&custom)
+            .unwrap()
+            .resolve(no_stand_lookup)
+            .unwrap();
+        assert_eq!(resolved.transition_altitude_ft, 6_000);
+
+        for invalid in [0, 999, 20_001] {
+            let mut file = parsed_sample();
+            file.transition_altitude_ft = invalid;
+            assert_eq!(
+                file.resolve(no_stand_lookup).unwrap_err(),
+                ScenarioValidationError::InvalidTransitionAltitude(invalid)
+            );
+        }
     }
 
     #[test]

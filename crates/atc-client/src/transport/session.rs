@@ -108,6 +108,18 @@ mod tests {
     use atc_shared::scenario::ScenarioFile;
     use atc_shared::sector::SectorIdentity;
 
+    fn expanded_lines(item: &traffic::TrafficRenderItem<'_>) -> (String, String) {
+        let label = item.label(true, atc_shared::session::DEFAULT_TRANSITION_ALTITUDE_FT);
+        let row = |index: usize| {
+            label
+                .rows
+                .get(index)
+                .map(|row| row.text.clone())
+                .unwrap_or_default()
+        };
+        (row(0), row(1))
+    }
+
     #[test]
     fn join_address_accepts_a_bare_host_or_copied_url() {
         for address in ["127.0.0.1:8080", " http://127.0.0.1:8080/ "] {
@@ -308,12 +320,12 @@ status = "pushback"
             assert_eq!(items.len(), 2);
             assert_eq!(items[0].position_m, airport.stands[0].position);
             assert_eq!(
-                items[0].label_lines(),
+                expanded_lines(&items[0]),
                 ("CST101 B738/M".to_owned(), "ZZAB 18 · CLR".to_owned())
             );
             assert_eq!(items[1].position_m, airport.project_geo(-32.994, -70.996));
             assert_eq!(
-                items[1].label_lines(),
+                expanded_lines(&items[1]),
                 ("CST202 A320/M".to_owned(), "ZZCD · PUSH".to_owned())
             );
             assert_ne!(items[0].accent_rgb, items[1].accent_rgb);

@@ -250,6 +250,9 @@ pub struct PhysicalAircraftState {
     pub ground_speed_kt: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub air_speed_kt: Option<f32>,
+    /// Vertical speed in feet per minute: positive in a climb, negative in a descent.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub vertical_speed_fpm: f32,
     pub movement_mode: MovementMode,
     pub squawk_mode: SquawkMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]

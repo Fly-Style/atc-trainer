@@ -72,6 +72,7 @@ pub async fn create_session(
             aircraft: req.initial_aircraft,
             active_runway: req.active_runway.unwrap_or_else(|| "18".into()),
             metar: req.metar.unwrap_or_default(),
+            transition_altitude_ft: atc_shared::session::DEFAULT_TRANSITION_ALTITUDE_FT,
         })
     } else {
         None

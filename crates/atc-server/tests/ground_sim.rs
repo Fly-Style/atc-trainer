@@ -27,6 +27,7 @@ fn aircraft_at(anchor: &GroundAnchor) -> PhysicalAircraftState {
         altitude_ft: 0.0,
         ground_speed_kt: 0.0,
         air_speed_kt: None,
+        vertical_speed_fpm: 0.0,
         movement_mode: MovementMode::Holding,
         squawk_mode: SquawkMode::Standby,
         squawk_code: None,

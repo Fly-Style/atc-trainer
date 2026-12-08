@@ -106,9 +106,11 @@ pub(super) fn render_map_area(
                 );
             }
         })
-        .when(props.chrome.anchors_visible, |map| {
+        .on_hover({
             let dispatch = dispatch.clone();
-            map.on_hover(move |_, window, cx| dispatch.emit(UiEvent::MapHoverChanged, window, cx))
+            move |hovered, window, cx| {
+                dispatch.emit(UiEvent::MapHoverChanged { hovered: *hovered }, window, cx);
+            }
         })
         .on_scroll_wheel({
             let dispatch = dispatch.clone();
@@ -278,6 +280,7 @@ fn map_canvas(
                     traffic,
                     &mut layout,
                     selected_aircraft.as_ref(),
+                    source.transition_altitude_ft(),
                     transform,
                     bounds,
                     window,

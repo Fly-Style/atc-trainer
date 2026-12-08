@@ -229,7 +229,10 @@ impl WorkspaceController {
                 self.cancel_map_press();
                 return;
             }
-            UiEvent::MapHoverChanged => {
+            UiEvent::MapHoverChanged { hovered } => {
+                if !hovered {
+                    self.traffic_layout.borrow_mut().update_hover(None);
+                }
                 cx.notify();
                 return;
             }
@@ -334,7 +337,12 @@ impl WorkspaceController {
     fn mouse_move(&mut self, position: Point<Pixels>, dragging: bool, cx: &mut Context<Self>) {
         if !dragging {
             self.cancel_map_press();
-            if !visible_anchors(self.state.airport(), self.state.role()).is_empty() {
+            let hover_changed = self
+                .traffic_layout
+                .borrow_mut()
+                .update_hover(Some(position));
+            if hover_changed || !visible_anchors(self.state.airport(), self.state.role()).is_empty()
+            {
                 cx.notify();
             }
             return;

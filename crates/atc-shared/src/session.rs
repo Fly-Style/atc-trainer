@@ -6,6 +6,14 @@ use crate::validation::is_valid_atc_callsign;
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
+/// Transition altitude used when a scenario does not give one (feet AMSL).
+pub const DEFAULT_TRANSITION_ALTITUDE_FT: i32 = 4_000;
+
+#[must_use]
+pub const fn default_transition_altitude_ft() -> i32 {
+    DEFAULT_TRANSITION_ALTITUDE_FT
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionStatus {
@@ -107,6 +115,9 @@ pub struct SessionState {
     pub aircraft: Vec<AircraftState>,
     pub active_runway: String,
     pub metar: String,
+    /// Altitude (ft) at and above which labels show a flight level.
+    #[serde(default = "default_transition_altitude_ft")]
+    pub transition_altitude_ft: i32,
     #[serde(with = "time::serde::rfc3339")]
     pub server_time: OffsetDateTime,
     pub revision: u64,
