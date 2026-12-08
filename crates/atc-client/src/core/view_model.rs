@@ -8,6 +8,7 @@ use crate::sector::{Airport, Sector};
 use super::{
     airspace::{airspace_paint, airspace_toggles, AirspacePaint, AirspaceToggleProps},
     anchors::{supports_pushback, supports_taxi, visible_anchors, AnchorPaintMode},
+    approach_gate::{approach_gates, ApproachGate},
     camera::{project_map_point, viewport, MapBounds, SectorCamera},
     context_menu::{context_menu_props_for_session, ContextMenuProps},
     control_panel::{control_panel_props_for_session, ControlPanelProps},
@@ -132,6 +133,7 @@ pub(crate) struct MapWorkspaceViewModel<'a> {
     pub airport_bounds: Option<MapBounds>,
     pub camera: SectorCamera,
     pub airspace: AirspacePaint,
+    pub approach_gates: Vec<ApproachGate>,
     pub anchor_paint: Option<AnchorPaintMode>,
     pub traffic: Option<TrafficSource>,
     pub visibility: AircraftVisibilityPolicy,
@@ -453,6 +455,7 @@ impl<'a> WorkspaceViewModel<'a> {
                 airport_bounds: state.airport_bounds,
                 camera: state.camera,
                 airspace,
+                approach_gates: arrival_approach_gates(state),
                 anchor_paint: instructor.map(|_| {
                     if picking_pushback {
                         AnchorPaintMode::PickingPushback {
@@ -482,6 +485,20 @@ impl<'a> WorkspaceViewModel<'a> {
             }),
         }
     }
+}
+
+/// Builds the gates for the tower controller's arrival runways at the airport on the map.
+fn arrival_approach_gates(state: &WorkspaceState) -> Vec<ApproachGate> {
+    let (Some(active), Some(airport)) = (state.active_runways(), state.airport()) else {
+        return Vec::new();
+    };
+    if state
+        .runway_picker_airport()
+        .is_none_or(|picker| picker.id != airport.id)
+    {
+        return Vec::new();
+    }
+    approach_gates(airport, active.arr_runways())
 }
 
 fn host_button(

@@ -137,6 +137,7 @@ pub struct Airport {
     pub labels: Vec<Label>,
     pub stands: Vec<Stand>,
     pub runways: Vec<RunwayEnd>,
+    pub runway_thresholds: Vec<RunwayThreshold>,
     pub sids: Vec<SidProcedure>,
     pub vfr_points: Vec<VfrPoint>,
     pub anchors: Result<Vec<Anchor>, AnchorFileError>,
@@ -223,6 +224,16 @@ pub struct RunwayEnd {
     pub name: String,
     /// Normalized course in `0..=359` degrees when provided by `[RUNWAY]`.
     pub course_deg: Option<u16>,
+}
+
+/// A runway end threshold from a `[RUNWAY]` record that has coordinates.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RunwayThreshold {
+    pub runway: String,
+    /// East and north offsets in metres of this runway end's threshold.
+    pub position: [f64; 2],
+    /// East and north offsets in metres of the reciprocal runway end's threshold.
+    pub reciprocal_position: [f64; 2],
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -417,6 +428,7 @@ pub fn load(path: &Path) -> Result<Sector, SectorError> {
                 labels: Vec::new(),
                 stands: Vec::new(),
                 runways: Vec::new(),
+                runway_thresholds: Vec::new(),
                 sids: Vec::new(),
                 vfr_points: Vec::new(),
             });
@@ -458,6 +470,7 @@ pub fn load(path: &Path) -> Result<Sector, SectorError> {
         airport.labels.shrink_to_fit();
         airport.stands.shrink_to_fit();
         airport.runways.shrink_to_fit();
+        airport.runway_thresholds.shrink_to_fit();
         airport.sids.shrink_to_fit();
         airport.vfr_points.shrink_to_fit();
     }
@@ -831,6 +844,12 @@ fn attach_labels(airports: &mut [Airport], kind: LabelKind, record: &str) {
                 if let Some((lat1, lon1, lat2, lon2)) = coords {
                     push_label(airport, kind, &first_name, lat1, lon1);
                     push_label(airport, kind, &second_name, lat2, lon2);
+                    if let (Some(first_end), Some(second_end)) =
+                        (coordinates(lat1, lon1), coordinates(lat2, lon2))
+                    {
+                        push_threshold(airport, &first_name, first_end, second_end);
+                        push_threshold(airport, &second_name, second_end, first_end);
+                    }
                 }
             }
         }
@@ -883,6 +902,23 @@ fn push_runway_end(airport: &mut Airport, name: &str, course_deg: Option<u16>) {
     airport.runways.push(RunwayEnd {
         name: name.to_ascii_uppercase(),
         course_deg,
+    });
+}
+
+fn push_threshold(airport: &mut Airport, name: &str, position: [f64; 2], reciprocal: [f64; 2]) {
+    if name.is_empty()
+        || position == reciprocal
+        || airport
+            .runway_thresholds
+            .iter()
+            .any(|existing| existing.runway.eq_ignore_ascii_case(name))
+    {
+        return;
+    }
+    airport.runway_thresholds.push(RunwayThreshold {
+        runway: name.to_ascii_uppercase(),
+        position,
+        reciprocal_position: reciprocal,
     });
 }
 
@@ -1369,6 +1405,10 @@ fn project(airport: &mut Airport) {
     }
     for point in &mut airport.vfr_points {
         point.position = project(point.position);
+    }
+    for threshold in &mut airport.runway_thresholds {
+        threshold.position = project(threshold.position);
+        threshold.reciprocal_position = project(threshold.reciprocal_position);
     }
     if let Ok(anchors) = &mut airport.anchors {
         for anchor in anchors {
