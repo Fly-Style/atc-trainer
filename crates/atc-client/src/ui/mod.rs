@@ -64,7 +64,9 @@ pub(crate) enum UiEvent {
         position: Point<Pixels>,
         delta_y: f64,
     },
-    MapHoverChanged,
+    MapHoverChanged {
+        hovered: bool,
+    },
     CancelPushback,
     ToggleRoutePicking,
     UndoRouteAnchor,

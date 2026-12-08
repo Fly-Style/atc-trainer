@@ -52,6 +52,7 @@ fn empty_snapshot() -> SessionState {
         aircraft: vec![],
         active_runway: "36".into(),
         metar: String::new(),
+        transition_altitude_ft: atc_shared::session::DEFAULT_TRANSITION_ALTITUDE_FT,
         server_time: OffsetDateTime::now_utc(),
         revision: 1,
     }
@@ -89,6 +90,7 @@ fn sample_aircraft(id: &str, lon: f64, lat: f64) -> AircraftState {
             auto_stopped_for_occupancy: false,
             ground_speed_kt: 0.0,
             air_speed_kt: None,
+            vertical_speed_fpm: 0.0,
             altitude_ft: 0.0,
         },
         student: StudentAircraftState {
@@ -320,6 +322,7 @@ fn load_scenario(workspace: &mut WorkspaceState) -> Transition {
             student_position_type: StudentPositionType::Gnd,
             initial_active_runway: "18".into(),
             metar: String::new(),
+            transition_altitude_ft: atc_shared::session::DEFAULT_TRANSITION_ALTITUDE_FT,
             aircraft: vec![aircraft],
         }),
     ))))

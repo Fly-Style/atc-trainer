@@ -459,7 +459,7 @@ mod tests {
             panic!("an admitted student with a matching sector can view the map");
         };
         assert!(view.error.is_none());
-        assert!(!props.chrome.anchors_visible && !props.chrome.allow_aircraft_menu);
+        assert!(!props.chrome.allow_aircraft_menu);
         assert!(props.anchor_paint.is_none()
             && props.menu.is_none()
             && props.pushback.is_none()

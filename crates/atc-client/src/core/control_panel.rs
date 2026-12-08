@@ -657,6 +657,7 @@ mod tests {
                 altitude_ft: 0.0,
                 ground_speed_kt: 0.0,
                 air_speed_kt: None,
+                vertical_speed_fpm: 0.0,
                 movement_mode: MovementMode::Holding,
                 squawk_mode: SquawkMode::Standby,
                 squawk_code: None,
@@ -723,6 +724,7 @@ mod tests {
             aircraft,
             active_runway: "36R".into(),
             metar: String::new(),
+            transition_altitude_ft: atc_shared::session::DEFAULT_TRANSITION_ALTITUDE_FT,
             server_time: time::OffsetDateTime::UNIX_EPOCH,
             revision: 1,
         }

@@ -168,6 +168,7 @@ pub fn step_airborne(
     let next_tas_f32 = next_tas as f32;
     aircraft.heading_deg = next_hdg;
     aircraft.altitude_ft = next_alt as f32;
+    aircraft.vertical_speed_fpm = ((next_alt - current_alt) * 60.0 / dt_secs) as f32;
     aircraft.ground_speed_kt = next_tas_f32;
     aircraft.air_speed_kt = Some(next_tas_f32);
     aircraft.movement_mode = MovementMode::Airborne;
@@ -215,6 +216,7 @@ mod tests {
             altitude_ft,
             ground_speed_kt: tas_kt,
             air_speed_kt: Some(tas_kt),
+            vertical_speed_fpm: 0.0,
             movement_mode: MovementMode::Airborne,
             squawk_mode: SquawkMode::Charlie,
             squawk_code: Some("1000".into()),
@@ -426,6 +428,28 @@ mod tests {
             prev_alt = alt;
         }
         assert_eq!(boeing.altitude_ft, 3_000.0);
+    }
+
+    #[test]
+    fn airborne_step_reports_vertical_speed_for_climb_level_and_descent() {
+        let a320 = A320_PERFORMANCE;
+        let mut aircraft = airborne_aircraft(0.0, 1_000.0, a320.initial_climb_kt as f32);
+        let target = |altitude_ft| AirborneTarget {
+            speed_kt: a320.initial_climb_kt,
+            altitude_ft,
+            heading_deg: 0.0,
+            turn_direction: TurnDirection::Shortest,
+        };
+
+        step_airborne(&mut aircraft, a320, target(5_000.0), SIM_TICK_SECS);
+        assert!((f64::from(aircraft.vertical_speed_fpm) - a320.climb_fpm).abs() < 1.0);
+
+        let level = target(f64::from(aircraft.altitude_ft));
+        step_airborne(&mut aircraft, a320, level, SIM_TICK_SECS);
+        assert_eq!(aircraft.vertical_speed_fpm, 0.0);
+
+        step_airborne(&mut aircraft, a320, target(0.0), SIM_TICK_SECS);
+        assert!((f64::from(aircraft.vertical_speed_fpm) + a320.descent_fpm).abs() < 1.0);
     }
 
     #[test]

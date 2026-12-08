@@ -339,7 +339,7 @@ async fn instructor_and_student_sync_synthetic_scenario_and_render_matching_traf
     for (inst, stud) in instructor_items.iter().zip(&student_items) {
         assert_eq!(inst.position_m, stud.position_m);
         assert_eq!(inst.accent_rgb, stud.accent_rgb);
-        assert_eq!(inst.label_lines(), stud.label_lines());
+        assert_eq!(expanded_lines(inst), expanded_lines(stud));
     }
 
     let stand_100 = instructor_airport
@@ -360,15 +360,15 @@ async fn instructor_and_student_sync_synthetic_scenario_and_render_matching_traf
     );
 
     assert_eq!(
-        student_items[0].label_lines(),
+        expanded_lines(&student_items[0]),
         ("CST101 B738/M".to_owned(), "ZZAB 18 · CLR".to_owned())
     );
     assert_eq!(
-        student_items[1].label_lines(),
+        expanded_lines(&student_items[1]),
         ("CST202 A320/M".to_owned(), "ZZCD".to_owned())
     );
     assert_eq!(
-        student_items[2].label_lines(),
+        expanded_lines(&student_items[2]),
         ("CST303 C172/L".to_owned(), "ZZEF 18 · PUSH".to_owned())
     );
     assert_ne!(student_items[0].accent_rgb, student_items[1].accent_rgb);
@@ -703,4 +703,16 @@ async fn student_map_mark_editor_emits_update_command_and_syncs_to_instructor_ov
             .is_err(),
         "rejected student edit must not broadcast to instructor"
     );
+}
+
+fn expanded_lines(item: &traffic::TrafficRenderItem<'_>) -> (String, String) {
+    let label = item.label(true, atc_shared::session::DEFAULT_TRANSITION_ALTITUDE_FT);
+    let row = |index: usize| {
+        label
+            .rows
+            .get(index)
+            .map(|row| row.text.clone())
+            .unwrap_or_default()
+    };
+    (row(0), row(1))
 }

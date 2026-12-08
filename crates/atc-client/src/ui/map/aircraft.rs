@@ -3,7 +3,9 @@ use crate::core::{
     silhouettes,
     traffic::{self, dot_bounds, polygon_bounds},
 };
-use crate::ui::theme::{AIRCRAFT_SELECTED, BORDER, MAP, TEXT};
+use crate::ui::theme::{
+    AIRCRAFT_SELECTED, LABEL_BORDER_AIRBORNE, LABEL_BORDER_GROUND, LABEL_WAKE, MAP, TEXT,
+};
 use atc_shared::ids::AircraftId;
 use gpui::{
     fill, point, px, rgb, size, App, Bounds, PathBuilder, Pixels, Point, Size, TextRun, Window,
@@ -15,31 +17,77 @@ struct PreparedAircraft<'a> {
     vertex_count: usize,
     silhouette_bounds: Bounds<Pixels>,
     color: gpui::Rgba,
-    top: gpui::ShapedLine,
-    bottom: Option<gpui::ShapedLine>,
+    style: LabelStyle,
+    /// Box size of the default (collapsed) label, used for placement.
     dimensions: Size<Pixels>,
+    /// Box size of the painted label: larger than `dimensions` while hovered.
+    painted_dimensions: Size<Pixels>,
     label: Option<Bounds<Pixels>>,
+}
+
+struct LabelStyle {
+    border: gpui::Rgba,
+    text_inset: Point<Pixels>,
+    rows: Vec<(gpui::ShapedLine, Pixels)>,
 }
 
 fn prepare_aircraft<'a>(
     traffic: impl Iterator<Item = traffic::TrafficRenderItem<'a>>,
+    hovered: Option<&AircraftId>,
+    transition_altitude_ft: i32,
     transform: SectorTransform,
     bounds: Bounds<Pixels>,
     window: &Window,
 ) -> Vec<PreparedAircraft<'a>> {
     let font = window.text_style().font();
-    let shape = |text: String, font_size: Pixels, text_color: gpui::Rgba| {
-        let run = TextRun {
-            len: text.len(),
-            font: font.clone(),
-            color: text_color.into(),
-            background_color: None,
-            underline: None,
-            strikethrough: None,
+    let run = |len: usize, color: gpui::Rgba| TextRun {
+        len,
+        font: font.clone(),
+        color: color.into(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let style = |label: traffic::AircraftLabel, accent: gpui::Rgba| {
+        let mut width = px(0.0);
+        let rows = label
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(index, row)| {
+                let color = if index == 0 { accent } else { rgb(TEXT) };
+                let runs = match &row.wake {
+                    Some(wake) => vec![
+                        run(wake.start, color),
+                        run(wake.len(), rgb(LABEL_WAKE)),
+                        run(row.text.len() - wake.end, color),
+                    ],
+                    None => vec![run(row.text.len(), color)],
+                };
+                let runs: Vec<_> = runs.into_iter().filter(|run| run.len > 0).collect();
+                let line = window.text_system().shape_line(
+                    row.text.clone().into(),
+                    px(row.font.size_px()),
+                    &runs,
+                    None,
+                );
+                width = width.max(line.width);
+                (line, px(row.font.line_height_px()))
+            })
+            .collect();
+        let border = match label.surface {
+            traffic::LabelSurface::Ground => rgb(LABEL_BORDER_GROUND),
+            traffic::LabelSurface::Airborne => rgb(LABEL_BORDER_AIRBORNE),
         };
-        window
-            .text_system()
-            .shape_line(text.into(), font_size, &[run], None)
+        let dimensions = label.box_size(width);
+        (
+            LabelStyle {
+                border,
+                text_inset: label.text_inset(),
+                rows,
+            },
+            dimensions,
+        )
     };
 
     traffic
@@ -62,14 +110,12 @@ fn prepare_aircraft<'a>(
             }
             let center = project_map_point(transform, bounds.origin, item.position_m);
             let color = rgb(item.accent_rgb);
-            let (first_line, second_line) = item.label_lines();
-            let top = shape(first_line, px(traffic::LABEL_PRIMARY_FONT_PX), color);
-            let bottom = (!second_line.is_empty())
-                .then(|| shape(second_line, px(traffic::LABEL_SECONDARY_FONT_PX), rgb(TEXT)));
-            let text_width = bottom
-                .as_ref()
-                .map_or(top.width, |line| top.width.max(line.width));
-            let dimensions = traffic::label_box_dimensions(text_width, bottom.is_some());
+            let (collapsed, dimensions) = style(item.label(false, transition_altitude_ft), color);
+            let (style, painted_dimensions) = if hovered == Some(item.aircraft_id()) {
+                style(item.label(true, transition_altitude_ft), color)
+            } else {
+                (collapsed, dimensions)
+            };
             Some(PreparedAircraft {
                 item,
                 center,
@@ -77,25 +123,34 @@ fn prepare_aircraft<'a>(
                 vertex_count,
                 silhouette_bounds,
                 color,
-                top,
-                bottom,
+                style,
                 dimensions,
+                painted_dimensions,
                 label: None,
             })
         })
         .collect()
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn paint_aircraft<'a>(
     traffic: impl Iterator<Item = traffic::TrafficRenderItem<'a>>,
     layout: &mut traffic::TrafficLayout,
     selected_aircraft: Option<&AircraftId>,
+    transition_altitude_ft: i32,
     transform: SectorTransform,
     bounds: Bounds<Pixels>,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let mut prepared = prepare_aircraft(traffic, transform, bounds, window);
+    let mut prepared = prepare_aircraft(
+        traffic,
+        layout.hovered.as_ref(),
+        transition_altitude_ft,
+        transform,
+        bounds,
+        window,
+    );
     if prepared.is_empty() {
         return;
     }
@@ -134,12 +189,25 @@ pub(super) fn paint_aircraft<'a>(
         }
     }
 
+    // A hovered label grows from the origin of its default placement, so the cursor stays on it.
+    for entry in &mut prepared {
+        if let Some(label) = &mut entry.label {
+            *label = traffic::grow_label_in_place(*label, entry.painted_dimensions, bounds);
+        }
+    }
+
     paint_markers(&prepared, selected_aircraft, layout, window);
 
-    // 3. Paint aircraft labels on top and record hit areas in paint order.
-    let primary_line_height = px(traffic::LABEL_PRIMARY_LINE_HEIGHT_PX);
-    let secondary_line_height = px(traffic::LABEL_SECONDARY_LINE_HEIGHT_PX);
-    let secondary_y_offset = px(traffic::LABEL_PRIMARY_LINE_HEIGHT_PX + traffic::LABEL_LINE_GAP_PX);
+    // 3. Paint aircraft labels on top and record hit areas in paint order; the hovered label is last.
+    if let Some(hovered) = layout.hovered.as_ref() {
+        if let Some(index) = prepared
+            .iter()
+            .position(|entry| entry.item.aircraft_id() == hovered)
+        {
+            let entry = prepared.remove(index);
+            prepared.push(entry);
+        }
+    }
     layout.labels.reserve(prepared.len());
     for entry in prepared {
         let Some(label) = entry.label else {
@@ -147,8 +215,8 @@ pub(super) fn paint_aircraft<'a>(
         };
         window.paint_quad(
             fill(label, gpui::rgba(0x171a_1bf2))
-                .border_widths(px(1.0))
-                .border_color(rgb(BORDER)),
+                .border_widths(px(traffic::LABEL_BORDER_WIDTH_PX))
+                .border_color(entry.style.border),
         );
         window.paint_quad(fill(
             Bounds::new(
@@ -160,21 +228,10 @@ pub(super) fn paint_aircraft<'a>(
             ),
             entry.color,
         ));
-        let text_origin = label.origin
-            + point(
-                px(traffic::LABEL_TEXT_LEFT_INSET_PX),
-                px(traffic::LABEL_TEXT_VERTICAL_PAD_PX),
-            );
-        let _ = entry
-            .top
-            .paint(text_origin, primary_line_height, window, cx);
-        if let Some(bottom) = entry.bottom {
-            let _ = bottom.paint(
-                text_origin + point(px(0.0), secondary_y_offset),
-                secondary_line_height,
-                window,
-                cx,
-            );
+        let mut text_origin = label.origin + entry.style.text_inset;
+        for (line, line_height) in &entry.style.rows {
+            let _ = line.paint(text_origin, *line_height, window, cx);
+            text_origin.y += *line_height + px(traffic::LABEL_LINE_GAP_PX);
         }
         layout.labels.push(traffic::RenderedAircraftLabel {
             aircraft_id: entry.item.aircraft_id().clone(),

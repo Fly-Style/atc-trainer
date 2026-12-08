@@ -14,7 +14,7 @@ use atc_shared::scenario::{ResolvedScenario, ScenarioFile};
 use atc_shared::sector::{SectorIdentity, BUILTIN_SECTOR_ID, BUILTIN_SECTOR_NAME};
 use atc_shared::session::{
     fallback_atc_positions, AtcPosition, ConnectionState, SessionCatalog, SessionState,
-    SessionStatus, SessionSummary, StudentPosition, TrainerInfo,
+    SessionStatus, SessionSummary, StudentPosition, TrainerInfo, DEFAULT_TRANSITION_ALTITUDE_FT,
 };
 use atc_shared::validation::{
     is_valid_atc_callsign, is_valid_atc_frequency, is_valid_coordinates, is_valid_squawk,
@@ -50,6 +50,7 @@ pub struct SessionRecord {
     pub aircraft: Vec<AircraftState>,
     pub active_runway: String,
     pub metar: String,
+    pub transition_altitude_ft: i32,
     pub revision: u64,
     pub broadcaster: broadcast::Sender<Arc<ServerEvent>>,
     pub log: Arc<SessionLog>,
@@ -102,6 +103,7 @@ impl SessionRecord {
             aircraft: self.aircraft.clone(),
             active_runway: self.active_runway.clone(),
             metar: self.metar.clone(),
+            transition_altitude_ft: self.transition_altitude_ft,
             server_time: OffsetDateTime::now_utc(),
             revision: self.revision,
         }
@@ -209,6 +211,7 @@ pub(crate) struct SessionSeed {
     pub aircraft: Vec<AircraftState>,
     pub active_runway: String,
     pub metar: String,
+    pub transition_altitude_ft: i32,
 }
 
 #[derive(Default)]
@@ -260,6 +263,7 @@ impl SessionRegistry {
             aircraft: scenario.aircraft,
             active_runway: scenario.initial_active_runway,
             metar: scenario.metar,
+            transition_altitude_ft: scenario.transition_altitude_ft,
         });
         self.create_seeded(cfg, name, lead_trainer_id, Some(sector), seed, catalog)
     }
@@ -285,11 +289,13 @@ impl SessionRegistry {
             mut aircraft,
             active_runway,
             metar,
+            transition_altitude_ft,
         } = seed.unwrap_or_else(|| SessionSeed {
             airport_icao: None,
             aircraft: Vec::new(),
             active_runway: "18".into(),
             metar: String::new(),
+            transition_altitude_ft: DEFAULT_TRANSITION_ALTITUDE_FT,
         });
         if atc_positions.is_empty() {
             if let Some(icao) = airport_icao.as_deref() {
@@ -346,6 +352,7 @@ impl SessionRegistry {
             aircraft,
             active_runway,
             metar,
+            transition_altitude_ft,
             revision: 1,
             broadcaster,
             log: Arc::new(log),
@@ -509,6 +516,7 @@ fn resolve_seed(
                     aircraft: resolved.aircraft,
                     active_runway: resolved.initial_active_runway,
                     metar: resolved.metar,
+                    transition_altitude_ft: resolved.transition_altitude_ft,
                 })
             })
             .transpose(),

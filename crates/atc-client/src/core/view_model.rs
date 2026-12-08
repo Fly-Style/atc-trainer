@@ -105,7 +105,6 @@ pub(crate) enum JoinScreenProps {
 
 pub(crate) struct MapChromeProps<'a> {
     pub airport: Option<&'a Airport>,
-    pub anchors_visible: bool,
     pub allow_aircraft_menu: bool,
     pub picking_pushback: bool,
 }
@@ -445,7 +444,6 @@ impl<'a> WorkspaceViewModel<'a> {
                     }),
                 chrome: MapChromeProps {
                     airport,
-                    anchors_visible: !anchors.is_empty(),
                     allow_aircraft_menu: instructor.is_some()
                         || (admitted_student.is_some() && state.session.is_some()),
                     picking_pushback,
@@ -845,6 +843,7 @@ mod tests {
                 aircraft: Vec::new(),
                 active_runway: "36R".into(),
                 metar: String::new(),
+                transition_altitude_ft: atc_shared::session::DEFAULT_TRANSITION_ALTITUDE_FT,
                 server_time: OffsetDateTime::now_utc(),
                 revision: 1,
             })),
@@ -953,6 +952,7 @@ mod tests {
                 altitude_ft: 400.0,
                 ground_speed_kt: 0.0,
                 air_speed_kt: None,
+                vertical_speed_fpm: 0.0,
                 movement_mode: MovementMode::Parked,
                 squawk_mode: SquawkMode::Standby,
                 squawk_code: None,
@@ -988,6 +988,7 @@ mod tests {
             aircraft: vec![dep],
             active_runway: "36R".into(),
             metar: String::new(),
+            transition_altitude_ft: atc_shared::session::DEFAULT_TRANSITION_ALTITUDE_FT,
             server_time: OffsetDateTime::now_utc(),
             revision: 1,
         };
@@ -1185,6 +1186,7 @@ mod tests {
                 altitude_ft: 400.0,
                 ground_speed_kt: 0.0,
                 air_speed_kt: None,
+                vertical_speed_fpm: 0.0,
                 movement_mode: MovementMode::Parked,
                 squawk_mode: SquawkMode::Standby,
                 squawk_code: None,
@@ -1249,6 +1251,7 @@ mod tests {
                 aircraft: vec![dep],
                 active_runway: "36R".into(),
                 metar: String::new(),
+                transition_altitude_ft: atc_shared::session::DEFAULT_TRANSITION_ALTITUDE_FT,
                 server_time: OffsetDateTime::now_utc(),
                 revision: 1,
             })),
@@ -1459,6 +1462,7 @@ mod tests {
                 altitude_ft: 0.0,
                 ground_speed_kt: 0.0,
                 air_speed_kt: None,
+                vertical_speed_fpm: 0.0,
                 movement_mode: MovementMode::Holding,
                 squawk_mode: SquawkMode::Standby,
                 squawk_code: None,
@@ -1543,6 +1547,7 @@ mod tests {
                 ],
                 active_runway: "36R".into(),
                 metar: String::new(),
+                transition_altitude_ft: atc_shared::session::DEFAULT_TRANSITION_ALTITUDE_FT,
                 server_time: OffsetDateTime::now_utc(),
                 revision: 1,
             })),
@@ -1845,6 +1850,7 @@ mod tests {
                 aircraft: Vec::new(),
                 active_runway: "36R".into(),
                 metar: String::new(),
+                transition_altitude_ft: atc_shared::session::DEFAULT_TRANSITION_ALTITUDE_FT,
                 server_time: OffsetDateTime::now_utc(),
                 revision: 1,
             })),
@@ -1918,6 +1924,7 @@ mod tests {
                 altitude_ft: 420.0,
                 ground_speed_kt: 0.0,
                 air_speed_kt: None,
+                vertical_speed_fpm: 0.0,
                 movement_mode: MovementMode::Parked,
                 squawk_mode: SquawkMode::Standby,
                 squawk_code: None,
@@ -1970,6 +1977,7 @@ mod tests {
             aircraft: vec![ground_dep, airborne],
             active_runway: "36R".into(),
             metar: metar.into(),
+            transition_altitude_ft: atc_shared::session::DEFAULT_TRANSITION_ALTITUDE_FT,
             server_time: OffsetDateTime::now_utc(),
             revision: 1,
         };

@@ -393,6 +393,7 @@ mod tests {
                 altitude_ft: 427.0,
                 ground_speed_kt: 0.0,
                 air_speed_kt: None,
+                vertical_speed_fpm: 0.0,
                 movement_mode: MovementMode::Parked,
                 squawk_mode: SquawkMode::Standby,
                 squawk_code: None,

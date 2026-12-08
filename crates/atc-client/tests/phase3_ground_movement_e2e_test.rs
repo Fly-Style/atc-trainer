@@ -62,6 +62,7 @@ fn aircraft(
             altitude_ft: 0.0,
             ground_speed_kt: 0.0,
             air_speed_kt: None,
+            vertical_speed_fpm: 0.0,
             movement_mode,
             squawk_mode: SquawkMode::Standby,
             squawk_code: None,
@@ -116,6 +117,7 @@ impl HostedSession {
             student_position_type: StudentPositionType::Gnd,
             initial_active_runway: "18".into(),
             metar: String::new(),
+            transition_altitude_ft: atc_shared::session::DEFAULT_TRANSITION_ALTITUDE_FT,
             aircraft,
         };
         let HostStartup {

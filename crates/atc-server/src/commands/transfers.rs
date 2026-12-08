@@ -429,6 +429,7 @@ mod tests {
             aircraft: vec![ac1, ac2],
             active_runway: "36R".into(),
             metar: String::new(),
+            transition_altitude_ft: atc_shared::session::DEFAULT_TRANSITION_ALTITUDE_FT,
             revision: 1,
             broadcaster,
             log: Arc::new(SessionLog::new(SessionId::new("sess_trf"), None).unwrap()),
@@ -573,6 +574,7 @@ mod tests {
                     aircraft: Vec::new(),
                     active_runway: "36R".into(),
                     metar: String::new(),
+                    transition_altitude_ft: atc_shared::session::DEFAULT_TRANSITION_ALTITUDE_FT,
                 }),
                 SessionCatalog::default(),
             )
