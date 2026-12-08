@@ -566,6 +566,7 @@ mod tests {
             active_pushback: None,
             active_ground_leg_speed_kt: None,
             auto_stopped_for_occupancy: false,
+            runway_clearance: None,
         }
     }
 

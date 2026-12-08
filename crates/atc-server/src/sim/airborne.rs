@@ -175,7 +175,11 @@ pub fn step_airborne(
     true
 }
 
-fn heading_delta_deg(current_deg: f64, target_deg: f64, direction: TurnDirection) -> f64 {
+pub(super) fn heading_delta_deg(
+    current_deg: f64,
+    target_deg: f64,
+    direction: TurnDirection,
+) -> f64 {
     let cw_diff = (target_deg - current_deg).rem_euclid(360.0);
     if cw_diff <= HEADING_EPSILON_DEG || 360.0 - cw_diff <= HEADING_EPSILON_DEG {
         return 0.0;
@@ -227,6 +231,7 @@ mod tests {
             active_pushback: None,
             active_ground_leg_speed_kt: None,
             auto_stopped_for_occupancy: false,
+            runway_clearance: None,
         }
     }
 

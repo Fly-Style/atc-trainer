@@ -39,6 +39,10 @@ pub struct AircraftPerformance {
     pub bank_angle_deg: f64,
     /// Maximum heading turn rate cap in degrees per second.
     pub max_turn_rate_deg_per_sec: f64,
+    /// Ground acceleration in the takeoff roll in knots per second.
+    pub takeoff_accel_kt_per_sec: f64,
+    /// Braking deceleration in the landing roll in knots per second.
+    pub rollout_decel_kt_per_sec: f64,
 }
 
 /// Built-in Airbus A320 performance profile (`M`).
@@ -57,6 +61,8 @@ pub const A320_PERFORMANCE: AircraftPerformance = AircraftPerformance {
     descent_fpm: 1_800.0,
     bank_angle_deg: 25.0,
     max_turn_rate_deg_per_sec: 3.0,
+    takeoff_accel_kt_per_sec: 4.0,
+    rollout_decel_kt_per_sec: 3.0,
 };
 
 /// Built-in Boeing 737-800 performance profile (`M`).
@@ -75,6 +81,8 @@ pub const B737_800_PERFORMANCE: AircraftPerformance = AircraftPerformance {
     descent_fpm: 1_900.0,
     bank_angle_deg: 25.0,
     max_turn_rate_deg_per_sec: 3.0,
+    takeoff_accel_kt_per_sec: 4.0,
+    rollout_decel_kt_per_sec: 3.0,
 };
 
 /// Built-in Cessna 172 Skyhawk performance profile (`L`).
@@ -93,6 +101,8 @@ pub const C172_PERFORMANCE: AircraftPerformance = AircraftPerformance {
     descent_fpm: 600.0,
     bank_angle_deg: 20.0,
     max_turn_rate_deg_per_sec: 3.0,
+    takeoff_accel_kt_per_sec: 3.5,
+    rollout_decel_kt_per_sec: 4.0,
 };
 
 /// Built-in Boeing 777-300ER performance profile (`H` / `J` wake fallback).
@@ -111,6 +121,8 @@ pub const B77W_PERFORMANCE: AircraftPerformance = AircraftPerformance {
     descent_fpm: 1_700.0,
     bank_angle_deg: 25.0,
     max_turn_rate_deg_per_sec: 2.5,
+    takeoff_accel_kt_per_sec: 3.5,
+    rollout_decel_kt_per_sec: 2.8,
 };
 
 impl AircraftPerformance {

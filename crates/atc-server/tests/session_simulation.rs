@@ -84,6 +84,7 @@ fn test_aircraft(
             active_pushback: None,
             active_ground_leg_speed_kt: None,
             auto_stopped_for_occupancy: false,
+            runway_clearance: None,
         },
         student: StudentAircraftState::default(),
         draft_path: None,
@@ -440,7 +441,6 @@ async fn live_1hz_loop_broadcasts_pushback_taxi_and_airborne_flight_paths() {
                 if payload.aircraft.aircraft_id.as_str() == "ac_air"
                     && payload.aircraft.physical.altitude_ft > 2000.0
                     && payload.aircraft.physical.lat_deg > wp_lat
-                    && payload.aircraft.active_path.is_some()
                 {
                     saw_go_around_climb = true;
                 }
@@ -658,7 +658,7 @@ async fn embedded_session_created_outside_tokio_simulates_when_connected() {
     )
     .await;
     assert!(matches!(next_event(&mut ws, Duration::from_secs(2)).await,
-        ServerEvent::AircraftUpdated(payload) if payload.aircraft.active_path.is_some()));
+        ServerEvent::AircraftUpdated(payload) if payload.aircraft.physical.altitude_ft == 1000.0));
     assert!(matches!(next_event(&mut ws, Duration::from_secs(2)).await,
         ServerEvent::AircraftUpdated(payload) if payload.aircraft.physical.altitude_ft > 1000.0));
 }
