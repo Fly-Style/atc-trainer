@@ -1,9 +1,9 @@
-# UKBB runway operations sample (issue #119).
+# UKBB tower training sample: takeoff, landing and touch-and-go (issue #119).
 # AUI101 waits at RWY-36R-TORA, ready for a takeoff command.
 # WZZ915 flies 4.5 NM south of RWY-36R-TDZ at 2,500 ft, ready for a land command.
 # URVFR flies south of RWY-36L-TDZ at 1,200 ft, ready for a touch-and-go or a low pass.
-scenario_id = "ukbb_runway_demo"
-name = "UKBB Runway Demo"
+scenario_id = "ukbb_twr_sample"
+name = "UKBB Tower Sample"
 sector = "UKBU"
 airport = "UKBB"
 student_position_type = "twr"

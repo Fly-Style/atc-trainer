@@ -805,9 +805,9 @@ assigned_squawk = "4123"
     }
 
     #[test]
-    fn parses_and_resolves_the_checked_in_runway_demo_scenario() {
+    fn parses_and_resolves_the_checked_in_tower_scenario() {
         let demo = ScenarioFile::from_toml_str(include_str!(
-            "../../../docs/scenarios/ukbb-runway-demo.toml"
+            "../../../docs/scenarios/ukbb-tower-sample.toml"
         ))
         .unwrap()
         .resolve_with_anchors(no_stand_lookup, |anchor| match anchor {
