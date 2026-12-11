@@ -60,6 +60,7 @@ pub struct WorkspaceState {
     pub(crate) lists: TrafficListsState,
     pub(crate) flight_plan_open: bool,
     pub(crate) airspace: AirspaceOverlayState,
+    pub(crate) airspace_menu_open: bool,
     auto_host: bool,
     // Preserve the local exercise when the student join form is cancelled.
     suspended_scenario: Option<(Option<PathBuf>, Option<Arc<ResolvedScenario>>)>,
@@ -206,6 +207,8 @@ pub enum WorkspaceIntent {
     ToggleFlightPlan,
     OpenFlightPlan,
     CloseFlightPlan,
+    ToggleAirspaceMenu,
+    DismissAirspaceMenu,
     ToggleAirspaceLayer(AirspaceLayer),
     SetTrafficListFilter {
         kind: TrafficListKind,
@@ -266,10 +269,10 @@ impl WorkspaceState {
     #[must_use]
     pub fn new(config: WorkspaceConfig) -> Self {
         Self {
-            role: ClientRole::Instructor(InstructorRoleState {
+            role: ClientRole::Instructor(Box::new(InstructorRoleState {
                 pending_scenario: config.pending_scenario,
                 ..InstructorRoleState::default()
-            }),
+            })),
             sector: None,
             selected: 0,
             airport_bounds: None,
@@ -285,6 +288,7 @@ impl WorkspaceState {
             lists: TrafficListsState::default(),
             flight_plan_open: false,
             airspace: AirspaceOverlayState::default(),
+            airspace_menu_open: false,
         }
     }
 
@@ -359,14 +363,11 @@ impl WorkspaceState {
     }
 
     #[must_use]
-    pub const fn can_select_airport(&self) -> bool {
-        matches!(
-            &self.role,
-            ClientRole::Instructor(InstructorRoleState {
-                hosting: HostingState::Local,
-                ..
-            })
-        ) && self.session.is_none()
+    pub fn can_select_airport(&self) -> bool {
+        self.role
+            .instructor()
+            .is_some_and(|role| matches!(role.hosting, HostingState::Local))
+            && self.session.is_none()
     }
 
     pub(crate) fn can_join(&self) -> bool {
@@ -729,6 +730,18 @@ impl WorkspaceState {
                     self.close_list_editor_if_matching(Some(kind), &mut transition);
                 }
             }
+            Intent::ToggleAirspaceMenu => {
+                if self.airport().is_some() {
+                    self.airspace_menu_open = !self.airspace_menu_open;
+                    transition.changed = true;
+                }
+            }
+            Intent::DismissAirspaceMenu => {
+                if self.airspace_menu_open {
+                    self.airspace_menu_open = false;
+                    transition.changed = true;
+                }
+            }
             Intent::ToggleAirspaceLayer(layer) => {
                 if self.airport().is_some() {
                     self.airspace.toggle(layer);
@@ -913,6 +926,7 @@ impl WorkspaceState {
             Ok(sector) => {
                 self.sector = Some((file_name, Arc::from(sector)));
                 self.flight_plan_open = false;
+                self.airspace_menu_open = false;
                 if let Some(instructor) = self.role.instructor_mut() {
                     instructor.scenario = None;
                     self.scenario_summary = None;
@@ -988,6 +1002,7 @@ impl WorkspaceState {
                 self.scenario_summary = None;
                 self.lists = TrafficListsState::student_default();
                 self.flight_plan_open = false;
+                self.airspace_menu_open = false;
                 self.role = ClientRole::Student(StudentRoleState::Admitted {
                     address,
                     admission,
@@ -1035,6 +1050,7 @@ impl WorkspaceState {
             return;
         };
         if self.selected != index {
+            self.airspace_menu_open = false;
             if let Some(instructor) = self.role.instructor_mut() {
                 instructor.interaction = InstructorInteraction::default();
             } else if let Some(student) = self.role.student_interaction_mut() {
@@ -1162,6 +1178,7 @@ impl WorkspaceState {
         }
         self.role = ClientRole::Student(StudentRoleState::JoinForm);
         self.flight_plan_open = false;
+        self.airspace_menu_open = false;
         self.error = None;
         transition.push(WorkspaceEffect::CancelPointerGesture);
         transition.push(WorkspaceEffect::OpenJoinFormInputs);
@@ -1176,11 +1193,12 @@ impl WorkspaceState {
         let (pending_scenario, scenario) = self.suspended_scenario.take().unwrap_or_default();
         self.lists = TrafficListsState::default();
         self.flight_plan_open = false;
-        self.role = ClientRole::Instructor(InstructorRoleState {
+        self.airspace_menu_open = false;
+        self.role = ClientRole::Instructor(Box::new(InstructorRoleState {
             pending_scenario,
             scenario,
             ..Default::default()
-        });
+        }));
         self.error = None;
         transition.push(WorkspaceEffect::CloseJoinFormInputs);
         transition.push(WorkspaceEffect::FocusWorkspace);
@@ -2028,6 +2046,7 @@ impl WorkspaceState {
                     interaction.select(Some(id));
                     interaction.menu_anchor = Some(anchor);
                     interaction.transfer_submenu_open = false;
+                    interaction.pattern_submenu_open = false;
                     transition.push(WorkspaceEffect::FocusWorkspace);
                     transition.push(WorkspaceEffect::CancelPointerGesture);
                 }
@@ -2059,6 +2078,18 @@ impl WorkspaceState {
             }
             Intent::ControlPanelAction(ControlPanelAction::PickLanding(option)) => {
                 transition.changed = interaction.toggle_landing_pick(selected, anchors, option);
+            }
+            Intent::ControlPanelAction(ControlPanelAction::SelectPatternJoinRunway(runway)) => {
+                let changed = interaction.pattern_join_runway.as_deref() != Some(runway.as_str())
+                    || interaction.pattern_join_direction.is_some();
+                interaction.pattern_join_runway = Some(runway);
+                interaction.pattern_join_direction = None;
+                transition.changed = changed;
+            }
+            Intent::ControlPanelAction(ControlPanelAction::SelectPatternJoinDirection(direction)) => {
+                let changed = interaction.pattern_join_direction != Some(direction);
+                interaction.pattern_join_direction = Some(direction);
+                transition.changed = changed;
             }
             Intent::ControlPanelAction(action) => {
                 let is_transfer_action = matches!(
@@ -2191,6 +2222,11 @@ impl WorkspaceState {
             return transition;
         }
         if matches!(key, KeyCommand::Escape) {
+            if self.airspace_menu_open {
+                self.airspace_menu_open = false;
+                transition.changed = true;
+                return transition;
+            }
             if let Some(instructor) = self.role.instructor_mut() {
                 if instructor.atc_neighbors_open {
                     instructor.atc_neighbors_open = false;

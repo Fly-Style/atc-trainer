@@ -493,7 +493,7 @@ mod tests {
         assert_eq!(
             visible_anchors(
                 Some(airport),
-                &ClientRole::Instructor(crate::core::role::InstructorRoleState::default())
+                &ClientRole::Instructor(Box::default())
             )
             .len(),
             1

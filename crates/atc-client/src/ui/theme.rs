@@ -19,6 +19,7 @@ pub(crate) const LABEL_WAKE: u32 = 0xff_e1_4d;
 pub(crate) const ROUTE_AMBER: u32 = 0xff_c1_5c;
 pub(crate) const CTR_BOUNDARY: u32 = 0x8f_d3_ff;
 pub(crate) const VFR_POINT: u32 = 0x3d_8b_ff;
+pub(crate) const PATTERN_CIRCUIT: u32 = 0x56_c8_a8;
 pub(crate) const APPROACH_GATE: u32 = 0x9e_b4_b0;
 pub(crate) const BUTTON_BG: u32 = 0x25_2a_2b;
 pub(crate) const BUTTON_HOVER: u32 = 0x34_3b_3b;

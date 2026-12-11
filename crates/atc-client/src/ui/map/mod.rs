@@ -3,6 +3,7 @@ mod airport;
 mod airspace;
 mod anchors;
 mod approach_gate;
+mod pattern;
 mod route;
 
 use std::sync::Arc;
@@ -227,6 +228,7 @@ fn map_canvas(
     let camera = props.camera;
     let map_bounds = props.airport_bounds;
     let airspace = props.airspace;
+    let pattern_overlays = std::mem::take(&mut props.pattern_overlays);
     let approach_gates = std::mem::take(&mut props.approach_gates);
     let anchor_paint = props.anchor_paint;
     let selected_aircraft = props.selected_aircraft.cloned();
@@ -266,6 +268,9 @@ fn map_canvas(
                 cx,
             );
             approach_gate::paint_approach_gates(&approach_gates, project, window);
+            if airspace.traffic_patterns {
+                pattern::paint_traffic_patterns(&pattern_overlays, project, bounds, window);
+            }
             if airspace.vfr_points {
                 airspace::paint_vfr_points(airport, project, bounds, airport_labels, window, cx);
             }

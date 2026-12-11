@@ -832,5 +832,22 @@ assigned_squawk = "4123"
                 GroundState::Flight
             ]
         );
+
+        let vfr_pattern = ScenarioFile::from_toml_str(include_str!(
+            "../../../docs/scenarios/ukbb-vfr-pattern-sample.toml"
+        ))
+        .unwrap()
+        .resolve_with_anchors(no_stand_lookup, |anchor| match anchor {
+            "RWY-36L-TORA" => Ok((50.321_247_5, 30.879_337_5)),
+            _ => Err(AnchorLookupError::NotFound {
+                anchor: anchor.into(),
+            }),
+        })
+        .unwrap();
+        assert_eq!(vfr_pattern.initial_active_runway, "36L");
+        assert_eq!(vfr_pattern.aircraft.len(), 3);
+        assert_eq!(vfr_pattern.aircraft[0].flight_plan.cruise_altitude_ft, Some(1500));
+        assert_eq!(vfr_pattern.aircraft[1].physical.altitude_ft, 1500.0);
+        assert_eq!(vfr_pattern.aircraft[2].physical.altitude_ft, 2000.0);
     }
 }

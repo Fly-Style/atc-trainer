@@ -6,20 +6,26 @@ use gpui::{Bounds, Pixels, SharedString};
 use crate::sector::{Airport, Sector};
 
 use super::{
-    airspace::{airspace_paint, airspace_toggles, AirspacePaint, AirspaceToggleProps},
+    airspace::{
+        airspace_menu_props, airspace_paint, AirspaceMenuButtonProps, AirspaceMenuPopoverProps,
+        AirspacePaint,
+    },
     anchors::{
         supports_pushback, supports_runway_landing, supports_taxi, visible_anchors, AnchorPaintMode,
     },
     approach_gate::{approach_gates, ApproachGate},
     camera::{project_map_point, viewport, MapBounds, SectorCamera},
-    context_menu::{context_menu_props_for_session, ContextMenuProps},
-    control_panel::{control_panel_props_for_session, ControlPanelProps},
+    context_menu::{context_menu_props_with_patterns, ContextMenuProps},
+    control_panel::{control_panel_props_with_patterns, ControlPanelProps},
     flight_plan::{
         flight_plan_overlay_props, FlightPlanButtonProps, FlightPlanOverlayProps,
     },
     lists::{
         build_lists_with_transition, cell_editor_props, list_toggle_buttons,
         traffic_lists_overlay_props, ListToggleButtonProps, TrafficListsOverlayProps,
+    },
+    pattern_ops::{
+        airport_has_traffic_patterns, build_pattern_overlay, PatternCircuitOverlay, PatternContext,
     },
     pushback::{pushback_popover, PushbackPopoverProps},
     role::{ClientRole, HostingState, InteractionMode, StudentRoleState},
@@ -62,7 +68,8 @@ pub(crate) struct ToolbarProps<'a> {
     pub transfers_button: Option<TransfersButtonProps>,
     pub list_buttons: Option<[ListToggleButtonProps; 2]>,
     pub flight_plan_button: Option<FlightPlanButtonProps>,
-    pub airspace_buttons: [Option<AirspaceToggleProps>; 2],
+    pub airspace_button: Option<AirspaceMenuButtonProps>,
+    pub airspace_popover: Option<AirspaceMenuPopoverProps>,
     pub host: Option<HostButtonProps>,
     pub join: bool,
 }
@@ -137,6 +144,7 @@ pub(crate) struct MapWorkspaceViewModel<'a> {
     pub airport_bounds: Option<MapBounds>,
     pub camera: SectorCamera,
     pub airspace: AirspacePaint,
+    pub pattern_overlays: Vec<PatternCircuitOverlay>,
     pub approach_gates: Vec<ApproachGate>,
     pub anchor_paint: Option<AnchorPaintMode>,
     pub traffic: Option<TrafficSource>,
@@ -210,16 +218,55 @@ impl<'a> WorkspaceViewModel<'a> {
             session.map_or(&[][..], |session| session.state.emulated_neighbors.as_slice());
         let atc_positions =
             session.map_or(&[][..], |session| session.state.atc_positions.as_slice());
+        let session_patterns = session.map(|session| session.state.traffic_patterns.as_slice());
+        let published_patterns = session_patterns
+            .filter(|list| !list.is_empty())
+            .or_else(|| airport.map(|airport| airport.traffic_patterns.as_slice()))
+            .unwrap_or(&[]);
+        let active_runway = session
+            .map(|session| session.state.active_runway.as_str())
+            .filter(|rwy| !rwy.trim().is_empty())
+            .or_else(|| {
+                state.active_runways().and_then(|active| {
+                    active
+                        .arr_runways()
+                        .first()
+                        .or_else(|| active.dep_runways().first())
+                        .map(String::as_str)
+                })
+            });
+        let local_vfr_points;
+        let vfr_points = match session
+            .map(|session| session.state.vfr_points.as_slice())
+            .filter(|points| !points.is_empty())
+        {
+            Some(points) => points,
+            None if selected_aircraft_state
+                .is_some_and(|ac| ac.physical.ground_state == atc_shared::GroundState::Flight) =>
+            {
+                local_vfr_points = airport
+                    .map(Airport::vfr_reporting_points)
+                    .unwrap_or_default();
+                local_vfr_points.as_slice()
+            }
+            None => &[],
+        };
+        let pattern_ctx = PatternContext {
+            published: published_patterns,
+            vfr_points,
+            active_runway,
+        };
         let admitted_student = student.and_then(|_| state.role().student_interaction());
         let picker_airport = state.runway_picker_airport();
         let active_runways = state.active_runways();
         let menu = interaction
             .and_then(|interaction| {
                 interaction.menu_anchor?;
-                context_menu_props_for_session(
+                context_menu_props_with_patterns(
                     interaction,
                     selected_aircraft_state?,
                     anchors,
+                    pattern_ctx,
                     in_session,
                     emulated_neighbors,
                     atc_positions,
@@ -257,10 +304,11 @@ impl<'a> WorkspaceViewModel<'a> {
                 required_airport,
             )
         });
-        let control_panel = control_panel_props_for_session(
+        let control_panel = control_panel_props_with_patterns(
             state.role(),
             selected_aircraft_state,
             anchors,
+            pattern_ctx,
             map,
             in_session,
             emulated_neighbors,
@@ -395,16 +443,40 @@ impl<'a> WorkspaceViewModel<'a> {
         } else {
             (None, None)
         };
-        let (airspace_buttons, airspace) = state
+        let (airspace_button, airspace_popover, airspace, pattern_overlays) = state
             .sector
             .as_ref()
             .zip(airport)
-            .map_or(([None, None], AirspacePaint::default()), |((_, sector), airport)| {
-                (
-                    airspace_toggles(sector, airport, state.airspace),
-                    airspace_paint(sector, airport, state.airspace),
-                )
-            });
+            .map_or(
+                (None, None, AirspacePaint::default(), Vec::new()),
+                |((_, sector), airport)| {
+                    let has_patterns =
+                        airport_has_traffic_patterns(airport, session_patterns);
+                    let (button, popover) = airspace_menu_props(
+                        sector,
+                        airport,
+                        has_patterns,
+                        state.airspace,
+                        state.airspace_menu_open,
+                    )
+                    .map_or((None, None), |(b, p)| (Some(b), p));
+                    let paint = airspace_paint(sector, airport, has_patterns, state.airspace);
+                    let overlays = if paint.traffic_patterns {
+                        // Instructor-only active-leg and maneuver highlights are strictly gated by
+                        // `instructor.is_some()` so students only ever see neutral published charts.
+                        let instructor_selected = instructor.and(selected_aircraft_state);
+                        build_pattern_overlay(
+                            airport,
+                            session_patterns,
+                            active_runway,
+                            instructor_selected,
+                        )
+                    } else {
+                        Vec::new()
+                    };
+                    (button, popover, paint, overlays)
+                },
+            );
         let metar = session_metar(session);
         Self {
             error,
@@ -421,7 +493,8 @@ impl<'a> WorkspaceViewModel<'a> {
                     transfers_button,
                     list_buttons,
                     flight_plan_button,
-                    airspace_buttons,
+                    airspace_button,
+                    airspace_popover,
                     host: host_button(instructor, file_name.is_some(), can_join),
                     join: can_join,
                 },
@@ -474,6 +547,7 @@ impl<'a> WorkspaceViewModel<'a> {
                 airport_bounds: state.airport_bounds,
                 camera: state.camera,
                 airspace,
+                pattern_overlays,
                 approach_gates: arrival_approach_gates(state),
                 anchor_paint: instructor.map(|_| {
                     if picking_pushback {
@@ -707,8 +781,7 @@ mod tests {
     #[test]
     fn footer_only_shows_instructor_actions_and_picking_prompts_to_instructors() {
         let student = ClientRole::Student(StudentRoleState::JoinForm);
-        let mut instructor =
-            ClientRole::Instructor(crate::core::role::InstructorRoleState::default());
+        let mut instructor = ClientRole::Instructor(Box::default());
         assert_eq!(
             status_bar_hint(&student),
             "Left-click aircraft or list row to select · Right-click for Assume / Transfer / Marks · Click DEP/ARR cells to edit (Assumed only) · Drag labels to reposition · Drag to pan · Scroll to zoom"
@@ -1761,34 +1834,54 @@ mod tests {
             else {
                 panic!("expected workspace");
             };
-            (
-                map.toolbar.airspace_buttons.map(|b| b.map(|b| (b.layer, b.active))),
-                map.airspace,
-            )
+            let rows = map.toolbar.airspace_popover.map(|popover| {
+                popover
+                    .rows
+                    .into_iter()
+                    .map(|row| (row.layer, row.active))
+                    .collect::<Vec<_>>()
+            });
+            (map.toolbar.airspace_button, rows, map.airspace)
         };
 
-        let (buttons, paint) = project(&workspace);
+        let (button, popover, paint) = project(&workspace);
+        assert_eq!(button.as_ref().map(|b| b.active_count), Some(2));
+        assert!(popover.is_none());
+        assert!(paint.ctr_boundaries && paint.vfr_points && !paint.traffic_patterns);
+
+        assert!(workspace.apply(WorkspaceIntent::ToggleAirspaceMenu).changed);
+        let (_, popover, _) = project(&workspace);
         assert_eq!(
-            buttons,
-            [
-                Some((AirspaceLayer::CtrBoundaries, true)),
-                Some((AirspaceLayer::VfrPoints, true)),
-            ]
+            popover,
+            Some(vec![
+                (AirspaceLayer::CtrBoundaries, true),
+                (AirspaceLayer::VfrPoints, true),
+            ])
         );
-        assert!(paint.ctr_boundaries && paint.vfr_points);
 
         assert!(
             workspace
                 .apply(WorkspaceIntent::ToggleAirspaceLayer(AirspaceLayer::CtrBoundaries))
                 .changed
         );
-        let (_, paint) = project(&workspace);
+        let (_, _, paint) = project(&workspace);
         assert!(!paint.ctr_boundaries && paint.vfr_points);
 
         workspace.apply(WorkspaceIntent::ToggleAirspaceLayer(AirspaceLayer::VfrPoints));
-        let (buttons, paint) = project(&workspace);
-        assert_eq!(buttons.map(|b| b.map(|(_, active)| active)), [Some(false), Some(false)]);
+        let (button, popover, paint) = project(&workspace);
+        assert_eq!(button.as_ref().map(|b| b.active_count), Some(0));
+        assert_eq!(
+            popover,
+            Some(vec![
+                (AirspaceLayer::CtrBoundaries, false),
+                (AirspaceLayer::VfrPoints, false),
+            ])
+        );
         assert!(!paint.ctr_boundaries && !paint.vfr_points);
+
+        assert!(workspace.apply(WorkspaceIntent::DismissAirspaceMenu).changed);
+        let (_, popover, _) = project(&workspace);
+        assert!(popover.is_none());
     }
 
     #[test]

@@ -4,6 +4,7 @@ use atc_shared::{
     aircraft::{
         AircraftState, LandingOption, MovementMode, PhysicalAircraftState, RunwayClearance,
     },
+    pattern::TrafficPatternState,
     protocol::TrainerCommand,
     GroundAnchorId, GroundState,
 };
@@ -12,6 +13,7 @@ use crate::sector::Anchor;
 
 use super::{
     anchors::{runway_designator, supports_runway_landing, supports_runway_takeoff},
+    pattern_ops::find_tdz_anchor_for_runway,
     role::{InstructorInteraction, InteractionMode},
 };
 
@@ -35,13 +37,17 @@ pub struct RunwayEligibility {
     /// Runway designator (e.g. `"36R"`) when the aircraft can take off right now from a `TORA`
     /// anchor or after a stop-and-go.
     pub takeoff_runway: Option<String>,
+    /// True when the takeoff runway also has a matching `TDZ` anchor for `TakeoffIntoPattern`.
+    pub can_takeoff_into_pattern: bool,
     /// True when takeoff eligibility comes from a completed stop-and-go on the runway.
     pub post_stop_and_go: bool,
     /// True during line-up or takeoff roll when a rejected takeoff can be issued.
     pub can_reject_takeoff: bool,
-    /// True when the aircraft is airborne and at least one valid `TDZ` anchor exists.
+    /// True when the aircraft is airborne and permitted to receive a landing clearance now.
     pub can_land: bool,
-    /// True when the aircraft is airborne on an active landing clearance (approach/short final).
+    /// True when the aircraft is inside a traffic pattern but not on `BASE-TO-FINAL`.
+    pub pattern_landing_blocked: bool,
+    /// True when the aircraft is airborne on an active landing clearance or pattern `BASE-TO-FINAL`.
     pub can_go_around: bool,
 }
 
@@ -94,24 +100,47 @@ pub fn runway_eligibility(
         (None, false)
     };
 
+    let can_takeoff_into_pattern = takeoff_runway
+        .as_deref()
+        .is_some_and(|runway| find_tdz_anchor_for_runway(anchors, runway).is_some());
+
     let can_reject_takeoff = physical.ground_state == GroundState::DepReady
         && matches!(
             physical.movement_mode,
             MovementMode::Lineup | MovementMode::TakeoffRoll
         );
     let is_airborne = physical.ground_state == GroundState::Flight;
-    let can_land = is_airborne && anchors.iter().any(supports_runway_landing);
+    let (can_land, pattern_landing_blocked) = match physical.traffic_pattern.as_ref() {
+        Some(pattern) => {
+            if !is_airborne {
+                (false, false)
+            } else if pattern.can_accept_landing() {
+                (
+                    find_tdz_anchor_for_runway(anchors, &pattern.runway).is_some(),
+                    false,
+                )
+            } else {
+                (false, true)
+            }
+        }
+        None => (is_airborne && anchors.iter().any(supports_runway_landing), false),
+    };
     let can_go_around = is_airborne
-        && matches!(
+        && (matches!(
             physical.runway_clearance,
             Some(RunwayClearance::Landing { .. })
-        );
+        ) || physical
+            .traffic_pattern
+            .as_ref()
+            .is_some_and(TrafficPatternState::can_accept_landing));
 
     RunwayEligibility {
         takeoff_runway,
+        can_takeoff_into_pattern,
         post_stop_and_go,
         can_reject_takeoff,
         can_land,
+        pattern_landing_blocked,
         can_go_around,
     }
 }
@@ -202,6 +231,8 @@ pub fn build_reject_takeoff_command(aircraft: &AircraftState) -> Option<TrainerC
 }
 
 /// Builds `TrainerCommand::Land` only for an airborne aircraft targeting a valid `TDZ` anchor.
+/// For aircraft inside a traffic pattern, landing is gated strictly to `BASE-TO-FINAL` on the
+/// pattern's runway.
 #[must_use]
 pub fn build_land_command(
     aircraft: &AircraftState,
@@ -210,6 +241,15 @@ pub fn build_land_command(
 ) -> Option<TrainerCommand> {
     if aircraft.physical.ground_state != GroundState::Flight || !supports_runway_landing(anchor) {
         return None;
+    }
+    if let Some(pattern) = aircraft.physical.traffic_pattern.as_ref() {
+        if !pattern.can_accept_landing() {
+            return None;
+        }
+        let anchor_runway = runway_designator(&anchor.id)?;
+        if !anchor_runway.eq_ignore_ascii_case(&pattern.runway) {
+            return None;
+        }
     }
     Some(TrainerCommand::Land {
         aircraft_id: aircraft.aircraft_id.clone(),
