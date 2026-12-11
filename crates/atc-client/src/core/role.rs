@@ -4,6 +4,7 @@ use atc_shared::{
     aircraft::{AircraftState, LandingOption},
     ground::GroundState,
     ids::{AircraftId, AtcCallsign, SessionId},
+    pattern::PatternDirection,
     protocol::JoinStudentResponse,
     scenario::ResolvedScenario,
 };
@@ -178,19 +179,19 @@ pub enum StudentRoleState {
 
 #[derive(Debug)]
 pub enum ClientRole {
-    Instructor(InstructorRoleState),
+    Instructor(Box<InstructorRoleState>),
     Student(StudentRoleState),
 }
 
 impl ClientRole {
-    pub(crate) const fn instructor(&self) -> Option<&InstructorRoleState> {
+    pub(crate) fn instructor(&self) -> Option<&InstructorRoleState> {
         match self {
             Self::Instructor(instructor) => Some(instructor),
             Self::Student(_) => None,
         }
     }
 
-    pub(crate) const fn instructor_mut(&mut self) -> Option<&mut InstructorRoleState> {
+    pub(crate) fn instructor_mut(&mut self) -> Option<&mut InstructorRoleState> {
         match self {
             Self::Instructor(instructor) => Some(instructor),
             Self::Student(_) => None,
@@ -259,13 +260,19 @@ pub struct InstructorInteraction {
     pub mode: InteractionMode,
     pub menu_anchor: Option<Point<Pixels>>,
     pub transfer_submenu_open: bool,
+    pub pattern_submenu_open: bool,
+    pub pattern_join_runway: Option<String>,
+    pub pattern_join_direction: Option<PatternDirection>,
     pub(crate) pending_route: Option<PendingRouteEdit>,
 }
 
 impl InstructorInteraction {
     pub(crate) const fn dismiss_menu(&mut self) -> bool {
-        let changed = self.menu_anchor.take().is_some() || self.transfer_submenu_open;
+        let changed = self.menu_anchor.take().is_some()
+            || self.transfer_submenu_open
+            || self.pattern_submenu_open;
         self.transfer_submenu_open = false;
+        self.pattern_submenu_open = false;
         changed
     }
 
@@ -277,6 +284,9 @@ impl InstructorInteraction {
             || self.mode != InteractionMode::Idle
             || self.menu_anchor.is_some()
             || self.transfer_submenu_open
+            || self.pattern_submenu_open
+            || self.pattern_join_runway.is_some()
+            || self.pattern_join_direction.is_some()
             || self.pending_route.is_some();
         *self = Self {
             selected_aircraft: aircraft,
@@ -300,9 +310,13 @@ impl InstructorInteraction {
                 self.mode = InteractionMode::Idle;
             }
         }
-        if selected.physical.ground_state != GroundState::Flight
-            && matches!(self.mode, InteractionMode::PickLanding { .. })
-        {
+        let landing_blocked = selected.physical.ground_state != GroundState::Flight
+            || selected
+                .physical
+                .traffic_pattern
+                .as_ref()
+                .is_some_and(|pattern| !pattern.can_accept_landing());
+        if landing_blocked && matches!(self.mode, InteractionMode::PickLanding { .. }) {
             self.mode = InteractionMode::Idle;
         }
     }

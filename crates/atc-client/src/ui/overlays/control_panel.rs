@@ -3,10 +3,11 @@ use gpui::{div, prelude::*, px, rgb, FontWeight, MouseButton};
 use crate::{
     core::{
         control_panel::{
-            ControlPanelAction, ControlPanelProps, GroundStateTone, RouteSlotProps,
-            RunwayActionButton, RunwayButtonTone, RunwayControlProps, StudentMarksProps,
-            TerminalActionProps, TransferActionBarProps, TransferActionButton, TransferButtonTone,
-            CONTROL_PANEL_INSET, CONTROL_PANEL_WIDTH,
+            ControlPanelAction, ControlPanelProps, GroundStateTone, PatternControlBody,
+            PatternControlProps, PatternSelectorPill, RouteSlotProps, RunwayActionButton,
+            RunwayButtonTone, RunwayControlProps, StudentMarksProps, TerminalActionProps,
+            TransferActionBarProps, TransferActionButton, TransferButtonTone, CONTROL_PANEL_INSET,
+            CONTROL_PANEL_WIDTH,
         },
         transfers::control_accent_rgb,
     },
@@ -134,6 +135,9 @@ pub(crate) fn render_control_panel(
         )
         .when_some(props.runway.as_ref(), |card, runway| {
             card.child(render_runway_section(runway, dispatch))
+        })
+        .when_some(props.traffic_pattern.as_ref(), |card, pattern| {
+            card.child(render_pattern_section(pattern, dispatch))
         })
         .child(
             div()
@@ -305,6 +309,227 @@ fn render_runway_button(
         .cursor_pointer()
         .hover(move |style| style.bg(rgb(hover_bg)))
         .on_click(dispatch.callback(UiEvent::ControlPanelAction(button.action.clone())))
+}
+
+fn render_pattern_section(
+    pattern: &PatternControlProps,
+    dispatch: &UiDispatcher,
+) -> impl IntoElement {
+    let section = div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .border_t_1()
+        .border_color(rgb(BORDER))
+        .pt_2()
+        .child(
+            div()
+                .text_xs()
+                .text_color(rgb(MUTED))
+                .truncate()
+                .child(pattern.header.clone()),
+        );
+
+    match &pattern.body {
+        PatternControlBody::Active {
+            summary,
+            leg_label,
+            maneuver_badge,
+            maneuvers,
+            depart_buttons,
+        } => {
+            let maneuver_rows = maneuvers.chunks(2).enumerate().map(|(row_idx, chunk)| {
+                div()
+                    .flex()
+                    .gap_1()
+                    .children(chunk.iter().enumerate().map(|(col_idx, button)| {
+                        render_runway_button(100 + row_idx * 2 + col_idx, button, dispatch)
+                    }))
+            });
+            section
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_1()
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .border_1()
+                        .border_color(rgb(BORDER))
+                        .bg(rgb(BUTTON_DISABLED))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(TEXT))
+                                .truncate()
+                                .child(summary.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .px_1()
+                                .py(px(1.0))
+                                .rounded_sm()
+                                .border_1()
+                                .bg(rgb(if maneuver_badge.is_some() {
+                                    STOP_ACTIVE_BG
+                                } else {
+                                    PILL_CYAN_BG
+                                }))
+                                .border_color(rgb(if maneuver_badge.is_some() {
+                                    ANCHOR_HOVERED
+                                } else {
+                                    ANCHOR_MAIN
+                                }))
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(if maneuver_badge.is_some() {
+                                    ANCHOR_HOVERED
+                                } else {
+                                    ANCHOR_MAIN
+                                }))
+                                .child(maneuver_badge.unwrap_or(*leg_label)),
+                        ),
+                )
+                .children(maneuver_rows)
+                .when(!depart_buttons.is_empty(), |el| {
+                    el.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .pt_1()
+                            .child(div().text_xs().text_color(rgb(MUTED)).child("DEPART PATTERN"))
+                            .child(div().flex().flex_wrap().gap_1().children(
+                                depart_buttons.iter().enumerate().map(|(idx, button)| {
+                                    render_compact_pattern_button(200 + idx, button, dispatch)
+                                }),
+                            )),
+                    )
+                })
+        }
+        PatternControlBody::Join {
+            runways,
+            directions,
+            leg_buttons,
+            vfr_buttons,
+        } => {
+            let leg_rows = leg_buttons.chunks(2).enumerate().map(|(row_idx, chunk)| {
+                div()
+                    .flex()
+                    .gap_1()
+                    .children(chunk.iter().enumerate().map(|(col_idx, button)| {
+                        render_runway_button(300 + row_idx * 2 + col_idx, button, dispatch)
+                    }))
+            });
+            section
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_1()
+                        .child(div().flex().flex_wrap().gap_1().children(
+                            runways.iter().enumerate().map(|(idx, pill)| {
+                                render_pattern_pill(("pat-rwy", idx), pill, dispatch)
+                            }),
+                        ))
+                        .child(div().flex().flex_shrink_0().gap_1().children(
+                            directions.iter().enumerate().map(|(idx, pill)| {
+                                render_pattern_pill(("pat-dir", idx), pill, dispatch)
+                            }),
+                        )),
+                )
+                .children(leg_rows)
+                .when(!vfr_buttons.is_empty(), |el| {
+                    el.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .pt_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(MUTED))
+                                    .child("JOIN VIA VFR → DOWNWIND"),
+                            )
+                            .child(div().flex().flex_wrap().gap_1().children(
+                                vfr_buttons.iter().enumerate().map(|(idx, button)| {
+                                    render_compact_pattern_button(400 + idx, button, dispatch)
+                                }),
+                            )),
+                    )
+                })
+        }
+    }
+}
+
+fn render_pattern_pill(
+    id: (&'static str, usize),
+    pill: &PatternSelectorPill,
+    dispatch: &UiDispatcher,
+) -> impl IntoElement {
+    let base = div()
+        .id(id)
+        .px_2()
+        .py(px(2.0))
+        .rounded_sm()
+        .border_1()
+        .text_xs()
+        .cursor_pointer()
+        .on_click(dispatch.callback(UiEvent::ControlPanelAction(pill.action.clone())))
+        .child(pill.label.clone());
+    if pill.active {
+        base.bg(rgb(PILL_CYAN_BG))
+            .border_color(rgb(ANCHOR_MAIN))
+            .text_color(rgb(ANCHOR_MAIN))
+            .font_weight(FontWeight::SEMIBOLD)
+    } else {
+        base.bg(rgb(BUTTON_BG))
+            .border_color(rgb(BORDER))
+            .text_color(rgb(MUTED))
+            .hover(|style| style.bg(rgb(BUTTON_HOVER)).text_color(rgb(TEXT)))
+    }
+}
+
+fn render_compact_pattern_button(
+    index: usize,
+    button: &RunwayActionButton,
+    dispatch: &UiDispatcher,
+) -> impl IntoElement {
+    let (bg, border, text, hover_bg) = match button.tone {
+        RunwayButtonTone::ActiveCyan => (PILL_CYAN_BG, ANCHOR_MAIN, ANCHOR_MAIN, OFFER_HOVER_BG),
+        RunwayButtonTone::AcceptGreen => (
+            SELECTED,
+            AIRCRAFT_SELECTED,
+            AIRCRAFT_SELECTED,
+            ACCEPT_HOVER_BG,
+        ),
+        RunwayButtonTone::WarnAmber => (
+            STOP_ACTIVE_BG,
+            ANCHOR_HOVERED,
+            ANCHOR_HOVERED,
+            STOP_ACTIVE_HOVER_BG,
+        ),
+        RunwayButtonTone::Normal => (BUTTON_BG, BORDER, TEXT, BUTTON_HOVER),
+    };
+    div()
+        .id(("control-panel-pattern-chip", index))
+        .px_2()
+        .py(px(3.0))
+        .rounded_sm()
+        .border_1()
+        .bg(rgb(bg))
+        .border_color(rgb(border))
+        .text_xs()
+        .text_color(rgb(text))
+        .cursor_pointer()
+        .hover(move |style| style.bg(rgb(hover_bg)))
+        .on_click(dispatch.callback(UiEvent::ControlPanelAction(button.action.clone())))
+        .child(button.label.clone())
 }
 
 fn render_route_slot(slot: &RouteSlotProps, dispatch: &UiDispatcher) -> impl IntoElement {

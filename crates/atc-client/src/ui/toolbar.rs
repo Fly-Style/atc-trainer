@@ -1,7 +1,9 @@
-use gpui::{deferred, div, prelude::*, px, rgb, Entity, FontWeight, SharedString};
+use gpui::{deferred, div, prelude::*, px, rgb, Entity, FontWeight, MouseButton, SharedString};
 
 use crate::core::{
-    airspace::{AirspaceLayer, AirspaceToggleProps},
+    airspace::{
+        AirspaceLayer, AirspaceMenuButtonProps, AirspaceMenuPopoverProps, AIRSPACE_MENU_WIDTH,
+    },
     flight_plan::FlightPlanButtonProps,
     lists::{ListToggleButtonProps, TrafficListKind},
     runways::{RunwayButtonProps, RunwayPickerProps},
@@ -19,8 +21,8 @@ use super::{
     text_input::TextInput,
     theme::{
         toolbar_button, AIRCRAFT_SELECTED, ANCHOR_MAIN, BORDER, BUTTON_BG, BUTTON_HOVER,
-        CTR_BOUNDARY, HINT_AMBER_BG, MUTED, PANEL, PILL_CYAN_BG, ROUTE_AMBER, SELECTED, TEXT,
-        VFR_POINT,
+        CTR_BOUNDARY, HINT_AMBER_BG, LIST_ROW_HOVER, MUTED, PANEL, PATTERN_CIRCUIT, PILL_CYAN_BG,
+        ROUTE_AMBER, SELECTED, TEXT, VFR_POINT,
     },
     UiDispatcher, UiEvent,
 };
@@ -106,13 +108,13 @@ pub(super) fn render_toolbar(
             .when_some(props.flight_plan_button, |bar, button| {
                 bar.child(render_flight_plan_toggle_button(button, dispatch))
             })
-            .children(
-                props
-                    .airspace_buttons
-                    .iter()
-                    .flatten()
-                    .map(|button| render_airspace_toggle_button(*button, dispatch)),
-            )
+            .when_some(props.airspace_button.as_ref(), |bar, button| {
+                bar.child(render_airspace_menu_control(
+                    button,
+                    props.airspace_popover.as_ref(),
+                    dispatch,
+                ))
+            })
             .child(
                 toolbar_button("fit", "Fit Airport")
                     .on_click(dispatch.callback(UiEvent::FitAirport)),
@@ -301,35 +303,155 @@ fn render_flight_plan_toggle_button(
         .child("FPL")
 }
 
-fn render_airspace_toggle_button(
-    button: AirspaceToggleProps,
+fn render_airspace_menu_control(
+    button: &AirspaceMenuButtonProps,
+    popover: Option<&AirspaceMenuPopoverProps>,
     dispatch: &UiDispatcher,
 ) -> impl IntoElement {
-    let (id, label, color) = match button.layer {
-        AirspaceLayer::CtrBoundaries => ("toggle-ctr-boundaries", "CTR", CTR_BOUNDARY),
-        AirspaceLayer::VfrPoints => ("toggle-vfr-points", "VFR", VFR_POINT),
+    let toggle_id = if button.open {
+        "airspace-menu-toggle-open"
+    } else {
+        "airspace-menu-toggle-closed"
     };
-    div()
-        .id(id)
+    let highlighted = button.open || button.active_count > 0;
+    let toggle = div()
+        .id(toggle_id)
         .flex_shrink_0()
         .px_2()
         .py_1()
         .rounded_sm()
         .border_1()
         .cursor_pointer()
-        .when(button.active, |el| {
-            el.bg(rgb(BUTTON_BG))
-                .border_color(rgb(color))
-                .text_color(rgb(color))
+        .when(highlighted, |el| {
+            el.bg(rgb(PILL_CYAN_BG))
+                .border_color(rgb(ANCHOR_MAIN))
+                .text_color(rgb(ANCHOR_MAIN))
         })
-        .when(!button.active, |el| {
+        .when(!highlighted, |el| {
             el.bg(rgb(BUTTON_BG))
                 .border_color(rgb(BORDER))
                 .text_color(rgb(MUTED))
-                .hover(|style| style.bg(rgb(BUTTON_HOVER)))
+                .hover(|style| style.bg(rgb(BUTTON_HOVER)).text_color(rgb(TEXT)))
         })
-        .on_click(dispatch.callback(UiEvent::ToggleAirspaceLayer(button.layer)))
-        .child(label)
+        .when(!button.open, |el| {
+            el.on_click(dispatch.callback(UiEvent::ToggleAirspaceMenu))
+        })
+        .child(button.label.clone());
+
+    div()
+        .relative()
+        .flex_shrink_0()
+        .child(toggle)
+        .when_some(popover, |wrapper, props| {
+            wrapper.child(
+                deferred(render_airspace_menu_popover(props, dispatch)).with_priority(1),
+            )
+        })
+}
+
+fn render_airspace_menu_popover(
+    props: &AirspaceMenuPopoverProps,
+    dispatch: &UiDispatcher,
+) -> impl IntoElement {
+    div()
+        .id("airspace-layers-popover")
+        .absolute()
+        .top_full()
+        .right_0()
+        .mt_1()
+        .w(AIRSPACE_MENU_WIDTH)
+        .flex()
+        .flex_col()
+        .occlude()
+        .rounded_sm()
+        .border_1()
+        .border_color(rgb(BORDER))
+        .bg(rgb(PANEL))
+        .shadow_md()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+        .on_mouse_down_out({
+            let dispatch = dispatch.clone();
+            move |_, window, cx| dispatch.emit(UiEvent::DismissAirspaceMenu, window, cx)
+        })
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .px_3()
+                .py_2()
+                .border_b_1()
+                .border_color(rgb(BORDER))
+                .text_xs()
+                .text_color(rgb(MUTED))
+                .child("AIRPORT LAYERS"),
+        )
+        .child(
+            div().flex().flex_col().py_1().children(
+                props.rows.iter().enumerate().map(|(index, row)| {
+                    let accent = match row.layer {
+                        AirspaceLayer::CtrBoundaries => CTR_BOUNDARY,
+                        AirspaceLayer::VfrPoints => VFR_POINT,
+                        AirspaceLayer::TrafficPatterns => PATTERN_CIRCUIT,
+                    };
+                    div()
+                        .id(("airspace-layer-row", index))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .px_3()
+                        .py(px(6.0))
+                        .cursor_pointer()
+                        .hover(|style| style.bg(rgb(LIST_ROW_HOVER)))
+                        .on_click(dispatch.callback(UiEvent::ToggleAirspaceLayer(row.layer)))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .w(px(34.0))
+                                        .px_1()
+                                        .py(px(1.0))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded_sm()
+                                        .border_1()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .when(row.active, |el| {
+                                            el.bg(rgb(BUTTON_BG))
+                                                .border_color(rgb(accent))
+                                                .text_color(rgb(accent))
+                                        })
+                                        .when(!row.active, |el| {
+                                            el.bg(rgb(BUTTON_BG))
+                                                .border_color(rgb(BORDER))
+                                                .text_color(rgb(MUTED))
+                                        })
+                                        .child(row.code),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(if row.active { TEXT } else { MUTED }))
+                                        .child(row.label),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(if row.active { accent } else { MUTED }))
+                                .child(if row.active { "●" } else { "○" }),
+                        )
+                }),
+            ),
+        )
 }
 
 fn render_list_toggle_button(

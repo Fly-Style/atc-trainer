@@ -583,7 +583,9 @@ fn normalize_traffic_patterns(
                 "duplicate traffic pattern for runway {runway}"
             )));
         }
-        if !pattern.downwind_offset_nm.is_finite()
+        if !pattern.pattern_altitude_ft.is_finite()
+            || !(500.0..=10_000.0).contains(&pattern.pattern_altitude_ft)
+            || !pattern.downwind_offset_nm.is_finite()
             || pattern.downwind_offset_nm < 0.5
             || !pattern.upwind_extension_nm.is_finite()
             || pattern.upwind_extension_nm < 0.2
@@ -597,6 +599,7 @@ fn normalize_traffic_patterns(
         normalized.push(TrafficPatternDefinition {
             runway,
             direction: pattern.direction,
+            pattern_altitude_ft: pattern.pattern_altitude_ft,
             downwind_offset_nm: pattern.downwind_offset_nm,
             upwind_extension_nm: pattern.upwind_extension_nm,
             base_extension_nm: pattern.base_extension_nm,

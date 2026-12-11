@@ -104,6 +104,8 @@ pub(crate) enum UiEvent {
     CloseTrafficList(TrafficListKind),
     ToggleTrafficListCollapsed(TrafficListKind),
     ToggleFlightPlan,
+    ToggleAirspaceMenu,
+    DismissAirspaceMenu,
     ToggleAirspaceLayer(AirspaceLayer),
     OpenFlightPlan,
     CloseFlightPlan,

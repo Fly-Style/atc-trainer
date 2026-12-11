@@ -8,8 +8,7 @@ use atc_shared::aircraft::{LandingOption, MovementMode, PhysicalAircraftState, R
 use atc_shared::ground::GroundState;
 use atc_shared::pattern::{
     PatternDirection, PatternLeg, PatternManeuver, TrafficPatternGeometry, TrafficPatternState,
-    VfrReportingPoint, DEFAULT_PATTERN_HEIGHT_FT, OVERHEAD_JOIN_HEIGHT_FT,
-    UPWIND_TURN_MIN_HEIGHT_FT,
+    VfrReportingPoint, UPWIND_TURN_MIN_HEIGHT_FT,
 };
 use atc_shared::performance::AircraftPerformance;
 
@@ -155,15 +154,14 @@ impl TrafficPatternMotion {
             joining_via: Some(point.name.clone()),
             overhead_joining: false,
         });
+        let pattern_alt_ft = f64::from(geometry.pattern_height_ft);
         Self {
             performance,
             geometry,
             phase: PatternSimPhase::ViaVfrPoint {
                 target_lat_deg: point.lat_deg,
                 target_lon_deg: point.lon_deg,
-                target_alt_ft: point
-                    .altitude_ft
-                    .map_or(f64::from(DEFAULT_PATTERN_HEIGHT_FT), f64::from),
+                target_alt_ft: point.altitude_ft.map_or(pattern_alt_ft, f64::from),
                 target_leg,
             },
         }
@@ -442,10 +440,14 @@ impl TrafficPatternMotion {
             (
                 midfield_m,
                 self.geometry.downwind_offset_m,
-                f64::from(DEFAULT_PATTERN_HEIGHT_FT),
+                f64::from(self.geometry.pattern_height_ft),
             )
         } else {
-            (midfield_m, 0.0, f64::from(OVERHEAD_JOIN_HEIGHT_FT))
+            (
+                midfield_m,
+                0.0,
+                f64::from(self.geometry.pattern_height_ft) + 500.0,
+            )
         };
 
         let heading_deg = self.heading_to_local(
@@ -528,7 +530,7 @@ impl TrafficPatternMotion {
                     self.performance,
                     AirborneTarget {
                         speed_kt,
-                        altitude_ft: f64::from(DEFAULT_PATTERN_HEIGHT_FT),
+                        altitude_ft: f64::from(self.geometry.pattern_height_ft),
                         heading_deg,
                         turn_direction: TurnDirection::Shortest,
                     },
@@ -569,7 +571,7 @@ impl TrafficPatternMotion {
             self.performance,
             AirborneTarget {
                 speed_kt: self.performance.circuit_kt,
-                altitude_ft: f64::from(DEFAULT_PATTERN_HEIGHT_FT),
+                altitude_ft: f64::from(self.geometry.pattern_height_ft),
                 heading_deg: self.geometry.crosswind_course_deg,
                 turn_direction: TurnDirection::Shortest,
             },
@@ -601,7 +603,7 @@ impl TrafficPatternMotion {
             self.performance,
             AirborneTarget {
                 speed_kt: self.performance.circuit_kt,
-                altitude_ft: f64::from(DEFAULT_PATTERN_HEIGHT_FT),
+                altitude_ft: f64::from(self.geometry.pattern_height_ft),
                 heading_deg,
                 turn_direction: TurnDirection::Shortest,
             },
@@ -663,7 +665,7 @@ impl TrafficPatternMotion {
         let nominal_track_m = (self.geometry.downwind_offset_m
             + (-self.geometry.base_turn_along_m).max(1_000.0))
         .max(2_000.0);
-        let profile_ft = (f64::from(DEFAULT_PATTERN_HEIGHT_FT)
+        let profile_ft = (f64::from(self.geometry.pattern_height_ft)
             * (remaining_m / nominal_track_m).clamp(0.0, 1.0))
         .min(current_ft);
         let landing_option = match &aircraft.runway_clearance {
@@ -759,7 +761,7 @@ impl TrafficPatternMotion {
             self.performance,
             AirborneTarget {
                 speed_kt,
-                altitude_ft: f64::from(DEFAULT_PATTERN_HEIGHT_FT),
+                altitude_ft: f64::from(self.geometry.pattern_height_ft),
                 heading_deg: target_hdg,
                 turn_direction,
             },

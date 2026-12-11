@@ -1756,12 +1756,15 @@ speed_class = "main"
 capabilities = ["TDZ"]
 
 
-# Published standard VFR traffic patterns (west of 36L/18R, clear of parallel 36R/18L, 1,000 ft height)
+# Published standard VFR traffic patterns (west of 36L/18R, clear of parallel 36R/18L)
+# UKBB elevation 420 ft + 1,000 ft pattern height -> 1,500 ft traffic pattern altitude (TPA).
 
 [[traffic_patterns]]
 runway = "36L"
 direction = "left"
+pattern_altitude_ft = 1500.0
 
 [[traffic_patterns]]
 runway = "18R"
 direction = "right"
+pattern_altitude_ft = 1500.0

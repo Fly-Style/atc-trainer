@@ -40,6 +40,11 @@ pub const fn default_base_extension_nm() -> f64 {
     DEFAULT_BASE_EXTENSION_NM
 }
 
+#[must_use]
+pub const fn default_pattern_altitude_ft() -> f32 {
+    DEFAULT_PATTERN_HEIGHT_FT
+}
+
 /// Direction of turns around a runway traffic pattern.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -173,6 +178,8 @@ pub enum PatternDeparture {
 pub struct TrafficPatternDefinition {
     pub runway: String,
     pub direction: PatternDirection,
+    #[serde(default = "default_pattern_altitude_ft")]
+    pub pattern_altitude_ft: f32,
     #[serde(default = "default_downwind_offset_nm")]
     pub downwind_offset_nm: f64,
     #[serde(default = "default_upwind_extension_nm")]
@@ -263,6 +270,9 @@ impl TrafficPatternGeometry {
         let direction = direction_override
             .or_else(|| published_def.map(|def| def.direction))
             .unwrap_or(PatternDirection::Left);
+        let pattern_height_ft = published_def
+            .map_or(DEFAULT_PATTERN_HEIGHT_FT, |def| def.pattern_altitude_ft)
+            .max(500.0);
         let downwind_offset_nm = published_def
             .map_or(DEFAULT_DOWNWIND_OFFSET_NM, |def| def.downwind_offset_nm)
             .max(0.5);
@@ -309,7 +319,7 @@ impl TrafficPatternGeometry {
             upwind_turn_along_m,
             base_turn_along_m,
             downwind_offset_m,
-            pattern_height_ft: DEFAULT_PATTERN_HEIGHT_FT,
+            pattern_height_ft,
             upwind_turn_point: (0.0, 0.0),
             downwind_entry_point: (0.0, 0.0),
             base_turn_point: (0.0, 0.0),
@@ -482,6 +492,7 @@ mod tests {
             TrafficPatternDefinition {
                 runway: "36L".into(),
                 direction: PatternDirection::Left,
+                pattern_altitude_ft: DEFAULT_PATTERN_HEIGHT_FT,
                 downwind_offset_nm: DEFAULT_DOWNWIND_OFFSET_NM,
                 upwind_extension_nm: DEFAULT_UPWIND_EXTENSION_NM,
                 base_extension_nm: DEFAULT_BASE_EXTENSION_NM,
@@ -489,6 +500,7 @@ mod tests {
             TrafficPatternDefinition {
                 runway: "18R".into(),
                 direction: PatternDirection::Right,
+                pattern_altitude_ft: DEFAULT_PATTERN_HEIGHT_FT,
                 downwind_offset_nm: DEFAULT_DOWNWIND_OFFSET_NM,
                 upwind_extension_nm: DEFAULT_UPWIND_EXTENSION_NM,
                 base_extension_nm: DEFAULT_BASE_EXTENSION_NM,

@@ -6,6 +6,7 @@ use atc_shared::{
         PendingTransfer, PhysicalAircraftState, StudentAircraftState,
     },
     ids::AtcCallsign,
+    pattern::{PatternDeparture, PatternDirection, PatternJoinMode, PatternLeg},
     protocol::TrainerCommand,
     GroundState,
 };
@@ -16,6 +17,14 @@ use crate::sector::Anchor;
 use super::{
     context_menu::ground_state_label,
     lists::format_climb_altitude,
+    pattern_ops::{
+        available_pattern_runways, build_depart_pattern_command, build_extend_downwind_command,
+        build_extend_upwind_command, build_join_pattern_command, build_orbit_pattern_command,
+        build_pattern_land_command, build_resume_pattern_command,
+        build_takeoff_into_pattern_command, pattern_leg_short_label, pattern_maneuver_badge,
+        pattern_maneuver_eligibility, pattern_state_summary, preferred_pattern_runway,
+        published_altitude_ft_for, published_direction_for, resume_action_label, PatternContext,
+    },
     role::{ClientRole, InstructorInteraction, InteractionMode},
     route::{aircraft_ground_route, can_edit_ground_route, route_box_props, RouteBoxProps},
     runway_ops::{
@@ -35,9 +44,26 @@ pub enum ControlPanelAction {
     MarkDepReady,
     Shutdown,
     Takeoff,
+    TakeoffIntoPattern {
+        direction: Option<PatternDirection>,
+    },
     RejectTakeoff,
     PickLanding(LandingOption),
+    PatternLand(LandingOption),
     GoAround,
+    SelectPatternJoinRunway(String),
+    SelectPatternJoinDirection(PatternDirection),
+    JoinTrafficPattern {
+        runway: String,
+        direction: PatternDirection,
+        join: PatternJoinMode,
+    },
+    ExtendUpwind,
+    ExtendDownwind,
+    OrbitPattern(PatternDirection),
+    ResumePattern,
+    DepartPatternHeading(u16),
+    DepartPatternVfr(String),
     AcceptOutboundTransfer,
     RejectOutboundTransfer,
     CancelInboundTransfer,
@@ -184,6 +210,39 @@ pub struct RunwayControlProps {
     pub cue: Option<&'static str>,
 }
 
+/// Selectable pill inside the VFR pattern join section (runway or L/R direction).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PatternSelectorPill {
+    pub label: SharedString,
+    pub action: ControlPanelAction,
+    pub active: bool,
+}
+
+/// Mode-specific body for the compact `TRAFFIC PATTERN` section inside `AIRCRAFT CONTROL`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PatternControlBody {
+    Active {
+        summary: SharedString,
+        leg_label: &'static str,
+        maneuver_badge: Option<&'static str>,
+        maneuvers: Vec<RunwayActionButton>,
+        depart_buttons: Vec<RunwayActionButton>,
+    },
+    Join {
+        runways: Vec<PatternSelectorPill>,
+        directions: [PatternSelectorPill; 2],
+        leg_buttons: Vec<RunwayActionButton>,
+        vfr_buttons: Vec<RunwayActionButton>,
+    },
+}
+
+/// Compact VFR traffic pattern control section inside `AIRCRAFT CONTROL`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PatternControlProps {
+    pub header: SharedString,
+    pub body: PatternControlBody,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TerminalActionProps {
     pub label: &'static str,
@@ -241,6 +300,7 @@ pub(crate) struct ControlPanelProps {
     pub state_label: &'static str,
     pub route_slot: RouteSlotProps,
     pub runway: Option<RunwayControlProps>,
+    pub traffic_pattern: Option<PatternControlProps>,
     pub terminal: Option<TerminalActionProps>,
     pub student_marks: Option<StudentMarksProps>,
     pub transfer_bar: Option<TransferActionBarProps>,
@@ -290,6 +350,7 @@ fn runway_control_props(
     interaction: &InstructorInteraction,
     physical: &PhysicalAircraftState,
     anchors: &[Anchor],
+    pattern_ctx: PatternContext<'_>,
 ) -> Option<RunwayControlProps> {
     let eligibility = runway_eligibility(physical, anchors);
     let clearance_summary = physical
@@ -303,15 +364,25 @@ fn runway_control_props(
         } else {
             format!("RUNWAY · RWY {runway} TORA").into()
         };
+        let mut buttons = vec![RunwayActionButton {
+            label: format!("Takeoff RWY {runway}").into(),
+            action: ControlPanelAction::Takeoff,
+            tone: RunwayButtonTone::AcceptGreen,
+            enabled: true,
+        }];
+        if eligibility.can_takeoff_into_pattern {
+            let dir = published_direction_for(pattern_ctx.published, &runway);
+            buttons.push(RunwayActionButton {
+                label: format!("Takeoff & TP ({})", dir.short_label()).into(),
+                action: ControlPanelAction::TakeoffIntoPattern { direction: None },
+                tone: RunwayButtonTone::ActiveCyan,
+                enabled: true,
+            });
+        }
         return Some(RunwayControlProps {
             header,
             clearance_summary,
-            buttons: vec![RunwayActionButton {
-                label: format!("Takeoff RWY {runway}").into(),
-                action: ControlPanelAction::Takeoff,
-                tone: RunwayButtonTone::AcceptGreen,
-                enabled: true,
-            }],
+            buttons,
             go_around: None,
             cue: None,
         });
@@ -333,6 +404,45 @@ fn runway_control_props(
     }
 
     if physical.ground_state == GroundState::Flight {
+        if let Some(pattern) = physical.traffic_pattern.as_ref() {
+            let buttons = LANDING_OPTIONS
+                .into_iter()
+                .map(|option| {
+                    let tone = if option == LandingOption::FullStop && eligibility.can_land {
+                        RunwayButtonTone::ActiveCyan
+                    } else {
+                        RunwayButtonTone::Normal
+                    };
+                    RunwayActionButton {
+                        label: SharedString::new_static(landing_option_short_label(option)),
+                        action: ControlPanelAction::PatternLand(option),
+                        tone,
+                        enabled: eligibility.can_land,
+                    }
+                })
+                .collect();
+            let go_around = eligibility.can_go_around.then_some(RunwayActionButton {
+                label: SharedString::new_static("Go Around"),
+                action: ControlPanelAction::GoAround,
+                tone: RunwayButtonTone::WarnAmber,
+                enabled: true,
+            });
+            let cue = if eligibility.pattern_landing_blocked {
+                Some("Land on BASE-TO-FINAL only")
+            } else if !eligibility.can_land {
+                Some("No TDZ anchor for pattern runway")
+            } else {
+                Some("Direct to pattern runway TDZ")
+            };
+            return Some(RunwayControlProps {
+                header: format!("RWY {} · TDZ", pattern.runway).into(),
+                clearance_summary,
+                buttons,
+                go_around,
+                cue,
+            });
+        }
+
         let picking_option = match interaction.mode {
             InteractionMode::PickLanding { option } => Some(option),
             _ => None,
@@ -387,6 +497,206 @@ fn runway_control_props(
     }
 
     None
+}
+
+fn normalized_heading_u16(heading_deg: f32) -> u16 {
+    let norm = if heading_deg.is_finite() {
+        heading_deg.rem_euclid(360.0)
+    } else {
+        0.0
+    };
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "rem_euclid(360.0).round() is guaranteed finite in 0.0..=360.0"
+    )]
+    let rounded = (norm.round() as u16) % 360;
+    rounded
+}
+
+fn pattern_control_props(
+    interaction: &InstructorInteraction,
+    physical: &PhysicalAircraftState,
+    anchors: &[Anchor],
+    pattern_ctx: PatternContext<'_>,
+) -> Option<PatternControlProps> {
+    if physical.ground_state != GroundState::Flight {
+        return None;
+    }
+
+    if let Some(pattern) = physical.traffic_pattern.as_ref() {
+        let elig = pattern_maneuver_eligibility(physical, anchors);
+        let mut maneuvers = Vec::with_capacity(4);
+        if let Some(resume_label) = resume_action_label(pattern.maneuver) {
+            maneuvers.push(RunwayActionButton {
+                label: SharedString::new_static(resume_label),
+                action: ControlPanelAction::ResumePattern,
+                tone: RunwayButtonTone::AcceptGreen,
+                enabled: elig.can_resume,
+            });
+        }
+        if elig.can_extend_upwind {
+            maneuvers.push(RunwayActionButton {
+                label: SharedString::new_static("Ext Upwind"),
+                action: ControlPanelAction::ExtendUpwind,
+                tone: RunwayButtonTone::WarnAmber,
+                enabled: true,
+            });
+        }
+        if elig.can_extend_downwind {
+            maneuvers.push(RunwayActionButton {
+                label: SharedString::new_static("Ext Downwind"),
+                action: ControlPanelAction::ExtendDownwind,
+                tone: RunwayButtonTone::WarnAmber,
+                enabled: true,
+            });
+        }
+        maneuvers.push(RunwayActionButton {
+            label: SharedString::new_static("Orbit L"),
+            action: ControlPanelAction::OrbitPattern(PatternDirection::Left),
+            tone: if elig.can_orbit_left {
+                RunwayButtonTone::Normal
+            } else {
+                RunwayButtonTone::WarnAmber
+            },
+            enabled: elig.can_orbit_left,
+        });
+        maneuvers.push(RunwayActionButton {
+            label: SharedString::new_static("Orbit R"),
+            action: ControlPanelAction::OrbitPattern(PatternDirection::Right),
+            tone: if elig.can_orbit_right {
+                RunwayButtonTone::Normal
+            } else {
+                RunwayButtonTone::WarnAmber
+            },
+            enabled: elig.can_orbit_right,
+        });
+
+        let hdg = normalized_heading_u16(physical.heading_deg);
+        let mut depart_buttons = Vec::with_capacity(1 + pattern_ctx.vfr_points.len().min(5));
+        depart_buttons.push(RunwayActionButton {
+            label: format!("HDG {hdg:03}°").into(),
+            action: ControlPanelAction::DepartPatternHeading(hdg),
+            tone: RunwayButtonTone::Normal,
+            enabled: elig.can_depart,
+        });
+        for vfr in pattern_ctx.vfr_points.iter().take(5) {
+            depart_buttons.push(RunwayActionButton {
+                label: format!("→ {}", vfr.name).into(),
+                action: ControlPanelAction::DepartPatternVfr(vfr.name.clone()),
+                tone: RunwayButtonTone::ActiveCyan,
+                enabled: elig.can_depart,
+            });
+        }
+
+        let alt_ft = published_altitude_ft_for(pattern_ctx.published, &pattern.runway);
+        return Some(PatternControlProps {
+            header: format!("PATTERN · {alt_ft:.0} FT").into(),
+            body: PatternControlBody::Active {
+                summary: pattern_state_summary(pattern).into(),
+                leg_label: pattern.leg.label(),
+                maneuver_badge: pattern_maneuver_badge(pattern.maneuver),
+                maneuvers,
+                depart_buttons,
+            },
+        });
+    }
+
+    let choices = available_pattern_runways(anchors, pattern_ctx.published);
+    let default_choice = preferred_pattern_runway(&choices, pattern_ctx.active_runway)?;
+    let selected_choice = interaction
+        .pattern_join_runway
+        .as_deref()
+        .and_then(|rwy| choices.iter().find(|c| c.runway.eq_ignore_ascii_case(rwy)))
+        .unwrap_or(default_choice);
+    let selected_dir = interaction
+        .pattern_join_direction
+        .unwrap_or(selected_choice.default_direction);
+    let selected_runway = selected_choice.runway.clone();
+
+    let runways = choices
+        .iter()
+        .map(|choice| PatternSelectorPill {
+            label: choice.runway.clone().into(),
+            action: ControlPanelAction::SelectPatternJoinRunway(choice.runway.clone()),
+            active: choice.runway == selected_runway,
+        })
+        .collect();
+    let directions = [
+        PatternSelectorPill {
+            label: SharedString::new_static("L"),
+            action: ControlPanelAction::SelectPatternJoinDirection(PatternDirection::Left),
+            active: selected_dir == PatternDirection::Left,
+        },
+        PatternSelectorPill {
+            label: SharedString::new_static("R"),
+            action: ControlPanelAction::SelectPatternJoinDirection(PatternDirection::Right),
+            active: selected_dir == PatternDirection::Right,
+        },
+    ];
+
+    let mut leg_buttons = Vec::with_capacity(5);
+    for leg in [
+        PatternLeg::Upwind,
+        PatternLeg::Crosswind,
+        PatternLeg::Downwind,
+        PatternLeg::BaseToFinal,
+    ] {
+        leg_buttons.push(RunwayActionButton {
+            label: SharedString::new_static(pattern_leg_short_label(leg)),
+            action: ControlPanelAction::JoinTrafficPattern {
+                runway: selected_runway.clone(),
+                direction: selected_dir,
+                join: PatternJoinMode::Direct { leg },
+            },
+            tone: if leg == PatternLeg::Downwind {
+                RunwayButtonTone::ActiveCyan
+            } else {
+                RunwayButtonTone::Normal
+            },
+            enabled: true,
+        });
+    }
+    let overhead_ft = published_altitude_ft_for(pattern_ctx.published, &selected_runway) + 500.0;
+    leg_buttons.push(RunwayActionButton {
+        label: format!("Overhead {overhead_ft:.0} ft").into(),
+        action: ControlPanelAction::JoinTrafficPattern {
+            runway: selected_runway.clone(),
+            direction: selected_dir,
+            join: PatternJoinMode::Overhead,
+        },
+        tone: RunwayButtonTone::Normal,
+        enabled: true,
+    });
+
+    let vfr_buttons = pattern_ctx
+        .vfr_points
+        .iter()
+        .take(6)
+        .map(|vfr| RunwayActionButton {
+            label: format!("Via {}", vfr.name).into(),
+            action: ControlPanelAction::JoinTrafficPattern {
+                runway: selected_runway.clone(),
+                direction: selected_dir,
+                join: PatternJoinMode::ViaVfrPoint {
+                    point_name: vfr.name.clone(),
+                    target_leg: PatternLeg::Downwind,
+                },
+            },
+            tone: RunwayButtonTone::Normal,
+            enabled: true,
+        })
+        .collect();
+
+    Some(PatternControlProps {
+        header: SharedString::new_static("PATTERN · JOIN"),
+        body: PatternControlBody::Join {
+            runways,
+            directions,
+            leg_buttons,
+            vfr_buttons,
+        },
+    })
 }
 
 const fn terminal_action_props(eligibility: GroundMovementEligibility) -> Option<TerminalActionProps> {
@@ -648,14 +958,44 @@ pub(crate) fn control_panel_props(
     anchors: &[Anchor],
     map: Bounds<Pixels>,
 ) -> Option<ControlPanelProps> {
-    control_panel_props_for_session(role, aircraft, anchors, map, false, &[])
+    control_panel_props_with_patterns(
+        role,
+        aircraft,
+        anchors,
+        PatternContext::default(),
+        map,
+        false,
+        &[],
+    )
 }
 
+#[cfg(test)]
 #[must_use]
 pub(crate) fn control_panel_props_for_session(
     role: &ClientRole,
     aircraft: Option<&AircraftState>,
     anchors: &[Anchor],
+    map: Bounds<Pixels>,
+    in_session: bool,
+    emulated_neighbors: &[AtcCallsign],
+) -> Option<ControlPanelProps> {
+    control_panel_props_with_patterns(
+        role,
+        aircraft,
+        anchors,
+        PatternContext::default(),
+        map,
+        in_session,
+        emulated_neighbors,
+    )
+}
+
+#[must_use]
+pub(crate) fn control_panel_props_with_patterns(
+    role: &ClientRole,
+    aircraft: Option<&AircraftState>,
+    anchors: &[Anchor],
+    pattern_ctx: PatternContext<'_>,
     map: Bounds<Pixels>,
     in_session: bool,
     emulated_neighbors: &[AtcCallsign],
@@ -674,7 +1014,13 @@ pub(crate) fn control_panel_props_for_session(
         speed_heading: format_speed_heading(physical),
         state_label: ground_state_label(physical.ground_state),
         route_slot: route_slot(&instructor.interaction, aircraft, anchors),
-        runway: runway_control_props(&instructor.interaction, physical, anchors),
+        runway: runway_control_props(&instructor.interaction, physical, anchors, pattern_ctx),
+        traffic_pattern: pattern_control_props(
+            &instructor.interaction,
+            physical,
+            anchors,
+            pattern_ctx,
+        ),
         terminal: terminal_action_props(eligibility),
         student_marks: in_session.then(|| student_marks_props(aircraft)),
         transfer_bar: in_session
@@ -726,8 +1072,35 @@ pub(crate) fn command_for_action_in_session(
             Some(TrainerCommand::MarkShutdown { aircraft_id })
         }
         ControlPanelAction::Takeoff => build_takeoff_command(aircraft, anchors),
+        ControlPanelAction::TakeoffIntoPattern { direction } => {
+            build_takeoff_into_pattern_command(aircraft, anchors, direction)
+        }
         ControlPanelAction::RejectTakeoff => build_reject_takeoff_command(aircraft),
+        ControlPanelAction::PatternLand(option) => {
+            build_pattern_land_command(aircraft, anchors, option)
+        }
         ControlPanelAction::GoAround => build_go_around_command(aircraft),
+        ControlPanelAction::JoinTrafficPattern {
+            runway,
+            direction,
+            join,
+        } => build_join_pattern_command(aircraft, anchors, &runway, Some(direction), join),
+        ControlPanelAction::ExtendUpwind => build_extend_upwind_command(aircraft),
+        ControlPanelAction::ExtendDownwind => build_extend_downwind_command(aircraft),
+        ControlPanelAction::OrbitPattern(direction) => {
+            build_orbit_pattern_command(aircraft, direction)
+        }
+        ControlPanelAction::ResumePattern => build_resume_pattern_command(aircraft),
+        ControlPanelAction::DepartPatternHeading(heading_deg) => build_depart_pattern_command(
+            aircraft,
+            PatternDeparture::Heading {
+                heading_deg: f32::from(heading_deg),
+            },
+        ),
+        ControlPanelAction::DepartPatternVfr(point_name) => build_depart_pattern_command(
+            aircraft,
+            PatternDeparture::ViaVfrPoint { point_name },
+        ),
         ControlPanelAction::AcceptOutboundTransfer
             if matches!(
                 aircraft.student.pending_transfer,
@@ -771,6 +1144,8 @@ pub(crate) fn command_for_action_in_session(
         | ControlPanelAction::MarkDepReady
         | ControlPanelAction::Shutdown
         | ControlPanelAction::PickLanding(_)
+        | ControlPanelAction::SelectPatternJoinRunway(_)
+        | ControlPanelAction::SelectPatternJoinDirection(_)
         | ControlPanelAction::AcceptOutboundTransfer
         | ControlPanelAction::RejectOutboundTransfer
         | ControlPanelAction::CancelInboundTransfer
@@ -856,7 +1231,7 @@ mod tests {
     }
 
     fn instructor_selecting(aircraft_id: &AircraftId, mode: InteractionMode) -> ClientRole {
-        ClientRole::Instructor(InstructorRoleState {
+        ClientRole::Instructor(Box::new(InstructorRoleState {
             interaction: InstructorInteraction {
                 selected_aircraft: Some(aircraft_id.clone()),
                 mode,
@@ -864,7 +1239,7 @@ mod tests {
                 ..Default::default()
             },
             ..InstructorRoleState::default()
-        })
+        }))
     }
 
     fn student_role() -> ClientRole {
@@ -914,7 +1289,7 @@ mod tests {
     #[test]
     fn hides_panel_when_no_aircraft_selected_or_in_student_mode() {
         let aircraft = sample_aircraft(GroundState::TaxiOut);
-        let unselected = ClientRole::Instructor(InstructorRoleState::default());
+        let unselected = ClientRole::Instructor(Box::default());
         assert!(control_panel_props(&unselected, Some(&aircraft), &[], map_bounds()).is_none());
 
         let wrong_selection = instructor_selecting(&AircraftId::new("ac_other"), InteractionMode::Idle);

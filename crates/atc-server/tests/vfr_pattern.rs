@@ -57,6 +57,7 @@ fn ukbb_patterns() -> Vec<TrafficPatternDefinition> {
         TrafficPatternDefinition {
             runway: "36L".into(),
             direction: PatternDirection::Left,
+            pattern_altitude_ft: DEFAULT_PATTERN_HEIGHT_FT,
             downwind_offset_nm: DEFAULT_DOWNWIND_OFFSET_NM,
             upwind_extension_nm: DEFAULT_UPWIND_EXTENSION_NM,
             base_extension_nm: DEFAULT_BASE_EXTENSION_NM,
@@ -64,6 +65,7 @@ fn ukbb_patterns() -> Vec<TrafficPatternDefinition> {
         TrafficPatternDefinition {
             runway: "18R".into(),
             direction: PatternDirection::Right,
+            pattern_altitude_ft: DEFAULT_PATTERN_HEIGHT_FT,
             downwind_offset_nm: DEFAULT_DOWNWIND_OFFSET_NM,
             upwind_extension_nm: DEFAULT_UPWIND_EXTENSION_NM,
             base_extension_nm: DEFAULT_BASE_EXTENSION_NM,

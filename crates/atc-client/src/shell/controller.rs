@@ -138,6 +138,8 @@ impl WorkspaceController {
             UiEvent::CloseTrafficList(kind) => Intent::CloseTrafficList(kind),
             UiEvent::ToggleTrafficListCollapsed(kind) => Intent::ToggleTrafficListCollapsed(kind),
             UiEvent::ToggleFlightPlan => Intent::ToggleFlightPlan,
+            UiEvent::ToggleAirspaceMenu => Intent::ToggleAirspaceMenu,
+            UiEvent::DismissAirspaceMenu => Intent::DismissAirspaceMenu,
             UiEvent::ToggleAirspaceLayer(layer) => Intent::ToggleAirspaceLayer(layer),
             UiEvent::OpenFlightPlan => Intent::OpenFlightPlan,
             UiEvent::CloseFlightPlan => Intent::CloseFlightPlan,

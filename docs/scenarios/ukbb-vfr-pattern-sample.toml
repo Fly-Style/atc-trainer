@@ -1,0 +1,94 @@
+# UKBB VFR traffic pattern training scenario (issues #121/#122).
+# UKBB aerodrome elevation is 420 ft; 1,000 ft pattern height corresponds to 1,500 ft traffic pattern altitude (TPA).
+# URVFR1 waits at RWY-36L-TORA ready for Takeoff & TP into the west-side left-hand circuit (1,500 ft TPA / 1,000 ft height).
+# URVFR2 flies abeam west of RWY 36L at 1,500 ft, ready to join DOWNWIND or BASE-TO-FINAL.
+# URVFR3 approaches from the southwest near VFR point INDIA at 2,000 ft for VFR-point or overhead join.
+scenario_id = "ukbb_vfr_pattern"
+name = "UKBB VFR Traffic Pattern"
+sector = "UKBU"
+airport = "UKBB"
+student_position_type = "twr"
+initial_active_runway = "36L"
+metar = "UKBB 081200Z 36006KT CAVOK 18/08 Q1018"
+
+[[aircraft]]
+aircraft_id = "ac_tp_tora"
+callsign = "URVFR1"
+aircraft_type = "C172"
+wake_turbulence = "L"
+
+[aircraft.flight_plan]
+flight_rules = "vfr"
+departure_airfield = "UKBB"
+destination_airfield = "UKBB"
+cruise_altitude_ft = 1500
+route = "LOCAL VFR TRAFFIC PATTERN RWY 36L"
+
+[aircraft.physical]
+ground_state = "dep_ready"
+anchor = "RWY-36L-TORA"
+heading_deg = 3.0
+movement_mode = "holding"
+squawk_mode = "charlie"
+squawk_code = "7000"
+
+[aircraft.student]
+label_control = "assumed"
+scratchpad = "RWY36L"
+
+[[aircraft]]
+aircraft_id = "ac_tp_dw"
+callsign = "URVFR2"
+aircraft_type = "C172"
+wake_turbulence = "L"
+
+[aircraft.flight_plan]
+flight_rules = "vfr"
+departure_airfield = "UKBB"
+destination_airfield = "UKBB"
+cruise_altitude_ft = 1500
+route = "LEFT TRAFFIC PATTERN RWY 36L"
+
+[aircraft.physical]
+ground_state = "flight"
+lat = 50.3420
+lon = 30.8485
+heading_deg = 183.0
+altitude_ft = 1500.0
+ground_speed_kt = 85.0
+air_speed_kt = 85.0
+movement_mode = "airborne"
+squawk_mode = "charlie"
+squawk_code = "7001"
+
+[aircraft.student]
+label_control = "assumed"
+scratchpad = "PAT36L"
+
+[[aircraft]]
+aircraft_id = "ac_tp_vfr"
+callsign = "URVFR3"
+aircraft_type = "C172"
+wake_turbulence = "L"
+
+[aircraft.flight_plan]
+flight_rules = "vfr"
+departure_airfield = "UKBB"
+destination_airfield = "UKBB"
+cruise_altitude_ft = 2000
+route = "VFR ARRIVAL VIA INDIA"
+
+[aircraft.physical]
+ground_state = "flight"
+lat = 50.2940
+lon = 30.8420
+heading_deg = 25.0
+altitude_ft = 2000.0
+ground_speed_kt = 90.0
+air_speed_kt = 90.0
+movement_mode = "airborne"
+squawk_mode = "charlie"
+squawk_code = "7002"
+
+[aircraft.student]
+label_control = "free"

@@ -1,9 +1,17 @@
 use super::{
     control_panel::{ground_movement_eligibility, is_pushback_in_progress, TerminalGroundAction},
+    pattern_ops::{
+        available_pattern_runways, build_depart_pattern_command, build_extend_downwind_command,
+        build_extend_upwind_command, build_join_pattern_command, build_orbit_pattern_command,
+        build_pattern_land_command, build_resume_pattern_command,
+        build_takeoff_into_pattern_command, pattern_leg_compact_code, pattern_maneuver_badge,
+        pattern_maneuver_eligibility, preferred_pattern_runway, published_altitude_ft_for,
+        published_direction_for, resume_action_label, PatternContext,
+    },
     role::{InstructorInteraction, InteractionMode},
     runway_ops::{
         build_go_around_command, build_reject_takeoff_command, build_takeoff_command,
-        landing_option_menu_label, runway_eligibility, LANDING_OPTIONS,
+        landing_option_menu_label, landing_option_short_label, runway_eligibility, LANDING_OPTIONS,
     },
 };
 use crate::sector::Anchor;
@@ -13,6 +21,7 @@ use atc_shared::{
         PhysicalAircraftState, StudentAircraftState,
     },
     ids::AtcCallsign,
+    pattern::{PatternDeparture, PatternDirection, PatternJoinMode, PatternLeg},
     protocol::TrainerCommand,
     session::AtcPosition,
     GroundState,
@@ -20,7 +29,7 @@ use atc_shared::{
 use gpui::{point, px, size, Bounds, Pixels, Point, SharedString, Size};
 
 const MENU_WIDTH: Pixels = px(202.0);
-const TRANSFER_MENU_WIDTH: Pixels = px(244.0);
+const WIDE_MENU_WIDTH: Pixels = px(248.0);
 pub(crate) const HEADER_HEIGHT: Pixels = px(28.0);
 pub(crate) const ROW_HEIGHT: Pixels = px(28.0);
 const CURSOR_GAP: Pixels = px(8.0);
@@ -36,9 +45,23 @@ pub enum MenuAction {
     MarkDepReady,
     Shutdown,
     Takeoff,
+    TakeoffIntoPattern { direction: Option<PatternDirection> },
     RejectTakeoff,
     PickLanding(LandingOption),
+    PatternLand(LandingOption),
     GoAround,
+    TogglePatternSubmenu,
+    JoinTrafficPattern {
+        runway: String,
+        direction: Option<PatternDirection>,
+        join: PatternJoinMode,
+    },
+    ExtendUpwind,
+    ExtendDownwind,
+    OrbitPattern(PatternDirection),
+    ResumePattern,
+    DepartPatternHeading(u16),
+    DepartPatternVfr(String),
     ToggleTransferSubmenu,
     InitiateInboundTransfer(AtcCallsign),
     CancelInboundTransfer,
@@ -311,12 +334,36 @@ pub(crate) struct ContextMenuProps {
     pub rows: Vec<InstructorMenuRow>,
 }
 
-fn operational_rows(physical: &PhysicalAircraftState, anchors: &[Anchor]) -> Vec<InstructorMenuRow> {
+fn normalized_heading_deg(heading_deg: f32) -> u16 {
+    let norm = if heading_deg.is_finite() {
+        heading_deg.rem_euclid(360.0)
+    } else {
+        0.0
+    };
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "rem_euclid(360.0).round() is guaranteed finite in 0.0..=360.0"
+    )]
+    let rounded = (norm.round() as u16) % 360;
+    rounded
+}
+
+fn direction_detail(direction: PatternDirection, altitude_ft: f32) -> SharedString {
+    format!("{} · {altitude_ft:.0}ft", direction.short_label()).into()
+}
+
+fn operational_rows(
+    physical: &PhysicalAircraftState,
+    anchors: &[Anchor],
+    pattern_ctx: PatternContext<'_>,
+    pattern_submenu_open: bool,
+) -> Vec<InstructorMenuRow> {
     use GroundState::{
         Arrived, Cleared, DepReady, Flight, New, Pushback, Shutdown, Startup, TaxiIn, TaxiOut,
     };
     let eligibility = runway_eligibility(physical, anchors);
-    let mut rows = Vec::with_capacity(6);
+    let mut rows = Vec::with_capacity(8);
     let push_row = |rows: &mut Vec<InstructorMenuRow>,
                     label: SharedString,
                     detail: Option<SharedString>,
@@ -367,6 +414,17 @@ fn operational_rows(physical: &PhysicalAircraftState, anchors: &[Anchor]) -> Vec
                     InstructorMenuRowTone::AccentGreen,
                     Some(MenuAction::Takeoff),
                 );
+                if eligibility.can_takeoff_into_pattern {
+                    let dir = published_direction_for(pattern_ctx.published, &runway);
+                    let alt_ft = published_altitude_ft_for(pattern_ctx.published, &runway);
+                    push_row(
+                        &mut rows,
+                        format!("Takeoff & TP ({runway})").into(),
+                        Some(direction_detail(dir, alt_ft)),
+                        InstructorMenuRowTone::AccentCyan,
+                        Some(MenuAction::TakeoffIntoPattern { direction: None }),
+                    );
+                }
             }
         }
         DepReady => {
@@ -381,6 +439,17 @@ fn operational_rows(physical: &PhysicalAircraftState, anchors: &[Anchor]) -> Vec
                     InstructorMenuRowTone::AccentGreen,
                     Some(MenuAction::Takeoff),
                 );
+                if eligibility.can_takeoff_into_pattern {
+                    let dir = published_direction_for(pattern_ctx.published, &runway);
+                    let alt_ft = published_altitude_ft_for(pattern_ctx.published, &runway);
+                    push_row(
+                        &mut rows,
+                        format!("Takeoff & TP ({runway})").into(),
+                        Some(direction_detail(dir, alt_ft)),
+                        InstructorMenuRowTone::AccentCyan,
+                        Some(MenuAction::TakeoffIntoPattern { direction: None }),
+                    );
+                }
             } else if eligibility.can_reject_takeoff {
                 push_row(
                     &mut rows,
@@ -408,38 +477,244 @@ fn operational_rows(physical: &PhysicalAircraftState, anchors: &[Anchor]) -> Vec
             }
         }
         Flight => {
-            if eligibility.can_land {
-                for option in LANDING_OPTIONS {
-                    let tone = if option == LandingOption::FullStop {
-                        InstructorMenuRowTone::AccentCyan
-                    } else {
-                        InstructorMenuRowTone::Normal
-                    };
+            if let Some(pattern) = physical.traffic_pattern.as_ref() {
+                let pat_elig = pattern_maneuver_eligibility(physical, anchors);
+                if let Some(resume_label) = resume_action_label(pattern.maneuver) {
                     push_row(
                         &mut rows,
-                        SharedString::new_static(landing_option_menu_label(option)),
+                        SharedString::new_static(resume_label),
                         None,
-                        tone,
-                        Some(MenuAction::PickLanding(option)),
+                        InstructorMenuRowTone::AccentGreen,
+                        Some(MenuAction::ResumePattern),
+                    );
+                }
+                if pat_elig.can_extend_upwind {
+                    push_row(
+                        &mut rows,
+                        SharedString::new_static("Ext Upwind"),
+                        None,
+                        InstructorMenuRowTone::AccentAmber,
+                        Some(MenuAction::ExtendUpwind),
+                    );
+                }
+                if pat_elig.can_extend_downwind {
+                    push_row(
+                        &mut rows,
+                        SharedString::new_static("Ext Downwind"),
+                        None,
+                        InstructorMenuRowTone::AccentAmber,
+                        Some(MenuAction::ExtendDownwind),
+                    );
+                }
+                push_row(
+                    &mut rows,
+                    SharedString::new_static("Orbit L"),
+                    (!pat_elig.can_orbit_left).then_some(SharedString::new_static("Active")),
+                    if pat_elig.can_orbit_left {
+                        InstructorMenuRowTone::Normal
+                    } else {
+                        InstructorMenuRowTone::Muted
+                    },
+                    pat_elig
+                        .can_orbit_left
+                        .then_some(MenuAction::OrbitPattern(PatternDirection::Left)),
+                );
+                push_row(
+                    &mut rows,
+                    SharedString::new_static("Orbit R"),
+                    (!pat_elig.can_orbit_right).then_some(SharedString::new_static("Active")),
+                    if pat_elig.can_orbit_right {
+                        InstructorMenuRowTone::Normal
+                    } else {
+                        InstructorMenuRowTone::Muted
+                    },
+                    pat_elig
+                        .can_orbit_right
+                        .then_some(MenuAction::OrbitPattern(PatternDirection::Right)),
+                );
+                push_row(
+                    &mut rows,
+                    SharedString::new_static(if pattern_submenu_open {
+                        "Depart ▾"
+                    } else {
+                        "Depart ▸"
+                    }),
+                    None,
+                    InstructorMenuRowTone::Normal,
+                    Some(MenuAction::TogglePatternSubmenu),
+                );
+                if pattern_submenu_open {
+                    let hdg = normalized_heading_deg(physical.heading_deg);
+                    rows.push(InstructorMenuRow {
+                        label: format!("→ HDG {hdg:03}°").into(),
+                        detail: None,
+                        action: Some(MenuAction::DepartPatternHeading(hdg)),
+                        tone: InstructorMenuRowTone::Normal,
+                        indented: true,
+                        section_break: false,
+                    });
+                    for vfr in pattern_ctx.vfr_points.iter().take(6) {
+                        rows.push(InstructorMenuRow {
+                            label: format!("→ {}", vfr.name).into(),
+                            detail: Some(SharedString::new_static("VFR")),
+                            action: Some(MenuAction::DepartPatternVfr(vfr.name.clone())),
+                            tone: InstructorMenuRowTone::AccentCyan,
+                            indented: true,
+                            section_break: false,
+                        });
+                    }
+                }
+
+                let landing_break = !rows.is_empty();
+                if pat_elig.can_land_in_pattern {
+                    for (index, option) in LANDING_OPTIONS.into_iter().enumerate() {
+                        let tone = if option == LandingOption::FullStop {
+                            InstructorMenuRowTone::AccentCyan
+                        } else {
+                            InstructorMenuRowTone::Normal
+                        };
+                        rows.push(InstructorMenuRow {
+                            label: format!(
+                                "{} ({})",
+                                landing_option_short_label(option),
+                                pattern.runway
+                            )
+                            .into(),
+                            detail: None,
+                            action: Some(MenuAction::PatternLand(option)),
+                            tone,
+                            indented: false,
+                            section_break: index == 0 && landing_break,
+                        });
+                    }
+                } else {
+                    rows.push(InstructorMenuRow {
+                        label: SharedString::new_static("Land: BASE-TO-FINAL only"),
+                        detail: None,
+                        action: None,
+                        tone: InstructorMenuRowTone::Muted,
+                        indented: false,
+                        section_break: landing_break,
+                    });
+                }
+                if eligibility.can_go_around {
+                    push_row(
+                        &mut rows,
+                        SharedString::new_static("Go Around"),
+                        Some(SharedString::new_static("→ UPW")),
+                        InstructorMenuRowTone::AccentAmber,
+                        Some(MenuAction::GoAround),
                     );
                 }
             } else {
-                push_row(
-                    &mut rows,
-                    SharedString::new_static("No TDZ anchors available"),
-                    None,
-                    InstructorMenuRowTone::Muted,
-                    None,
-                );
-            }
-            if eligibility.can_go_around {
-                push_row(
-                    &mut rows,
-                    SharedString::new_static("Go Around"),
-                    None,
-                    InstructorMenuRowTone::AccentAmber,
-                    Some(MenuAction::GoAround),
-                );
+                if eligibility.can_land {
+                    for option in LANDING_OPTIONS {
+                        let tone = if option == LandingOption::FullStop {
+                            InstructorMenuRowTone::AccentCyan
+                        } else {
+                            InstructorMenuRowTone::Normal
+                        };
+                        push_row(
+                            &mut rows,
+                            SharedString::new_static(landing_option_menu_label(option)),
+                            None,
+                            tone,
+                            Some(MenuAction::PickLanding(option)),
+                        );
+                    }
+                } else {
+                    push_row(
+                        &mut rows,
+                        SharedString::new_static("No TDZ anchors available"),
+                        None,
+                        InstructorMenuRowTone::Muted,
+                        None,
+                    );
+                }
+                if eligibility.can_go_around {
+                    push_row(
+                        &mut rows,
+                        SharedString::new_static("Go Around"),
+                        None,
+                        InstructorMenuRowTone::AccentAmber,
+                        Some(MenuAction::GoAround),
+                    );
+                }
+                let pattern_runways = available_pattern_runways(anchors, pattern_ctx.published);
+                if let Some(default_choice) =
+                    preferred_pattern_runway(&pattern_runways, pattern_ctx.active_runway)
+                {
+                    let runway = &default_choice.runway;
+                    let dir = default_choice.default_direction;
+                    rows.push(InstructorMenuRow {
+                        label: SharedString::new_static(if pattern_submenu_open {
+                            "Join Pattern ▾"
+                        } else {
+                            "Join Pattern ▸"
+                        }),
+                        detail: Some(format!("{runway} {}", dir.short_label()).into()),
+                        action: Some(MenuAction::TogglePatternSubmenu),
+                        tone: InstructorMenuRowTone::AccentCyan,
+                        indented: false,
+                        section_break: !rows.is_empty(),
+                    });
+                    if pattern_submenu_open {
+                        for (label, join) in [
+                            (
+                                format!("→ Downwind ({runway} {})", dir.short_label()),
+                                PatternJoinMode::Direct {
+                                    leg: PatternLeg::Downwind,
+                                },
+                            ),
+                            (
+                                format!("→ Base-Final ({runway} {})", dir.short_label()),
+                                PatternJoinMode::Direct {
+                                    leg: PatternLeg::BaseToFinal,
+                                },
+                            ),
+                            (
+                                format!("→ Overhead ({runway} {})", dir.short_label()),
+                                PatternJoinMode::Overhead,
+                            ),
+                            (
+                                format!("→ Upwind ({runway} {})", dir.short_label()),
+                                PatternJoinMode::Direct {
+                                    leg: PatternLeg::Upwind,
+                                },
+                            ),
+                        ] {
+                            rows.push(InstructorMenuRow {
+                                label: label.into(),
+                                detail: None,
+                                action: Some(MenuAction::JoinTrafficPattern {
+                                    runway: runway.clone(),
+                                    direction: Some(dir),
+                                    join,
+                                }),
+                                tone: InstructorMenuRowTone::Normal,
+                                indented: true,
+                                section_break: false,
+                            });
+                        }
+                        for vfr in pattern_ctx.vfr_points.iter().take(4) {
+                            rows.push(InstructorMenuRow {
+                                label: format!("→ Via {} (DWD)", vfr.name).into(),
+                                detail: Some(SharedString::new_static("VFR")),
+                                action: Some(MenuAction::JoinTrafficPattern {
+                                    runway: runway.clone(),
+                                    direction: Some(dir),
+                                    join: PatternJoinMode::ViaVfrPoint {
+                                        point_name: vfr.name.clone(),
+                                        target_leg: PatternLeg::Downwind,
+                                    },
+                                }),
+                                tone: InstructorMenuRowTone::AccentCyan,
+                                indented: true,
+                                section_break: false,
+                            });
+                        }
+                    }
+                }
             }
         }
         Shutdown => {
@@ -461,9 +736,19 @@ pub(crate) fn context_menu_props(
     aircraft: &AircraftState,
     map: Bounds<Pixels>,
 ) -> Option<ContextMenuProps> {
-    context_menu_props_for_session(interaction, aircraft, &[], false, &[], &[], map)
+    context_menu_props_with_patterns(
+        interaction,
+        aircraft,
+        &[],
+        PatternContext::default(),
+        false,
+        &[],
+        &[],
+        map,
+    )
 }
 
+#[cfg(test)]
 pub(crate) fn context_menu_props_for_session(
     interaction: &InstructorInteraction,
     aircraft: &AircraftState,
@@ -473,11 +758,42 @@ pub(crate) fn context_menu_props_for_session(
     atc_positions: &[AtcPosition],
     map: Bounds<Pixels>,
 ) -> Option<ContextMenuProps> {
+    context_menu_props_with_patterns(
+        interaction,
+        aircraft,
+        anchors,
+        PatternContext::default(),
+        in_session,
+        emulated_neighbors,
+        atc_positions,
+        map,
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Pure projection takes explicit read-only session slices without coupling to WorkspaceState."
+)]
+pub(crate) fn context_menu_props_with_patterns(
+    interaction: &InstructorInteraction,
+    aircraft: &AircraftState,
+    anchors: &[Anchor],
+    pattern_ctx: PatternContext<'_>,
+    in_session: bool,
+    emulated_neighbors: &[AtcCallsign],
+    atc_positions: &[AtcPosition],
+    map: Bounds<Pixels>,
+) -> Option<ContextMenuProps> {
     let cursor = interaction.menu_anchor?;
     if interaction.selected_aircraft.as_ref() != Some(&aircraft.aircraft_id) {
         return None;
     }
-    let mut rows = operational_rows(&aircraft.physical, anchors);
+    let mut rows = operational_rows(
+        &aircraft.physical,
+        anchors,
+        pattern_ctx,
+        interaction.pattern_submenu_open,
+    );
     let transfer_rows = if in_session {
         instructor_transfer_rows(
             &aircraft.student,
@@ -488,7 +804,9 @@ pub(crate) fn context_menu_props_for_session(
     } else {
         Vec::new()
     };
-    let has_transfers = !transfer_rows.is_empty();
+    let has_wide_rows = !transfer_rows.is_empty()
+        || aircraft.physical.traffic_pattern.is_some()
+        || rows.iter().any(|row| row.detail.is_some() || row.indented);
     for (index, mut row) in transfer_rows.into_iter().enumerate() {
         if index == 0 && !rows.is_empty() {
             row.section_break = true;
@@ -506,24 +824,40 @@ pub(crate) fn context_menu_props_for_session(
     });
 
     let count = f32::from(u16::try_from(rows.len()).unwrap_or(u16::MAX));
-    let width = if has_transfers {
-        TRANSFER_MENU_WIDTH
+    let width = if has_wide_rows {
+        WIDE_MENU_WIDTH
     } else {
         MENU_WIDTH
     };
-    let extra = if has_transfers { px(4.0) } else { px(3.0) };
+    let extra = if has_wide_rows { px(4.0) } else { px(3.0) };
     let dimensions = size(
         width.min(map.size.width),
         (HEADER_HEIGHT + ROW_HEIGHT * count + extra).min(map.size.height),
     );
-    Some(ContextMenuProps {
-        bounds: Bounds::new(popover_offset(cursor, map, dimensions), dimensions),
-        header: format!(
+    let header: SharedString = if let Some(pattern) = aircraft.physical.traffic_pattern.as_ref() {
+        let leg = pattern_leg_compact_code(pattern.leg);
+        if let Some(badge) = pattern_maneuver_badge(pattern.maneuver) {
+            format!("{} · {leg} · {badge}", aircraft.callsign).into()
+        } else {
+            format!(
+                "{} · {} {} · {leg}",
+                aircraft.callsign,
+                pattern.runway,
+                pattern.direction.short_label()
+            )
+            .into()
+        }
+    } else {
+        format!(
             "{} · {}",
             aircraft.callsign,
             ground_state_label(aircraft.physical.ground_state)
         )
-        .into(),
+        .into()
+    };
+    Some(ContextMenuProps {
+        bounds: Bounds::new(popover_offset(cursor, map, dimensions), dimensions),
+        header,
         rows,
     })
 }
@@ -564,9 +898,27 @@ impl InstructorInteraction {
                 && emulated_neighbors.len() >= 2;
             if can_toggle {
                 self.transfer_submenu_open = !self.transfer_submenu_open;
+                if self.transfer_submenu_open {
+                    self.pattern_submenu_open = false;
+                }
                 return ContextMenuOutcome::SubmenuToggled;
             }
             self.transfer_submenu_open = false;
+            return ContextMenuOutcome::Dismissed;
+        }
+
+        if matches!(action, MenuAction::TogglePatternSubmenu) {
+            let can_toggle = aircraft.physical.ground_state == GroundState::Flight
+                && (aircraft.physical.traffic_pattern.is_some()
+                    || !available_pattern_runways(anchors, &[]).is_empty());
+            if can_toggle {
+                self.pattern_submenu_open = !self.pattern_submenu_open;
+                if self.pattern_submenu_open {
+                    self.transfer_submenu_open = false;
+                }
+                return ContextMenuOutcome::SubmenuToggled;
+            }
+            self.pattern_submenu_open = false;
             return ContextMenuOutcome::Dismissed;
         }
 
@@ -645,6 +997,15 @@ impl InstructorInteraction {
                 }
                 return ContextMenuOutcome::Dismissed;
             }
+            MenuAction::TakeoffIntoPattern { direction } => {
+                if let Some(command) =
+                    build_takeoff_into_pattern_command(aircraft, anchors, direction)
+                {
+                    self.mode = InteractionMode::Idle;
+                    return ContextMenuOutcome::DispatchCommand(command);
+                }
+                return ContextMenuOutcome::Dismissed;
+            }
             MenuAction::RejectTakeoff => {
                 if let Some(command) = build_reject_takeoff_command(aircraft) {
                     self.mode = InteractionMode::Idle;
@@ -653,9 +1014,18 @@ impl InstructorInteraction {
                 return ContextMenuOutcome::Dismissed;
             }
             MenuAction::PickLanding(option) => {
-                if runway_eligibility(&aircraft.physical, anchors).can_land {
+                if runway_eligibility(&aircraft.physical, anchors).can_land
+                    && aircraft.physical.traffic_pattern.is_none()
+                {
                     self.mode = InteractionMode::PickLanding { option };
                     return ContextMenuOutcome::ModeChanged;
+                }
+                return ContextMenuOutcome::Dismissed;
+            }
+            MenuAction::PatternLand(option) => {
+                if let Some(command) = build_pattern_land_command(aircraft, anchors, option) {
+                    self.mode = InteractionMode::Idle;
+                    return ContextMenuOutcome::DispatchCommand(command);
                 }
                 return ContextMenuOutcome::Dismissed;
             }
@@ -666,8 +1036,73 @@ impl InstructorInteraction {
                 }
                 return ContextMenuOutcome::Dismissed;
             }
+            MenuAction::JoinTrafficPattern {
+                runway,
+                direction,
+                join,
+            } => {
+                if let Some(command) =
+                    build_join_pattern_command(aircraft, anchors, &runway, direction, join)
+                {
+                    self.mode = InteractionMode::Idle;
+                    return ContextMenuOutcome::DispatchCommand(command);
+                }
+                return ContextMenuOutcome::Dismissed;
+            }
+            MenuAction::ExtendUpwind => {
+                if let Some(command) = build_extend_upwind_command(aircraft) {
+                    self.mode = InteractionMode::Idle;
+                    return ContextMenuOutcome::DispatchCommand(command);
+                }
+                return ContextMenuOutcome::Dismissed;
+            }
+            MenuAction::ExtendDownwind => {
+                if let Some(command) = build_extend_downwind_command(aircraft) {
+                    self.mode = InteractionMode::Idle;
+                    return ContextMenuOutcome::DispatchCommand(command);
+                }
+                return ContextMenuOutcome::Dismissed;
+            }
+            MenuAction::OrbitPattern(direction) => {
+                if let Some(command) = build_orbit_pattern_command(aircraft, direction) {
+                    self.mode = InteractionMode::Idle;
+                    return ContextMenuOutcome::DispatchCommand(command);
+                }
+                return ContextMenuOutcome::Dismissed;
+            }
+            MenuAction::ResumePattern => {
+                if let Some(command) = build_resume_pattern_command(aircraft) {
+                    self.mode = InteractionMode::Idle;
+                    return ContextMenuOutcome::DispatchCommand(command);
+                }
+                return ContextMenuOutcome::Dismissed;
+            }
+            MenuAction::DepartPatternHeading(heading_deg) => {
+                if let Some(command) = build_depart_pattern_command(
+                    aircraft,
+                    PatternDeparture::Heading {
+                        heading_deg: f32::from(heading_deg),
+                    },
+                ) {
+                    self.mode = InteractionMode::Idle;
+                    return ContextMenuOutcome::DispatchCommand(command);
+                }
+                return ContextMenuOutcome::Dismissed;
+            }
+            MenuAction::DepartPatternVfr(point_name) => {
+                if let Some(command) = build_depart_pattern_command(
+                    aircraft,
+                    PatternDeparture::ViaVfrPoint { point_name },
+                ) {
+                    self.mode = InteractionMode::Idle;
+                    return ContextMenuOutcome::DispatchCommand(command);
+                }
+                return ContextMenuOutcome::Dismissed;
+            }
             MenuAction::ViewFlightPlan => return ContextMenuOutcome::OpenFlightPlan,
-            MenuAction::ToggleTransferSubmenu => return ContextMenuOutcome::Dismissed,
+            MenuAction::ToggleTransferSubmenu | MenuAction::TogglePatternSubmenu => {
+                return ContextMenuOutcome::Dismissed;
+            }
             _ => {}
         }
 
@@ -694,9 +1129,19 @@ impl InstructorInteraction {
             MenuAction::MarkDepReady => TrainerCommand::MarkDepReady { aircraft_id },
             MenuAction::Shutdown => TrainerCommand::MarkShutdown { aircraft_id },
             MenuAction::Takeoff
+            | MenuAction::TakeoffIntoPattern { .. }
             | MenuAction::RejectTakeoff
             | MenuAction::PickLanding(_)
+            | MenuAction::PatternLand(_)
             | MenuAction::GoAround
+            | MenuAction::TogglePatternSubmenu
+            | MenuAction::JoinTrafficPattern { .. }
+            | MenuAction::ExtendUpwind
+            | MenuAction::ExtendDownwind
+            | MenuAction::OrbitPattern(_)
+            | MenuAction::ResumePattern
+            | MenuAction::DepartPatternHeading(_)
+            | MenuAction::DepartPatternVfr(_)
             | MenuAction::ToggleTransferSubmenu
             | MenuAction::InitiateInboundTransfer(_)
             | MenuAction::CancelInboundTransfer

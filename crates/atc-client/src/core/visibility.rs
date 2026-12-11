@@ -103,7 +103,7 @@ mod tests {
     };
 
     use super::AircraftVisibilityPolicy;
-    use crate::core::role::{ClientRole, InstructorRoleState, StudentRoleState};
+    use crate::core::role::{ClientRole, StudentRoleState};
 
     fn sample_aircraft(ground_state: GroundState) -> AircraftState {
         AircraftState {
@@ -155,7 +155,7 @@ mod tests {
 
     #[test]
     fn for_role_selects_expected_policy_for_instructor_ground_and_tower() {
-        let instructor = ClientRole::Instructor(InstructorRoleState::default());
+        let instructor = ClientRole::Instructor(Box::default());
         let student = ClientRole::Student(StudentRoleState::JoinForm);
         let aerodrome = Some([30.0, 50.0]);
 

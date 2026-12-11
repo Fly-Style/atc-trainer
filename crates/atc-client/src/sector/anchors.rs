@@ -158,7 +158,9 @@ fn load_file(path: &Path) -> Result<Option<LoadedAnchorCatalog>, AnchorFileError
             if !pattern_runways.insert(runway.clone()) {
                 return Err(invalid("use a unique traffic pattern entry per runway"));
             }
-            if !pattern.downwind_offset_nm.is_finite()
+            if !pattern.pattern_altitude_ft.is_finite()
+                || !(500.0..=10_000.0).contains(&pattern.pattern_altitude_ft)
+                || !pattern.downwind_offset_nm.is_finite()
                 || pattern.downwind_offset_nm < 0.5
                 || !pattern.upwind_extension_nm.is_finite()
                 || pattern.upwind_extension_nm < 0.2
@@ -170,6 +172,7 @@ fn load_file(path: &Path) -> Result<Option<LoadedAnchorCatalog>, AnchorFileError
             Ok(TrafficPatternDefinition {
                 runway,
                 direction: pattern.direction,
+                pattern_altitude_ft: pattern.pattern_altitude_ft,
                 downwind_offset_nm: pattern.downwind_offset_nm,
                 upwind_extension_nm: pattern.upwind_extension_nm,
                 base_extension_nm: pattern.base_extension_nm,
@@ -218,7 +221,7 @@ fn parse_capabilities(tokens: Vec<String>) -> Result<Vec<AnchorCapability>, &'st
 }
 
 impl Anchor {
-    pub(super) fn to_ground_anchor(&self) -> GroundAnchor {
+    pub(crate) fn to_ground_anchor(&self) -> GroundAnchor {
         GroundAnchor {
             id: GroundAnchorId::from(self.id.as_str()),
             lat_deg: self.lat_deg,
