@@ -88,6 +88,8 @@ impl TestClient {
                 initial_aircraft: Vec::new(),
                 ground_anchors,
                 atc_positions: Vec::new(),
+                traffic_patterns: Vec::new(),
+                vfr_points: Vec::new(),
             })
             .send()
             .await?;

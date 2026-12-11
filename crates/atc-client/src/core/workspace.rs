@@ -1094,6 +1094,12 @@ impl WorkspaceState {
                 return;
             }
         };
+        let traffic_patterns = airport
+            .map(|airport| airport.traffic_patterns.clone())
+            .unwrap_or_default();
+        let vfr_points = airport
+            .map(Airport::vfr_reporting_points)
+            .unwrap_or_default();
         instructor.hosting = HostingState::Starting;
         self.error = None;
         transition.push(WorkspaceEffect::StartHost(Box::new(StartHostEffect {
@@ -1102,6 +1108,8 @@ impl WorkspaceState {
             catalog: SessionCatalog {
                 anchors,
                 atc_positions: sector.atc_positions.clone(),
+                traffic_patterns,
+                vfr_points,
             },
         })));
     }

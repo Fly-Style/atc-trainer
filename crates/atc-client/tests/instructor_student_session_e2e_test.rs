@@ -232,6 +232,8 @@ async fn instructor_and_student_sync_synthetic_scenario_and_render_matching_traf
                 .ground_anchors()
                 .unwrap(),
             atc_positions: instructor_sector.atc_positions.clone(),
+            traffic_patterns: Vec::new(),
+            vfr_points: Vec::new(),
         },
     )
     .unwrap()
@@ -524,6 +526,8 @@ async fn scenario_resolution_and_student_join_report_clear_errors_on_mismatch_an
         atc_shared::session::SessionCatalog {
             anchors: coast_sector.airports[airport_idx].ground_anchors().unwrap(),
             atc_positions: coast_sector.atc_positions.clone(),
+            traffic_patterns: Vec::new(),
+            vfr_points: Vec::new(),
         },
     )
     .unwrap()
@@ -552,6 +556,8 @@ async fn student_map_mark_editor_emits_update_command_and_syncs_to_instructor_ov
         atc_shared::session::SessionCatalog {
             anchors: sector.airports[airport_idx].ground_anchors().unwrap(),
             atc_positions: sector.atc_positions.clone(),
+            traffic_patterns: Vec::new(),
+            vfr_points: Vec::new(),
         },
     )
     .unwrap()

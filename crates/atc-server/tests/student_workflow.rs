@@ -125,6 +125,8 @@ async fn position_login_emulated_neighbors_and_bidirectional_transfers_sync_over
                 callsign: "BAD CALL".into(),
                 frequency_mhz: "118.050".into(),
             }],
+            traffic_patterns: Vec::new(),
+            vfr_points: Vec::new(),
         })
         .send()
         .await
@@ -165,6 +167,8 @@ async fn position_login_emulated_neighbors_and_bidirectional_transfers_sync_over
             initial_aircraft: bad_seed,
             ground_anchors: Vec::new(),
             atc_positions: Vec::new(),
+            traffic_patterns: Vec::new(),
+            vfr_points: Vec::new(),
         })
         .send()
         .await
@@ -206,6 +210,8 @@ async fn position_login_emulated_neighbors_and_bidirectional_transfers_sync_over
                     frequency_mhz: "130.999".into(),
                 },
             ],
+            traffic_patterns: Vec::new(),
+            vfr_points: Vec::new(),
         })
         .send()
         .await
@@ -525,6 +531,8 @@ async fn session_without_atc_positions_synthesizes_airport_fallback_catalog() {
             initial_aircraft: Vec::new(),
             ground_anchors: Vec::new(),
             atc_positions: Vec::new(),
+            traffic_patterns: Vec::new(),
+            vfr_points: Vec::new(),
         })
         .send()
         .await
@@ -597,6 +605,8 @@ async fn student_mark_updates_validate_sync_to_instructor_and_preserve_physical_
                     frequency_mhz: "119.300".into(),
                 },
             ],
+            traffic_patterns: Vec::new(),
+            vfr_points: Vec::new(),
         })
         .send()
         .await

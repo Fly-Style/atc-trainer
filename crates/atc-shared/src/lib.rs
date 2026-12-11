@@ -8,6 +8,7 @@ pub mod role;
 pub mod session;
 pub mod aircraft;
 pub mod ground;
+pub mod pattern;
 pub mod performance;
 pub mod sector;
 pub mod scenario;
@@ -24,6 +25,12 @@ pub use performance::{
 pub use ground::{
     AnchorCapability, AnchorSpeedClass, GroundAnchor, GroundState, PushbackPlan,
     bounded_corner_fillet_polyline,
+};
+pub use pattern::{
+    DEFAULT_BASE_EXTENSION_NM, DEFAULT_DOWNWIND_OFFSET_NM, DEFAULT_PATTERN_HEIGHT_FT,
+    DEFAULT_UPWIND_EXTENSION_NM, OVERHEAD_JOIN_HEIGHT_FT, PatternDeparture, PatternDirection,
+    PatternJoinMode, PatternLeg, PatternManeuver, TrafficPatternDefinition, TrafficPatternGeometry,
+    TrafficPatternState, UPWIND_TURN_MIN_HEIGHT_FT, VfrReportingPoint,
 };
 pub use sector::*;
 pub use scenario::*;

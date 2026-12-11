@@ -269,6 +269,8 @@ status = "pushback"
             atc_shared::session::SessionCatalog {
                 anchors: airport.ground_anchors().unwrap(),
                 atc_positions: sector.atc_positions.clone(),
+                traffic_patterns: Vec::new(),
+                vfr_points: Vec::new(),
             },
         )
         .unwrap();

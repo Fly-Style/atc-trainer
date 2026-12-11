@@ -7,6 +7,10 @@ use crate::ids::{
     AircraftId, AtcCallsign, ConnectionId, GroundAnchorId, PositionId, SectorId, SessionHash,
     SessionId, StudentToken, TrainerId, TrainerToken,
 };
+use crate::pattern::{
+    PatternDeparture, PatternDirection, PatternJoinMode, TrafficPatternDefinition,
+    VfrReportingPoint,
+};
 use crate::role::{Role, StudentPositionType};
 use crate::session::{AtcPosition, SessionState, SessionStatus, SessionSummary, StudentPosition};
 use serde::{Deserialize, Serialize};
@@ -45,6 +49,10 @@ pub struct CreateSessionRequest {
     pub ground_anchors: Vec<GroundAnchor>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub atc_positions: Vec<AtcPosition>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub traffic_patterns: Vec<TrafficPatternDefinition>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub vfr_points: Vec<VfrReportingPoint>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -261,6 +269,44 @@ pub enum TrainerCommand {
     /// Line up and take off from a `TORA` anchor, or after a stop-and-go on the runway.
     Takeoff {
         aircraft_id: AircraftId,
+    },
+    /// Line up, take off from a `TORA` anchor (or after a stop-and-go), and automatically enter
+    /// the runway's VFR traffic pattern (turning crosswind/downwind after 500 ft and far threshold).
+    TakeoffIntoPattern {
+        aircraft_id: AircraftId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        direction: Option<PatternDirection>,
+    },
+    /// Join a runway's VFR traffic pattern while airborne (direct to leg, overhead, or via VFR point).
+    JoinTrafficPattern {
+        aircraft_id: AircraftId,
+        runway: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        direction: Option<PatternDirection>,
+        join: PatternJoinMode,
+    },
+    /// Continue flying the upwind course while on `UPWIND` until resumed.
+    ExtendUpwind {
+        aircraft_id: AircraftId,
+    },
+    /// Continue flying the downwind course while on `DOWNWIND` until resumed.
+    ExtendDownwind {
+        aircraft_id: AircraftId,
+    },
+    /// Execute continuous 360° left or right orbits on any pattern leg until resumed.
+    OrbitPattern {
+        aircraft_id: AircraftId,
+        direction: PatternDirection,
+    },
+    /// Resume normal pattern sequencing from an orbit, extended upwind (`→ CROSSWIND`), or
+    /// extended downwind (`→ BASE-TO-FINAL`).
+    ResumePattern {
+        aircraft_id: AircraftId,
+    },
+    /// Depart the active VFR traffic pattern on a commanded heading or toward a VFR reporting point.
+    DepartTrafficPattern {
+        aircraft_id: AircraftId,
+        departure: PatternDeparture,
     },
     /// Fly an approach to a `TDZ` anchor and do the selected landing option there.
     Land {
@@ -552,5 +598,65 @@ mod tests {
         let decoded: SessionUpdatedPayload = serde_json::from_value(wire).unwrap();
         assert_eq!(decoded.emulated_neighbors, Some(Vec::new()));
         assert_eq!(decoded.revision, 7);
+    }
+
+    #[test]
+    fn vfr_traffic_pattern_commands_roundtrip_on_wire() {
+        use crate::pattern::{PatternDeparture, PatternDirection, PatternJoinMode, PatternLeg};
+
+        let cases = [
+            TrainerCommand::TakeoffIntoPattern {
+                aircraft_id: AircraftId::new("ac_1"),
+                direction: None,
+            },
+            TrainerCommand::TakeoffIntoPattern {
+                aircraft_id: AircraftId::new("ac_1"),
+                direction: Some(PatternDirection::Right),
+            },
+            TrainerCommand::JoinTrafficPattern {
+                aircraft_id: AircraftId::new("ac_1"),
+                runway: "36L".into(),
+                direction: Some(PatternDirection::Left),
+                join: PatternJoinMode::ViaVfrPoint {
+                    point_name: "BRAVO".into(),
+                    target_leg: PatternLeg::Downwind,
+                },
+            },
+            TrainerCommand::JoinTrafficPattern {
+                aircraft_id: AircraftId::new("ac_1"),
+                runway: "18R".into(),
+                direction: None,
+                join: PatternJoinMode::Overhead,
+            },
+            TrainerCommand::ExtendUpwind {
+                aircraft_id: AircraftId::new("ac_1"),
+            },
+            TrainerCommand::ExtendDownwind {
+                aircraft_id: AircraftId::new("ac_1"),
+            },
+            TrainerCommand::OrbitPattern {
+                aircraft_id: AircraftId::new("ac_1"),
+                direction: PatternDirection::Left,
+            },
+            TrainerCommand::ResumePattern {
+                aircraft_id: AircraftId::new("ac_1"),
+            },
+            TrainerCommand::DepartTrafficPattern {
+                aircraft_id: AircraftId::new("ac_1"),
+                departure: PatternDeparture::Heading { heading_deg: 270.0 },
+            },
+            TrainerCommand::DepartTrafficPattern {
+                aircraft_id: AircraftId::new("ac_1"),
+                departure: PatternDeparture::ViaVfrPoint {
+                    point_name: "ALPHA".into(),
+                },
+            },
+        ];
+
+        for cmd in cases {
+            let wire = serde_json::to_value(&cmd).unwrap();
+            let decoded: TrainerCommand = serde_json::from_value(wire.clone()).unwrap();
+            assert_eq!(serde_json::to_value(&decoded).unwrap(), wire);
+        }
     }
 }

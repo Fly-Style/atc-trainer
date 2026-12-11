@@ -1,4 +1,5 @@
 pub mod airborne;
+pub mod pattern;
 pub mod runway;
 
 use std::sync::{Arc, Mutex, Weak};
@@ -17,6 +18,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{interval_at, Instant, MissedTickBehavior};
 
 pub use airborne::{step_airborne, AirborneMotion, AirborneTarget, TurnDirection};
+pub use pattern::{DirectToPoint, TrafficPatternMotion};
 use runway::{Approach, Rollout, RunwayNext, TakeoffRoll};
 
 use crate::sessions::{lock_session, publish_session_events, SessionRecord};
@@ -88,6 +90,8 @@ enum ActiveMotion {
     Takeoff(Box<TakeoffRoll>),
     Approach(Box<Approach>),
     Rollout(Box<Rollout>),
+    TrafficPattern(Box<TrafficPatternMotion>),
+    DirectTo(Box<DirectToPoint>),
 }
 
 impl AircraftMotion {
@@ -191,9 +195,30 @@ impl AircraftMotion {
         self.active = ActiveMotion::Rollout(Box::new(rollout));
     }
 
+    /// Start or replace a VFR traffic pattern motion.
+    pub fn start_traffic_pattern(&mut self, pattern: TrafficPatternMotion) {
+        self.active = ActiveMotion::TrafficPattern(Box::new(pattern));
+    }
+
+    /// Start a direct-to-point airborne motion (e.g. pattern departure toward a VFR point).
+    pub fn start_direct_to(&mut self, direct: DirectToPoint) {
+        self.active = ActiveMotion::DirectTo(Box::new(direct));
+    }
+
+    pub fn traffic_pattern_mut(&mut self) -> Option<&mut TrafficPatternMotion> {
+        match &mut self.active {
+            ActiveMotion::TrafficPattern(pattern) => Some(pattern),
+            _ => None,
+        }
+    }
+
     #[must_use]
-    pub const fn is_takeoff_active(&self) -> bool {
-        matches!(self.active, ActiveMotion::Takeoff(_))
+    pub fn is_takeoff_active(&self) -> bool {
+        match &self.active {
+            ActiveMotion::Takeoff(_) => true,
+            ActiveMotion::TrafficPattern(pattern) => pattern.is_takeoff_active(),
+            _ => false,
+        }
     }
 
     /// Request finite braking. Unvisited anchors remain available for resuming.
@@ -272,6 +297,8 @@ impl AircraftMotion {
             ActiveMotion::Takeoff(roll) => Some(roll.step(aircraft, dt_secs)),
             ActiveMotion::Approach(approach) => Some(approach.step(aircraft, dt_secs)),
             ActiveMotion::Rollout(rollout) => Some(rollout.step(aircraft, dt_secs)),
+            ActiveMotion::TrafficPattern(pattern) => Some(pattern.step(aircraft, dt_secs)),
+            ActiveMotion::DirectTo(direct) => Some(direct.step(aircraft, dt_secs)),
             _ => None,
         };
         if let Some(next) = next {
@@ -338,7 +365,9 @@ impl AircraftMotion {
                     | ActiveMotion::Airborne(_)
                     | ActiveMotion::Takeoff(_)
                     | ActiveMotion::Approach(_)
-                    | ActiveMotion::Rollout(_) => false,
+                    | ActiveMotion::Rollout(_)
+                    | ActiveMotion::TrafficPattern(_)
+                    | ActiveMotion::DirectTo(_) => false,
                 };
                 if aircraft.movement_mode == MovementMode::Holding
                     && aircraft.active_ground_route.is_empty()

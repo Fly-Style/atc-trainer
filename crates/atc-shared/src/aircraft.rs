@@ -2,6 +2,7 @@ use std::str::FromStr;
 
 use crate::ground::{GroundState, PushbackPlan};
 use crate::ids::{AircraftId, AtcCallsign, GroundAnchorId};
+use crate::pattern::TrafficPatternState;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -275,6 +276,9 @@ pub struct PhysicalAircraftState {
     /// Instructor runway clearance that the server is flying, independent of student marks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runway_clearance: Option<RunwayClearance>,
+    /// Active VFR aerodrome traffic pattern state tracked by the server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub traffic_pattern: Option<TrafficPatternState>,
 }
 
 /// Action that an aircraft on approach does at the `TDZ` anchor.

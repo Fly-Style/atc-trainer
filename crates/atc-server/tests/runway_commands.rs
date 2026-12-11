@@ -84,6 +84,7 @@ fn aircraft(id: &str, north_m: f64, ground_state: GroundState) -> AircraftState 
             active_ground_leg_speed_kt: None,
             auto_stopped_for_occupancy: false,
             runway_clearance: None,
+            traffic_pattern: None,
         },
         student: StudentAircraftState {
             scratchpad: Some("RWY".to_owned()),
@@ -124,6 +125,8 @@ async fn running_session() -> Session {
             ],
             ground_anchors: runway_anchors(),
             atc_positions: Vec::new(),
+            traffic_patterns: Vec::new(),
+            vfr_points: Vec::new(),
         })
         .send()
         .await

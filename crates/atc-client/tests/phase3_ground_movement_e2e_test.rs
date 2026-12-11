@@ -74,6 +74,7 @@ fn aircraft(
             active_ground_leg_speed_kt: None,
             auto_stopped_for_occupancy: false,
             runway_clearance: None,
+            traffic_pattern: None,
         },
         student: student_marks(),
         draft_path: None,
@@ -132,6 +133,8 @@ impl HostedSession {
             atc_shared::session::SessionCatalog {
                 anchors,
                 atc_positions: Vec::new(),
+                traffic_patterns: Vec::new(),
+                vfr_points: Vec::new(),
             },
         )
         .unwrap();
