@@ -907,6 +907,8 @@ mod tests {
                 sector_name: "UKBU".into(),
                 airport_icao: Some("UKBB".into()),
                 atc_positions: Vec::new(),
+                traffic_patterns: Vec::new(),
+                vfr_points: Vec::new(),
                 emulated_neighbors: Vec::new(),
                 student_position: None,
                 trainers: Vec::new(),
@@ -1034,6 +1036,7 @@ mod tests {
                 active_ground_leg_speed_kt: None,
                 auto_stopped_for_occupancy: false,
                 runway_clearance: None,
+                traffic_pattern: None,
             },
             student: StudentAircraftState {
                 label_control: LabelControlState::Assumed,
@@ -1053,6 +1056,8 @@ mod tests {
             sector_name: "UKBU".into(),
             airport_icao: Some("UKBB".into()),
             atc_positions: Vec::new(),
+            traffic_patterns: Vec::new(),
+            vfr_points: Vec::new(),
             emulated_neighbors: Vec::new(),
             student_position: None,
             trainers: Vec::new(),
@@ -1269,6 +1274,7 @@ mod tests {
                 active_ground_leg_speed_kt: None,
                 auto_stopped_for_occupancy: false,
                 runway_clearance: None,
+                traffic_pattern: None,
             },
             student: StudentAircraftState {
                 label_control: LabelControlState::Free,
@@ -1310,6 +1316,8 @@ mod tests {
                         frequency_mhz: "119.300".into(),
                     },
                 ],
+                traffic_patterns: Vec::new(),
+                vfr_points: Vec::new(),
                 emulated_neighbors: vec![AtcCallsign::new("UKBB_1_TWR")],
                 student_position: Some(StudentPosition {
                     position_id: PositionId::new("pos_1"),
@@ -1546,6 +1554,7 @@ mod tests {
                 active_ground_leg_speed_kt: None,
                 auto_stopped_for_occupancy: false,
                 runway_clearance: None,
+                traffic_pattern: None,
             },
             student: StudentAircraftState {
                 label_control: if matches!(pending, Some(PendingTransfer::Outbound { .. })) {
@@ -1592,6 +1601,8 @@ mod tests {
                         frequency_mhz: "119.000".into(),
                     },
                 ],
+                traffic_patterns: Vec::new(),
+                vfr_points: Vec::new(),
                 emulated_neighbors: vec![AtcCallsign::new("UKBB_DEL")],
                 student_position: Some(StudentPosition {
                     position_id: PositionId::new("pos_1"),
@@ -1917,6 +1928,8 @@ mod tests {
                 sector_name: "UKBU".into(),
                 airport_icao: Some("UKBB".into()),
                 atc_positions: Vec::new(),
+                traffic_patterns: Vec::new(),
+                vfr_points: Vec::new(),
                 emulated_neighbors: Vec::new(),
                 student_position: None,
                 trainers: Vec::new(),
@@ -2009,6 +2022,7 @@ mod tests {
                 active_ground_leg_speed_kt: None,
                 auto_stopped_for_occupancy: false,
                 runway_clearance: None,
+                traffic_pattern: None,
             },
             student: StudentAircraftState::default(),
             draft_path: None,
@@ -2038,6 +2052,8 @@ mod tests {
                 callsign: AtcCallsign::new("UKBB_GND"),
                 frequency_mhz: "118.050".into(),
             }],
+            traffic_patterns: Vec::new(),
+            vfr_points: Vec::new(),
             emulated_neighbors: Vec::new(),
             student_position: Some(StudentPosition {
                 position_id: PositionId::new("pos_1"),

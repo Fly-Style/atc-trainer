@@ -86,6 +86,8 @@ pub async fn create_session(
         SessionCatalog {
             anchors: req.ground_anchors,
             atc_positions: req.atc_positions,
+            traffic_patterns: req.traffic_patterns,
+            vfr_points: req.vfr_points,
         },
     )?;
     let summary = lock_session(&session_arc)?.to_summary();

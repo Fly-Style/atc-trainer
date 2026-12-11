@@ -85,6 +85,7 @@ fn test_aircraft(
             active_ground_leg_speed_kt: None,
             auto_stopped_for_occupancy: false,
             runway_clearance: None,
+            traffic_pattern: None,
         },
         student: StudentAircraftState::default(),
         draft_path: None,
@@ -114,6 +115,8 @@ async fn create_running_session(
             initial_aircraft,
             ground_anchors,
             atc_positions: Vec::new(),
+            traffic_patterns: Vec::new(),
+            vfr_points: Vec::new(),
         })
         .send()
         .await

@@ -1,6 +1,7 @@
 use crate::aircraft::AircraftState;
 use crate::ground::GroundAnchor;
 use crate::ids::{AtcCallsign, PositionId, SectorId, SessionHash, SessionId, TrainerId};
+use crate::pattern::{TrafficPatternDefinition, VfrReportingPoint};
 use crate::role::StudentPositionType;
 use crate::validation::is_valid_atc_callsign;
 use serde::{Deserialize, Serialize};
@@ -43,6 +44,8 @@ pub struct AtcPosition {
 pub struct SessionCatalog {
     pub anchors: Vec<GroundAnchor>,
     pub atc_positions: Vec<AtcPosition>,
+    pub traffic_patterns: Vec<TrafficPatternDefinition>,
+    pub vfr_points: Vec<VfrReportingPoint>,
 }
 
 /// Standard airport fallback `[ATC]` positions synthesized when a sector package
@@ -108,6 +111,10 @@ pub struct SessionState {
     pub airport_icao: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub atc_positions: Vec<AtcPosition>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub traffic_patterns: Vec<TrafficPatternDefinition>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub vfr_points: Vec<VfrReportingPoint>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub emulated_neighbors: Vec<AtcCallsign>,
     pub student_position: Option<StudentPosition>,

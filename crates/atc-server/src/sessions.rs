@@ -8,6 +8,9 @@ use atc_shared::ground::{AnchorCapability, GroundAnchor};
 use atc_shared::ids::{
     AircraftId, AtcCallsign, ConnectionId, SectorId, SessionHash, SessionId, TrainerId,
 };
+use atc_shared::pattern::{
+    normalize_runway_designator, TrafficPatternDefinition, VfrReportingPoint,
+};
 use atc_shared::protocol::{HelloPayload, ServerEvent, SessionUpdatedPayload};
 use atc_shared::role::Role;
 use atc_shared::scenario::{ResolvedScenario, ScenarioFile};
@@ -35,6 +38,8 @@ const BROADCAST_CAPACITY: usize = 64;
 
 pub struct SessionRecord {
     pub anchors: Vec<GroundAnchor>,
+    pub traffic_patterns: Vec<TrafficPatternDefinition>,
+    pub vfr_points: Vec<VfrReportingPoint>,
     pub motions: HashMap<AircraftId, AircraftMotion>,
     pub session_id: SessionId,
     pub session_hash: SessionHash,
@@ -97,6 +102,8 @@ impl SessionRecord {
             sector_name: self.sector_name.clone(),
             airport_icao: self.airport_icao.clone(),
             atc_positions: self.atc_positions.clone(),
+            traffic_patterns: self.traffic_patterns.clone(),
+            vfr_points: self.vfr_points.clone(),
             emulated_neighbors: self.emulated_neighbors.clone(),
             student_position: self.student_position.clone(),
             trainers: self.trainers.clone(),
@@ -280,8 +287,12 @@ impl SessionRegistry {
         let SessionCatalog {
             anchors,
             atc_positions,
+            traffic_patterns,
+            vfr_points,
         } = catalog;
         validate_catalog(&anchors)?;
+        let traffic_patterns = normalize_traffic_patterns(traffic_patterns)?;
+        let vfr_points = normalize_vfr_points(vfr_points)?;
         let mut atc_positions = normalize_atc_positions(atc_positions)?;
         let seed = resolve_seed(cfg, seed)?;
         let SessionSeed {
@@ -334,6 +345,8 @@ impl SessionRegistry {
 
         let record = SessionRecord {
             anchors,
+            traffic_patterns,
+            vfr_points,
             motions,
             session_id: session_id.clone(),
             session_hash: session_hash.clone(),
@@ -551,4 +564,75 @@ pub fn initial_hello(role: Role, connection_id: ConnectionId) -> ServerEvent {
         connection_id,
         role,
     })
+}
+
+fn normalize_traffic_patterns(
+    patterns: Vec<TrafficPatternDefinition>,
+) -> Result<Vec<TrafficPatternDefinition>, AppError> {
+    let mut seen = HashSet::with_capacity(patterns.len());
+    let mut normalized = Vec::with_capacity(patterns.len());
+    for pattern in patterns {
+        let Some(runway) = normalize_runway_designator(&pattern.runway) else {
+            return Err(AppError::BadRequest(format!(
+                "invalid traffic pattern runway {:?}",
+                pattern.runway
+            )));
+        };
+        if !seen.insert(runway.clone()) {
+            return Err(AppError::BadRequest(format!(
+                "duplicate traffic pattern for runway {runway}"
+            )));
+        }
+        if !pattern.downwind_offset_nm.is_finite()
+            || pattern.downwind_offset_nm < 0.5
+            || !pattern.upwind_extension_nm.is_finite()
+            || pattern.upwind_extension_nm < 0.2
+            || !pattern.base_extension_nm.is_finite()
+            || pattern.base_extension_nm < 0.5
+        {
+            return Err(AppError::BadRequest(format!(
+                "invalid traffic pattern dimensions for runway {runway}"
+            )));
+        }
+        normalized.push(TrafficPatternDefinition {
+            runway,
+            direction: pattern.direction,
+            downwind_offset_nm: pattern.downwind_offset_nm,
+            upwind_extension_nm: pattern.upwind_extension_nm,
+            base_extension_nm: pattern.base_extension_nm,
+        });
+    }
+    Ok(normalized)
+}
+
+fn normalize_vfr_points(
+    points: Vec<VfrReportingPoint>,
+) -> Result<Vec<VfrReportingPoint>, AppError> {
+    let mut seen = HashSet::with_capacity(points.len());
+    let mut normalized = Vec::with_capacity(points.len());
+    for point in points {
+        let name = point.name.trim();
+        if name.is_empty() || name.chars().any(char::is_control) {
+            return Err(AppError::BadRequest(
+                "VFR reporting point name must not be empty".into(),
+            ));
+        }
+        if !is_valid_coordinates(point.lat_deg, point.lon_deg) {
+            return Err(AppError::BadRequest(format!(
+                "invalid coordinates for VFR reporting point {name:?}"
+            )));
+        }
+        if !seen.insert(name.to_ascii_uppercase()) {
+            return Err(AppError::BadRequest(format!(
+                "duplicate VFR reporting point {name:?}"
+            )));
+        }
+        normalized.push(VfrReportingPoint {
+            name: name.to_owned(),
+            lat_deg: point.lat_deg,
+            lon_deg: point.lon_deg,
+            altitude_ft: point.altitude_ft,
+        });
+    }
+    Ok(normalized)
 }

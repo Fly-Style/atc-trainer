@@ -1,4 +1,5 @@
 pub(crate) mod ground;
+pub(crate) mod pattern;
 pub(crate) mod runway;
 pub(crate) mod transfers;
 
@@ -222,6 +223,107 @@ fn handle_trainer_command(
             emit.finish(actor, "takeoff", format_args!("runway {runway}"));
             Ok(())
         }
+        TrainerCommand::TakeoffIntoPattern {
+            aircraft_id,
+            direction,
+        } => {
+            let (emit, runway, resolved_dir) = {
+                let mut rec = lock_session(arc)?;
+                let idx = aircraft_index(&rec, &aircraft_id)?;
+                let (runway, resolved_dir) = pattern::takeoff_into_pattern(&mut rec, idx, direction)?;
+                (
+                    prepare_aircraft_updated(&mut rec, idx),
+                    runway,
+                    resolved_dir,
+                )
+            };
+            emit.finish(
+                actor,
+                "takeoff_into_pattern",
+                format_args!("runway {runway} ({resolved_dir:?})"),
+            );
+            Ok(())
+        }
+        TrainerCommand::JoinTrafficPattern {
+            aircraft_id,
+            runway,
+            direction,
+            join,
+        } => {
+            let (emit, resolved_rwy, resolved_dir) = {
+                let mut rec = lock_session(arc)?;
+                let idx = flight_aircraft_index(&rec, &aircraft_id)?;
+                let (resolved_rwy, resolved_dir) =
+                    pattern::join_traffic_pattern(&mut rec, idx, &runway, direction, join)?;
+                (
+                    prepare_aircraft_updated(&mut rec, idx),
+                    resolved_rwy,
+                    resolved_dir,
+                )
+            };
+            emit.finish(
+                actor,
+                "join_traffic_pattern",
+                format_args!("runway {resolved_rwy} ({resolved_dir:?})"),
+            );
+            Ok(())
+        }
+        TrainerCommand::ExtendUpwind { aircraft_id } => {
+            let emit = {
+                let mut rec = lock_session(arc)?;
+                let idx = flight_aircraft_index(&rec, &aircraft_id)?;
+                pattern::extend_upwind(&mut rec, idx)?;
+                prepare_aircraft_updated(&mut rec, idx)
+            };
+            emit.finish(actor, "extend_upwind", "extended upwind");
+            Ok(())
+        }
+        TrainerCommand::ExtendDownwind { aircraft_id } => {
+            let emit = {
+                let mut rec = lock_session(arc)?;
+                let idx = flight_aircraft_index(&rec, &aircraft_id)?;
+                pattern::extend_downwind(&mut rec, idx)?;
+                prepare_aircraft_updated(&mut rec, idx)
+            };
+            emit.finish(actor, "extend_downwind", "extended downwind");
+            Ok(())
+        }
+        TrainerCommand::OrbitPattern {
+            aircraft_id,
+            direction,
+        } => {
+            let emit = {
+                let mut rec = lock_session(arc)?;
+                let idx = flight_aircraft_index(&rec, &aircraft_id)?;
+                pattern::orbit_pattern(&mut rec, idx, direction)?;
+                prepare_aircraft_updated(&mut rec, idx)
+            };
+            emit.finish(actor, "orbit_pattern", format_args!("orbit {direction:?}"));
+            Ok(())
+        }
+        TrainerCommand::ResumePattern { aircraft_id } => {
+            let (emit, leg) = {
+                let mut rec = lock_session(arc)?;
+                let idx = flight_aircraft_index(&rec, &aircraft_id)?;
+                let leg = pattern::resume_pattern(&mut rec, idx)?;
+                (prepare_aircraft_updated(&mut rec, idx), leg)
+            };
+            emit.finish(actor, "resume_pattern", format_args!("leg {}", leg.label()));
+            Ok(())
+        }
+        TrainerCommand::DepartTrafficPattern {
+            aircraft_id,
+            departure,
+        } => {
+            let (emit, detail) = {
+                let mut rec = lock_session(arc)?;
+                let idx = flight_aircraft_index(&rec, &aircraft_id)?;
+                let detail = pattern::depart_traffic_pattern(&mut rec, idx, departure)?;
+                (prepare_aircraft_updated(&mut rec, idx), detail)
+            };
+            emit.finish(actor, "depart_traffic_pattern", detail);
+            Ok(())
+        }
         TrainerCommand::Land {
             aircraft_id,
             anchor_id,
@@ -443,6 +545,7 @@ fn spawn_aircraft(
                 active_ground_leg_speed_kt: None,
                 auto_stopped_for_occupancy: false,
                 runway_clearance: None,
+                traffic_pattern: None,
             },
             student: StudentAircraftState::default(),
             draft_path: initial_path,
@@ -772,6 +875,8 @@ mod tests {
         let (broadcaster, _) = broadcast::channel(8);
         Arc::new(Mutex::new(SessionRecord {
             anchors: Vec::new(),
+            traffic_patterns: Vec::new(),
+            vfr_points: Vec::new(),
             motions: Default::default(),
             session_id: SessionId::new("sess_t"),
             session_hash: SessionHash::new("join-T"),

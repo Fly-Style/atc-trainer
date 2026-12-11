@@ -187,6 +187,8 @@ impl DualSessionHarness {
             SessionCatalog {
                 anchors,
                 atc_positions,
+                traffic_patterns: Vec::new(),
+                vfr_points: Vec::new(),
             },
         )
         .unwrap()

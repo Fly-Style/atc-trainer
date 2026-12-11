@@ -404,6 +404,8 @@ mod tests {
 
         Arc::new(Mutex::new(SessionRecord {
             anchors: Vec::new(),
+            traffic_patterns: Vec::new(),
+            vfr_points: Vec::new(),
             motions: Default::default(),
             session_id: SessionId::new("sess_trf"),
             session_hash: SessionHash::new("join-TRF"),

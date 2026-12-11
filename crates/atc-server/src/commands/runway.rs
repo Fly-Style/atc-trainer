@@ -81,6 +81,7 @@ pub(super) fn takeoff(rec: &mut SessionRecord, idx: usize) -> Result<String, App
     p.runway_clearance = Some(RunwayClearance::Takeoff {
         runway: runway.clone(),
     });
+    p.traffic_pattern = None;
     aircraft.draft_path = None;
     aircraft.active_path = None;
     rec.motions
@@ -91,6 +92,10 @@ pub(super) fn takeoff(rec: &mut SessionRecord, idx: usize) -> Result<String, App
 }
 
 /// Start an approach to a `TDZ` anchor with a landing option.
+///
+/// For aircraft currently flying a VFR traffic pattern, landing clearances are only
+/// issuable on `BASE-TO-FINAL` for the active pattern runway and keep the aircraft
+/// under [`TrafficPatternMotion`](crate::sim::TrafficPatternMotion) control.
 pub(super) fn land(
     rec: &mut SessionRecord,
     idx: usize,
@@ -104,6 +109,29 @@ pub(super) fn land(
             tdz.id
         ))
     })?;
+
+    if let Some(tp) = rec.aircraft[idx].physical.traffic_pattern.as_ref() {
+        if !tp.can_accept_landing() {
+            return Err(bad_request(
+                "Landing in a traffic pattern is only available on BASE-TO-FINAL",
+            ));
+        }
+        if !runway.eq_ignore_ascii_case(&tp.runway) {
+            return Err(bad_request(format!(
+                "Landing runway {runway} must match active traffic pattern runway {}",
+                tp.runway
+            )));
+        }
+        let aircraft = &mut rec.aircraft[idx];
+        aircraft.physical.runway_clearance = Some(RunwayClearance::Landing {
+            runway: runway.clone(),
+            option,
+        });
+        aircraft.draft_path = None;
+        aircraft.active_path = None;
+        return Ok(runway);
+    }
+
     let course_deg = course(rec, &runway)?;
     let aircraft = &mut rec.aircraft[idx];
     let approach = Approach::new(
@@ -126,7 +154,23 @@ pub(super) fn land(
 }
 
 /// Climb out on the landing runway course, or on the current heading without an approach.
+/// If the aircraft is in a VFR traffic pattern, it re-enters `UPWIND` in the pattern.
 pub(super) fn trigger_go_around(rec: &mut SessionRecord, idx: usize) -> Result<(), AppError> {
+    if rec.aircraft[idx].physical.traffic_pattern.is_some() {
+        let aircraft_id = rec.aircraft[idx].aircraft_id.clone();
+        if let Some(pattern) = rec
+            .motions
+            .get_mut(&aircraft_id)
+            .and_then(crate::sim::AircraftMotion::traffic_pattern_mut)
+        {
+            let aircraft = &mut rec.aircraft[idx];
+            pattern.restart_upwind(&mut aircraft.physical);
+            aircraft.draft_path = None;
+            aircraft.active_path = None;
+            return Ok(());
+        }
+    }
+
     let course_deg = match &rec.aircraft[idx].physical.runway_clearance {
         Some(RunwayClearance::Landing { runway, .. }) => course(rec, runway)?,
         _ => f64::from(rec.aircraft[idx].physical.heading_deg),
@@ -153,6 +197,7 @@ pub(super) fn reject_takeoff(rec: &mut SessionRecord, idx: usize) -> bool {
     if !motion.is_takeoff_active() {
         return false;
     }
+    aircraft.physical.traffic_pattern = None;
     motion.start_rollout(Rollout::new(
         AircraftPerformance::for_model(aircraft.model()),
         f64::from(aircraft.physical.heading_deg),

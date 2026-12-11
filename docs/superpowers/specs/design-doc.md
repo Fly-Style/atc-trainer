@@ -214,6 +214,14 @@ Each high-level implementation phase maps to a GitHub Epic and builds incrementa
 
 Ground operational requirements beyond the agreed baseline, and detailed tower/approach/area workflows, are deferred rather than assumed complete. Later work must define concrete exercises and acceptance cases for each position, including the interaction between ground, runway and airborne movement.
 
+### Phase 5 VFR traffic pattern baseline
+
+- **Pattern height & leg tracking**: Traffic pattern height is always **1,000 ft** above ground. Aircraft in a pattern automatically track four states: `UPWIND` → `CROSSWIND` → `DOWNWIND` → `BASE-TO-FINAL`.
+- **Entry & takeoff**: From a `TORA` anchor (or after `StopAndGo`), instructors may issue either a standard departure `Takeoff` or `Takeoff & Traffic Pattern` (which climbs on runway course and automatically turns onto `CROSSWIND` → `DOWNWIND` after passing **500 ft** height and the departure runway threshold). Airborne aircraft may also join a pattern directly to a leg, overhead, or via a sector VFR reporting point.
+- **Tactical maneuvers**: Instructors can command **Extend Upwind** (on `UPWIND`, continues upwind course), **Extend Downwind** (on `DOWNWIND`, continues downwind course), continuous **Orbit Left / Orbit Right** on any pattern leg, **Resume Pattern** (advancing extended upwind → `CROSSWIND`, extended downwind → `BASE-TO-FINAL`, or resuming the paused leg from orbit), and **Depart Pattern** (heading or VFR reporting point).
+- **Landing gate & looping**: For aircraft inside a traffic pattern, landing clearances (`Full Stop`, `Touch & Go`, `Stop & Go`, `Low Pass`) are issuable only in `BASE-TO-FINAL` (straight-in non-pattern arrivals remain landable anytime). Reaching `TDZ` without a landing clearance triggers an automatic go-around back into `UPWIND`; `Touch & Go`, `Low Pass`, and `Go Around` remain in the pattern, while `Full Stop` exits to ground rollout and `Stop & Go` stops on the runway ready for the next takeoff.
+- **Published patterns & chart toggle**: Published aerodrome patterns live alongside airport anchors (initially UKBB west-side `36L` left-hand and `18R` right-hand in `docs/anchors/UKBB.toml`, shared across all UKBB training scenarios) with automatic `TORA`/`TDZ`-derived fallback for any other runway. In GPUI, airport map toggles (`CTR`, `VFR`, `PAT`) are grouped into an `ARPT` toolbar dropdown available to both instructors and students.
+
 ## 9. Edge cases and failure handling
 
 The following edge cases define expected handling across the authoritative server and clients:

@@ -308,6 +308,8 @@ mod tests {
             SessionCatalog {
                 anchors: Vec::new(),
                 atc_positions: atc_positions.clone(),
+                traffic_patterns: Vec::new(),
+                vfr_points: Vec::new(),
             },
         )
         .unwrap()

@@ -133,6 +133,7 @@ pub fn departure_left_tower_view(
     airport: Option<(f64, f64)>,
 ) -> bool {
     if aircraft.ground_state != GroundState::Flight
+        || aircraft.traffic_pattern.is_some()
         || !matches!(
             aircraft.runway_clearance,
             Some(RunwayClearance::Takeoff { .. })

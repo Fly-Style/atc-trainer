@@ -16,7 +16,7 @@ use atc_shared::{
     sector::SectorIdentity,
     session::{fallback_atc_positions, AtcPosition},
     validation::{is_valid_atc_callsign, is_valid_atc_frequency},
-    GroundAnchor,
+    GroundAnchor, TrafficPatternDefinition, VfrReportingPoint,
 };
 use sha2::{Digest, Sha256};
 use thiserror::Error;
@@ -141,6 +141,7 @@ pub struct Airport {
     pub sids: Vec<SidProcedure>,
     pub vfr_points: Vec<VfrPoint>,
     pub anchors: Result<Vec<Anchor>, AnchorFileError>,
+    pub traffic_patterns: Vec<TrafficPatternDefinition>,
 }
 
 impl Airport {
@@ -156,6 +157,20 @@ impl Airport {
             .iter()
             .map(Anchor::to_ground_anchor)
             .collect())
+    }
+
+    /// Convert this airport's sector VFR points into session-catalog reporting points.
+    #[must_use]
+    pub fn vfr_reporting_points(&self) -> Vec<VfrReportingPoint> {
+        self.vfr_points
+            .iter()
+            .map(|point| VfrReportingPoint {
+                name: point.name.clone(),
+                lat_deg: point.lat_deg,
+                lon_deg: point.lon_deg,
+                altitude_ft: point.altitude_ft,
+            })
+            .collect()
     }
 
     #[must_use]
@@ -417,8 +432,14 @@ pub fn load(path: &Path) -> Result<Sector, SectorError> {
             let origin_lon_lat = lines[0].start;
             let scale_x = METRES_PER_DEGREE * origin_lon_lat[1].to_radians().cos();
             // Anchor files belong to the instructor and stay outside the sector identity.
+            let (anchors, traffic_patterns) =
+                match anchors::load(&package.join("anchors"), &id, layout_icao(&id)) {
+                    Ok(catalog) => (Ok(catalog.anchors), catalog.traffic_patterns),
+                    Err(error) => (Err(error), Vec::new()),
+                };
             airports.push(Airport {
-                anchors: anchors::load(&package.join("anchors"), &id, layout_icao(&id)),
+                anchors,
+                traffic_patterns,
                 id,
                 origin_lon_lat,
                 reference_lon_lat: origin_lon_lat,
@@ -473,6 +494,7 @@ pub fn load(path: &Path) -> Result<Sector, SectorError> {
         airport.runway_thresholds.shrink_to_fit();
         airport.sids.shrink_to_fit();
         airport.vfr_points.shrink_to_fit();
+        airport.traffic_patterns.shrink_to_fit();
     }
     let name = path
         .file_stem()

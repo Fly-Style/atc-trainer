@@ -4,7 +4,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use atc_shared::{AnchorCapability, AnchorSpeedClass, GroundAnchor, GroundAnchorId};
+use atc_shared::{
+    pattern::normalize_runway_designator, AnchorCapability, AnchorSpeedClass, GroundAnchor,
+    GroundAnchorId, TrafficPatternDefinition,
+};
 use serde::Deserialize;
 use thiserror::Error;
 
@@ -40,6 +43,13 @@ pub enum AnchorFileError {
 #[serde(deny_unknown_fields)]
 struct AnchorFile {
     anchors: Vec<AnchorDefinition>,
+    #[serde(default)]
+    traffic_patterns: Vec<TrafficPatternDefinition>,
+}
+
+pub(super) struct LoadedAnchorCatalog {
+    pub anchors: Vec<Anchor>,
+    pub traffic_patterns: Vec<TrafficPatternDefinition>,
 }
 
 #[derive(Deserialize)]
@@ -56,19 +66,25 @@ pub(super) fn load(
     directory: &Path,
     airport_id: &str,
     layout_icao: Option<&str>,
-) -> Result<Vec<Anchor>, AnchorFileError> {
+) -> Result<LoadedAnchorCatalog, AnchorFileError> {
     let path = directory.join(format!("{airport_id}.toml"));
-    if let Some(anchors) = load_file(&path)? {
-        return Ok(anchors);
+    if let Some(catalog) = load_file(&path)? {
+        return Ok(catalog);
     }
     if let Some(icao) = layout_icao {
         let path = directory.join(format!("{icao}.toml"));
-        return Ok(load_file(&path)?.unwrap_or_default());
+        return Ok(load_file(&path)?.unwrap_or(LoadedAnchorCatalog {
+            anchors: Vec::new(),
+            traffic_patterns: Vec::new(),
+        }));
     }
-    Ok(Vec::new())
+    Ok(LoadedAnchorCatalog {
+        anchors: Vec::new(),
+        traffic_patterns: Vec::new(),
+    })
 }
 
-fn load_file(path: &Path) -> Result<Option<Vec<Anchor>>, AnchorFileError> {
+fn load_file(path: &Path) -> Result<Option<LoadedAnchorCatalog>, AnchorFileError> {
     let data = match fs::read_to_string(path) {
         Ok(data) => data,
         Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -84,7 +100,8 @@ fn load_file(path: &Path) -> Result<Option<Vec<Anchor>>, AnchorFileError> {
         source,
     })?;
     let mut ids = HashSet::with_capacity(file.anchors.len());
-    file.anchors
+    let anchors = file
+        .anchors
         .into_iter()
         .map(|anchor| {
             let id = anchor.id.trim();
@@ -123,8 +140,47 @@ fn load_file(path: &Path) -> Result<Option<Vec<Anchor>>, AnchorFileError> {
                 capabilities,
             })
         })
-        .collect::<Result<_, _>>()
-        .map(Some)
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let mut pattern_runways = HashSet::with_capacity(file.traffic_patterns.len());
+    let traffic_patterns = file
+        .traffic_patterns
+        .into_iter()
+        .map(|pattern| {
+            let invalid = |reason| AnchorFileError::Invalid {
+                path: path.to_owned(),
+                id: pattern.runway.clone(),
+                reason,
+            };
+            let Some(runway) = normalize_runway_designator(&pattern.runway) else {
+                return Err(invalid("use a valid runway designator such as 36L or 18R"));
+            };
+            if !pattern_runways.insert(runway.clone()) {
+                return Err(invalid("use a unique traffic pattern entry per runway"));
+            }
+            if !pattern.downwind_offset_nm.is_finite()
+                || pattern.downwind_offset_nm < 0.5
+                || !pattern.upwind_extension_nm.is_finite()
+                || pattern.upwind_extension_nm < 0.2
+                || !pattern.base_extension_nm.is_finite()
+                || pattern.base_extension_nm < 0.5
+            {
+                return Err(invalid("use finite positive traffic pattern leg distances"));
+            }
+            Ok(TrafficPatternDefinition {
+                runway,
+                direction: pattern.direction,
+                downwind_offset_nm: pattern.downwind_offset_nm,
+                upwind_extension_nm: pattern.upwind_extension_nm,
+                base_extension_nm: pattern.base_extension_nm,
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+
+    Ok(Some(LoadedAnchorCatalog {
+        anchors,
+        traffic_patterns,
+    }))
 }
 
 fn parse_capabilities(tokens: Vec<String>) -> Result<Vec<AnchorCapability>, &'static str> {
@@ -177,11 +233,18 @@ impl Anchor {
 mod tests {
     use super::*;
 
-    fn parse(data: &str) -> Result<Vec<Anchor>, AnchorFileError> {
+    fn parse_catalog(data: &str) -> Result<LoadedAnchorCatalog, AnchorFileError> {
         let directory = tempfile::tempdir().expect("temporary directory");
         let path = directory.path().join("ZZBB.toml");
         fs::write(&path, data).expect("anchor fixture");
-        load_file(&path).map(Option::unwrap_or_default)
+        Ok(load_file(&path)?.unwrap_or(LoadedAnchorCatalog {
+            anchors: Vec::new(),
+            traffic_patterns: Vec::new(),
+        }))
+    }
+
+    fn parse(data: &str) -> Result<Vec<Anchor>, AnchorFileError> {
+        parse_catalog(data).map(|catalog| catalog.anchors)
     }
 
     #[test]
@@ -301,8 +364,9 @@ mod tests {
 
     #[test]
     fn ukbb_reference_catalog_has_main_taxiway_pushback_and_runway_anchors() {
-        let anchors =
-            parse(include_str!("../../../../docs/anchors/UKBB.toml")).expect("UKBB anchor catalog");
+        let catalog = parse_catalog(include_str!("../../../../docs/anchors/UKBB.toml"))
+            .expect("UKBB anchor catalog");
+        let anchors = &catalog.anchors;
         assert!(anchors.iter().any(|anchor| {
             anchor.id == "HOLD-B-01" && anchor.speed_class == AnchorSpeedClass::Main
         }));
@@ -337,6 +401,17 @@ mod tests {
             assert_eq!(tdz.capabilities, [AnchorCapability::Tdz]);
             assert_eq!(tdz.speed_class, AnchorSpeedClass::Main);
         }
+        assert_eq!(catalog.traffic_patterns.len(), 2);
+        assert_eq!(catalog.traffic_patterns[0].runway, "36L");
+        assert_eq!(
+            catalog.traffic_patterns[0].direction,
+            atc_shared::PatternDirection::Left
+        );
+        assert_eq!(catalog.traffic_patterns[1].runway, "18R");
+        assert_eq!(
+            catalog.traffic_patterns[1].direction,
+            atc_shared::PatternDirection::Right
+        );
     }
 
     #[test]
