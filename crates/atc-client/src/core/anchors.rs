@@ -8,6 +8,7 @@ pub(crate) enum AnchorFilter {
     All,
     PushbackOnly,
     TaxiOnly,
+    TdzOnly,
 }
 
 pub(crate) fn pushback_headings(anchor: &Anchor) -> impl Iterator<Item = u16> + '_ {
@@ -31,6 +32,63 @@ pub(crate) fn supports_taxi(anchor: &Anchor) -> bool {
 }
 
 #[must_use]
+pub(crate) fn supports_tora(anchor: &Anchor) -> bool {
+    anchor.capabilities.contains(&AnchorCapability::Tora)
+}
+
+#[must_use]
+pub(crate) fn supports_tdz(anchor: &Anchor) -> bool {
+    anchor.capabilities.contains(&AnchorCapability::Tdz)
+}
+
+fn parse_runway_designator(anchor_id: &str) -> Option<(u8, &'static str)> {
+    let mut parts = anchor_id.split('-');
+    let (Some(prefix), Some(designator), Some(_kind), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return None;
+    };
+    if !prefix.eq_ignore_ascii_case("RWY") {
+        return None;
+    }
+    let bytes = designator.as_bytes();
+    let (digits, side) = match bytes {
+        [d0, d1] => ([*d0, *d1], ""),
+        [d0, d1, side] => {
+            let side = match side.to_ascii_uppercase() {
+                b'L' => "L",
+                b'C' => "C",
+                b'R' => "R",
+                _ => return None,
+            };
+            ([*d0, *d1], side)
+        }
+        _ => return None,
+    };
+    if !digits[0].is_ascii_digit() || !digits[1].is_ascii_digit() {
+        return None;
+    }
+    let number = (digits[0] - b'0') * 10 + (digits[1] - b'0');
+    (1..=36).contains(&number).then_some((number, side))
+}
+
+/// Runway designator, such as `36R`, parsed from an anchor ID like `RWY-36R-TORA` or `RWY-36R-TDZ`.
+#[must_use]
+pub fn runway_designator(anchor_id: &str) -> Option<String> {
+    parse_runway_designator(anchor_id).map(|(number, side)| format!("{number:02}{side}"))
+}
+
+#[must_use]
+pub(crate) fn supports_runway_takeoff(anchor: &Anchor) -> bool {
+    supports_tora(anchor) && parse_runway_designator(&anchor.id).is_some()
+}
+
+#[must_use]
+pub(crate) fn supports_runway_landing(anchor: &Anchor) -> bool {
+    supports_tdz(anchor) && parse_runway_designator(&anchor.id).is_some()
+}
+
+#[must_use]
 pub(crate) fn map_anchor_at(
     anchors: &[Anchor],
     project: impl Fn([f64; 2]) -> Point<Pixels>,
@@ -46,6 +104,7 @@ pub(crate) fn map_anchor_at(
                 AnchorFilter::All => true,
                 AnchorFilter::PushbackOnly => supports_pushback(anchor),
                 AnchorFilter::TaxiOnly => supports_taxi(anchor),
+                AnchorFilter::TdzOnly => supports_runway_landing(anchor),
             })
             .map(|(index, anchor)| (index, project(anchor.position))),
         cursor,
@@ -58,18 +117,22 @@ pub(crate) enum AnchorPaintMode {
     Normal,
     PickingPushback { selected_target: Option<usize> },
     PickingRoute,
+    PickingLanding,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AnchorMarkerShape {
     Circle,
     Diamond,
+    Square,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AnchorTone {
     Standard,
     Main,
+    Tora,
+    Tdz,
     Hovered,
     Dimmed,
 }
@@ -131,6 +194,17 @@ pub(crate) fn anchor_marker_style(
                 (AnchorTone::Dimmed, AnchorStroke::Map, false)
             }
         }
+        AnchorPaintMode::PickingLanding => {
+            if supports_runway_landing(anchor) {
+                if emphasized {
+                    (AnchorTone::Hovered, AnchorStroke::Highlight, true)
+                } else {
+                    (AnchorTone::Tdz, AnchorStroke::Highlight, false)
+                }
+            } else {
+                (AnchorTone::Dimmed, AnchorStroke::Map, false)
+            }
+        }
     };
     AnchorMarkerStyle {
         shape: visual.shape,
@@ -160,12 +234,22 @@ pub(crate) fn airport_anchors(airport: Option<&Airport>) -> &[Anchor] {
 #[must_use]
 pub(crate) fn classify_anchor_visual(anchor: &Anchor) -> AnchorVisual {
     let has_pushback = supports_pushback(anchor);
-    let tone = match anchor.speed_class {
-        AnchorSpeedClass::Standard => AnchorTone::Standard,
-        AnchorSpeedClass::Main => AnchorTone::Main,
+    let has_tora = supports_tora(anchor);
+    let has_tdz = supports_tdz(anchor);
+    let tone = if has_tora {
+        AnchorTone::Tora
+    } else if has_tdz {
+        AnchorTone::Tdz
+    } else {
+        match anchor.speed_class {
+            AnchorSpeedClass::Standard => AnchorTone::Standard,
+            AnchorSpeedClass::Main => AnchorTone::Main,
+        }
     };
     let shape = if has_pushback {
         AnchorMarkerShape::Diamond
+    } else if has_tora || has_tdz {
+        AnchorMarkerShape::Square
     } else {
         AnchorMarkerShape::Circle
     };
@@ -177,18 +261,29 @@ pub(crate) fn anchor_tooltip(anchor: &Anchor) -> String {
     let mut headings = Vec::with_capacity(anchor.capabilities.len());
     headings.extend(pushback_headings(anchor));
     headings.sort_unstable();
+    let has_tora = supports_tora(anchor);
+    let has_tdz = supports_tdz(anchor);
 
-    let extra_len = if headings.is_empty() {
-        0
-    } else {
-        " · ".len() + headings.len() * ("000°".len() + " / ".len())
-    } + if anchor.speed_class == AnchorSpeedClass::Main {
-        " · 30 kt".len()
-    } else {
-        0
-    };
+    let extra_len = if has_tora { " · TORA".len() } else { 0 }
+        + if has_tdz { " · TDZ".len() } else { 0 }
+        + if headings.is_empty() {
+            0
+        } else {
+            " · ".len() + headings.len() * ("000°".len() + " / ".len())
+        }
+        + if anchor.speed_class == AnchorSpeedClass::Main {
+            " · 30 kt".len()
+        } else {
+            0
+        };
     let mut text = String::with_capacity(anchor.id.len() + extra_len);
     text.push_str(&anchor.id);
+    if has_tora {
+        text.push_str(" · TORA");
+    }
+    if has_tdz {
+        text.push_str(" · TDZ");
+    }
     if !headings.is_empty() {
         text.push_str(" · ");
         for (index, heading) in headings.iter().enumerate() {
@@ -599,5 +694,72 @@ mod tests {
             map_anchor_at(&anchors, project, cursor, map, AnchorFilter::PushbackOnly),
             None
         );
+        assert_eq!(
+            map_anchor_at(&anchors, project, cursor, map, AnchorFilter::TdzOnly),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn tora_and_tdz_anchors_project_distinct_cues_tooltips_and_landing_pick_highlights() {
+        let anchor = |id: &str, capabilities| Anchor {
+            id: id.into(),
+            lat_deg: 50.33,
+            lon_deg: 30.90,
+            position: [20.0, 20.0],
+            speed_class: AnchorSpeedClass::Main,
+            capabilities,
+        };
+        let tora = anchor(
+            "RWY-36R-TORA",
+            vec![AnchorCapability::Taxi, AnchorCapability::Tora],
+        );
+        let tdz = anchor("RWY-36R-TDZ", vec![AnchorCapability::Tdz]);
+        let invalid_tdz = anchor("APRON-TDZ", vec![AnchorCapability::Tdz]);
+        let taxi = anchor("TWY-B1", vec![AnchorCapability::Taxi]);
+
+        assert_eq!(runway_designator("RWY-36R-TORA").as_deref(), Some("36R"));
+        assert_eq!(runway_designator("rwy-07-tdz").as_deref(), Some("07"));
+        assert_eq!(runway_designator("APRON-TDZ"), None);
+        assert_eq!(runway_designator("RWY-37-TDZ"), None);
+
+        assert!(supports_runway_takeoff(&tora));
+        assert!(!supports_runway_landing(&tora));
+        assert!(supports_runway_landing(&tdz));
+        assert!(!supports_runway_landing(&invalid_tdz));
+
+        assert_eq!(
+            classify_anchor_visual(&tora),
+            AnchorVisual {
+                tone: AnchorTone::Tora,
+                shape: AnchorMarkerShape::Square,
+            }
+        );
+        assert_eq!(
+            classify_anchor_visual(&tdz),
+            AnchorVisual {
+                tone: AnchorTone::Tdz,
+                shape: AnchorMarkerShape::Square,
+            }
+        );
+        assert_eq!(anchor_tooltip(&tora), "RWY-36R-TORA · TORA · 30 kt");
+        assert_eq!(anchor_tooltip(&tdz), "RWY-36R-TDZ · TDZ · 30 kt");
+
+        // PickingLanding highlights only valid TDZ anchors and dims TORA/taxi/unnamed TDZ anchors.
+        let tdz_idle = anchor_marker_style(&tdz, AnchorPaintMode::PickingLanding, false);
+        assert_eq!(tdz_idle.tone, AnchorTone::Tdz);
+        assert_eq!(tdz_idle.stroke, AnchorStroke::Highlight);
+        assert!(!tdz_idle.enlarged);
+
+        let tdz_hover = anchor_marker_style(&tdz, AnchorPaintMode::PickingLanding, true);
+        assert_eq!(tdz_hover.tone, AnchorTone::Hovered);
+        assert_eq!(tdz_hover.stroke, AnchorStroke::Highlight);
+        assert!(tdz_hover.enlarged);
+
+        for dimmed in [&tora, &taxi, &invalid_tdz] {
+            let style = anchor_marker_style(dimmed, AnchorPaintMode::PickingLanding, false);
+            assert_eq!(style.tone, AnchorTone::Dimmed);
+            assert!(!style.enlarged);
+        }
     }
 }

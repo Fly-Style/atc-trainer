@@ -7,7 +7,9 @@ use crate::sector::{Airport, Sector};
 
 use super::{
     airspace::{airspace_paint, airspace_toggles, AirspacePaint, AirspaceToggleProps},
-    anchors::{supports_pushback, supports_taxi, visible_anchors, AnchorPaintMode},
+    anchors::{
+        supports_pushback, supports_runway_landing, supports_taxi, visible_anchors, AnchorPaintMode,
+    },
     approach_gate::{approach_gates, ApproachGate},
     camera::{project_map_point, viewport, MapBounds, SectorCamera},
     context_menu::{context_menu_props_for_session, ContextMenuProps},
@@ -16,12 +18,13 @@ use super::{
         flight_plan_overlay_props, FlightPlanButtonProps, FlightPlanOverlayProps,
     },
     lists::{
-        build_lists, cell_editor_props, list_toggle_buttons, traffic_lists_overlay_props,
-        ListToggleButtonProps, TrafficListsOverlayProps,
+        build_lists_with_transition, cell_editor_props, list_toggle_buttons,
+        traffic_lists_overlay_props, ListToggleButtonProps, TrafficListsOverlayProps,
     },
     pushback::{pushback_popover, PushbackPopoverProps},
     role::{ClientRole, HostingState, InteractionMode, StudentRoleState},
     route::{build_route_overlay, RouteOverlayModel},
+    runway_ops::landing_picking_prompt,
     runways::{runway_button_props, runway_picker_props, RunwayButtonProps, RunwayPickerProps},
     session::{session_summary, CachedSession, StreamState},
     student_menu::{student_menu_props, StudentMenuProps},
@@ -108,6 +111,7 @@ pub(crate) struct MapChromeProps<'a> {
     pub airport: Option<&'a Airport>,
     pub allow_aircraft_menu: bool,
     pub picking_pushback: bool,
+    pub picking_landing: bool,
 }
 
 pub(crate) struct SidebarProps<'a> {
@@ -190,6 +194,7 @@ impl<'a> WorkspaceViewModel<'a> {
         let anchors = visible_anchors(airport, state.role());
         let picking_pushback =
             interaction.is_some_and(|interaction| interaction.pushback_selection().is_some());
+        let picking_landing = interaction.is_some_and(super::role::InstructorInteraction::picking_landing);
         let picking_route = interaction.is_some_and(super::role::InstructorInteraction::picking_route);
         let target =
             interaction.and_then(super::role::InstructorInteraction::pushback_target_index);
@@ -214,6 +219,7 @@ impl<'a> WorkspaceViewModel<'a> {
                 context_menu_props_for_session(
                     interaction,
                     selected_aircraft_state?,
+                    anchors,
                     in_session,
                     emulated_neighbors,
                     atc_positions,
@@ -311,12 +317,12 @@ impl<'a> WorkspaceViewModel<'a> {
             .zip(picker_airport.zip(active_runways))
             .map(|(_, (picker_airport, active))| runway_picker_props(picker_airport, active));
         let (list_buttons, traffic_lists, flight_plan_button, flight_plan) = if let (
-            Some(_),
+            Some(traffic_source),
             Some(viewed_airport),
         ) = (traffic.as_ref(), airport)
         {
             let lists_state = state.lists();
-            let projection = build_lists(
+            let projection = build_lists_with_transition(
                 required_airport,
                 viewed_airport,
                 state.aircraft(),
@@ -324,7 +330,17 @@ impl<'a> WorkspaceViewModel<'a> {
                 lists_state.departures.filter,
                 lists_state.arrivals.filter,
                 selected_aircraft,
+                traffic_source.transition_altitude_ft(),
             );
+            let show_altitude = matches!(visibility, AircraftVisibilityPolicy::Tower { .. })
+                || projection
+                    .departures
+                    .iter()
+                    .any(|row| row.altitude_label.is_some())
+                || projection
+                    .arrivals
+                    .iter()
+                    .any(|row| row.altitude_label.is_some());
             let buttons = list_toggle_buttons(lists_state, &projection);
             let read_only = admitted_student.is_none();
             let edit_hint = admitted_student.and_then(|student| student.edit_hint.clone());
@@ -344,6 +360,7 @@ impl<'a> WorkspaceViewModel<'a> {
                 lists_state,
                 projection,
                 read_only,
+                show_altitude,
                 edit_hint,
                 active_editor,
             );
@@ -434,6 +451,7 @@ impl<'a> WorkspaceViewModel<'a> {
                         state.role(),
                         anchors.iter().any(supports_pushback),
                         anchors.iter().any(supports_taxi),
+                        anchors.iter().any(supports_runway_landing),
                     ),
                 }),
                 sidebar: state
@@ -449,6 +467,7 @@ impl<'a> WorkspaceViewModel<'a> {
                     allow_aircraft_menu: instructor.is_some()
                         || (admitted_student.is_some() && state.session.is_some()),
                     picking_pushback,
+                    picking_landing,
                 },
                 sector: state.sector.as_ref().map(|(_, sector)| sector),
                 selected: state.selected,
@@ -461,6 +480,8 @@ impl<'a> WorkspaceViewModel<'a> {
                         AnchorPaintMode::PickingPushback {
                             selected_target: target,
                         }
+                    } else if picking_landing {
+                        AnchorPaintMode::PickingLanding
                     } else if picking_route {
                         AnchorPaintMode::PickingRoute
                     } else {
@@ -648,6 +669,7 @@ const fn picking_prompt(
     role: &ClientRole,
     has_pushback_anchors: bool,
     has_taxi_anchors: bool,
+    has_tdz_anchors: bool,
 ) -> Option<&'static str> {
     let ClientRole::Instructor(instructor) = role else {
         return None;
@@ -671,6 +693,9 @@ const fn picking_prompt(
             Some("No taxi anchors for this airport · Esc to cancel")
         }
         InteractionMode::PickRoute => Some("Click anchors to append route · Esc to cancel"),
+        InteractionMode::PickLanding { option } => {
+            Some(landing_picking_prompt(*option, has_tdz_anchors))
+        }
     }
 }
 
@@ -694,11 +719,12 @@ mod tests {
             status_bar_hint(&instructor),
             "Left-click aircraft or list row to select · Right-click aircraft for ground/transfer actions · Click anchors to append route · Drag labels to reposition · Drag to pan · Scroll to zoom"
         );
-        assert_eq!(picking_prompt(&student, true, true), None);
-        assert_eq!(picking_prompt(&instructor, true, true), None);
-        for (mode, pushback_available, taxi_available, expected) in [
+        assert_eq!(picking_prompt(&student, true, true, true), None);
+        assert_eq!(picking_prompt(&instructor, true, true, true), None);
+        for (mode, pushback_available, taxi_available, tdz_available, expected) in [
             (
                 InteractionMode::PickRoute,
+                true,
                 true,
                 true,
                 "Click anchors to append route · Esc to cancel",
@@ -707,10 +733,12 @@ mod tests {
                 InteractionMode::PickRoute,
                 true,
                 false,
+                true,
                 "No taxi anchors for this airport · Esc to cancel",
             ),
             (
                 InteractionMode::pick_pushback(false),
+                true,
                 true,
                 true,
                 "Click a pushback anchor · Esc to cancel",
@@ -719,18 +747,43 @@ mod tests {
                 InteractionMode::pick_pushback(true),
                 true,
                 true,
+                true,
                 "Click a pushback anchor for pushback and startup · Esc to cancel",
             ),
             (
                 InteractionMode::pick_pushback(false),
                 false,
                 true,
+                true,
                 "No pushback anchors for this airport · Esc to cancel",
+            ),
+            (
+                InteractionMode::PickLanding {
+                    option: atc_shared::aircraft::LandingOption::FullStop,
+                },
+                true,
+                true,
+                true,
+                "Click a TDZ anchor for Full Stop · Esc to cancel",
+            ),
+            (
+                InteractionMode::PickLanding {
+                    option: atc_shared::aircraft::LandingOption::TouchAndGo,
+                },
+                true,
+                true,
+                false,
+                "No TDZ anchors for this airport · Esc to cancel",
             ),
         ] {
             instructor.instructor_mut().unwrap().interaction.mode = mode;
             assert_eq!(
-                picking_prompt(&instructor, pushback_available, taxi_available),
+                picking_prompt(
+                    &instructor,
+                    pushback_available,
+                    taxi_available,
+                    tdz_available
+                ),
                 Some(expected)
             );
         }
@@ -754,10 +807,10 @@ mod tests {
         assert!(interaction.pick_pushback_target(0, &multi).is_none());
         instructor.instructor_mut().unwrap().interaction = interaction;
         assert_eq!(
-            picking_prompt(&instructor, true, true),
+            picking_prompt(&instructor, true, true, true),
             Some("Choose a pushback heading · Esc to cancel")
         );
-        assert_eq!(picking_prompt(&student, true, true), None);
+        assert_eq!(picking_prompt(&student, true, true, true), None);
     }
 
     #[test]

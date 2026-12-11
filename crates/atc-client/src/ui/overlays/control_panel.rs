@@ -4,8 +4,9 @@ use crate::{
     core::{
         control_panel::{
             ControlPanelAction, ControlPanelProps, GroundStateTone, RouteSlotProps,
-            StudentMarksProps, TerminalActionProps, TransferActionBarProps, TransferActionButton,
-            TransferButtonTone, CONTROL_PANEL_INSET, CONTROL_PANEL_WIDTH,
+            RunwayActionButton, RunwayButtonTone, RunwayControlProps, StudentMarksProps,
+            TerminalActionProps, TransferActionBarProps, TransferActionButton, TransferButtonTone,
+            CONTROL_PANEL_INSET, CONTROL_PANEL_WIDTH,
         },
         transfers::control_accent_rgb,
     },
@@ -131,6 +132,9 @@ pub(crate) fn render_control_panel(
                         .child(props.motion_status.label()),
                 ),
         )
+        .when_some(props.runway.as_ref(), |card, runway| {
+            card.child(render_runway_section(runway, dispatch))
+        })
         .child(
             div()
                 .border_t_1()
@@ -196,6 +200,111 @@ fn render_header(dispatch: &UiDispatcher) -> impl IntoElement {
                 .on_click(dispatch.callback(UiEvent::CloseControlPanel))
                 .child("×"),
         )
+}
+
+fn render_runway_section(
+    runway: &RunwayControlProps,
+    dispatch: &UiDispatcher,
+) -> impl IntoElement {
+    let button_rows = runway
+        .buttons
+        .chunks(2)
+        .enumerate()
+        .map(|(row_index, chunk)| {
+            div()
+                .flex()
+                .gap_1()
+                .children(chunk.iter().enumerate().map(|(col_index, button)| {
+                    render_runway_button(row_index * 2 + col_index, button, dispatch)
+                }))
+        });
+
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .border_t_1()
+        .border_color(rgb(BORDER))
+        .pt_2()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(MUTED))
+                        .truncate()
+                        .child(runway.header.clone()),
+                )
+                .when_some(runway.clearance_summary.as_ref(), |bar, summary| {
+                    bar.child(
+                        div()
+                            .flex_shrink_0()
+                            .text_xs()
+                            .text_color(rgb(ANCHOR_MAIN))
+                            .child(summary.clone()),
+                    )
+                }),
+        )
+        .children(button_rows)
+        .when_some(runway.go_around.as_ref(), |section, button| {
+            section.child(render_runway_button(10, button, dispatch))
+        })
+        .when_some(runway.cue, |section, cue| {
+            section.child(div().text_xs().text_color(rgb(MUTED)).child(cue))
+        })
+}
+
+fn render_runway_button(
+    index: usize,
+    button: &RunwayActionButton,
+    dispatch: &UiDispatcher,
+) -> impl IntoElement {
+    let base = div()
+        .id(("control-panel-runway", index))
+        .flex_1()
+        .flex()
+        .items_center()
+        .justify_center()
+        .px_2()
+        .py_1()
+        .rounded_sm()
+        .border_1()
+        .text_xs()
+        .child(button.label.clone());
+
+    if !button.enabled {
+        return base
+            .bg(rgb(BUTTON_DISABLED_BG))
+            .border_color(rgb(BUTTON_DISABLED_BORDER))
+            .text_color(rgb(BUTTON_DISABLED_TEXT));
+    }
+
+    let (bg, border, text, hover_bg) = match button.tone {
+        RunwayButtonTone::Normal => (BUTTON_BG, BORDER, TEXT, BUTTON_HOVER),
+        RunwayButtonTone::AcceptGreen => (
+            SELECTED,
+            AIRCRAFT_SELECTED,
+            AIRCRAFT_SELECTED,
+            ACCEPT_HOVER_BG,
+        ),
+        RunwayButtonTone::ActiveCyan => (PILL_CYAN_BG, ANCHOR_MAIN, ANCHOR_MAIN, OFFER_HOVER_BG),
+        RunwayButtonTone::WarnAmber => (
+            STOP_ACTIVE_BG,
+            ANCHOR_HOVERED,
+            ANCHOR_HOVERED,
+            STOP_ACTIVE_HOVER_BG,
+        ),
+    };
+    base.bg(rgb(bg))
+        .border_color(rgb(border))
+        .text_color(rgb(text))
+        .cursor_pointer()
+        .hover(move |style| style.bg(rgb(hover_bg)))
+        .on_click(dispatch.callback(UiEvent::ControlPanelAction(button.action.clone())))
 }
 
 fn render_route_slot(slot: &RouteSlotProps, dispatch: &UiDispatcher) -> impl IntoElement {

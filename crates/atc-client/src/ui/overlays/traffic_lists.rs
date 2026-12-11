@@ -39,6 +39,7 @@ const COL_CLMB: Pixels = px(38.0);
 const COL_ASSR: Pixels = px(36.0);
 const COL_STS: Pixels = px(36.0);
 const COL_RMK: Pixels = px(64.0);
+const COL_ALT: Pixels = px(38.0);
 const CELL_EDITOR_WIDTH: Pixels = px(190.0);
 
 pub(crate) fn render_departures_overlay(
@@ -75,10 +76,11 @@ pub(crate) fn render_departures_overlay(
         .when(!list.collapsed, |panel| {
             panel
                 .when_some(hint, |panel, text| panel.child(render_edit_hint(text)))
-                .child(render_departures_columns_header())
+                .child(render_departures_columns_header(list.show_altitude))
                 .child(render_departures_rows(
                     &list.rows,
                     props.read_only,
+                    list.show_altitude,
                     dispatch,
                 ))
         })
@@ -130,8 +132,13 @@ pub(crate) fn render_arrivals_overlay(
         .when(!list.collapsed, |panel| {
             panel
                 .when_some(hint, |panel, text| panel.child(render_edit_hint(text)))
-                .child(render_arrivals_columns_header())
-                .child(render_arrivals_rows(&list.rows, props.read_only, dispatch))
+                .child(render_arrivals_columns_header(list.show_altitude))
+                .child(render_arrivals_rows(
+                    &list.rows,
+                    props.read_only,
+                    list.show_altitude,
+                    dispatch,
+                ))
         })
         .when_some(editor, |panel, editor| {
             panel.child(
@@ -315,7 +322,7 @@ fn render_edit_hint(hint: SharedString) -> impl IntoElement {
         .child(hint)
 }
 
-fn render_departures_columns_header() -> impl IntoElement {
+fn render_departures_columns_header(show_altitude: bool) -> impl IntoElement {
     columns_header_row()
         .child(col_header("CALLSIGN", COL_CALLSIGN))
         .child(col_header("ATYP", COL_ATYP))
@@ -328,9 +335,10 @@ fn render_departures_columns_header() -> impl IntoElement {
         .child(col_header("aSSR", COL_ASSR))
         .child(col_header("STS", COL_STS))
         .child(col_header("RMK", COL_RMK))
+        .when(show_altitude, |row| row.child(col_header("ALT", COL_ALT)))
 }
 
-fn render_arrivals_columns_header() -> impl IntoElement {
+fn render_arrivals_columns_header(show_altitude: bool) -> impl IntoElement {
     columns_header_row()
         .child(col_header("CALLSIGN", COL_CALLSIGN))
         .child(col_header("ATYP", COL_ATYP))
@@ -340,6 +348,7 @@ fn render_arrivals_columns_header() -> impl IntoElement {
         .child(col_header("aSSR", COL_ASSR))
         .child(col_header("STS", COL_STS))
         .child(col_header("RMK", COL_RMK))
+        .when(show_altitude, |row| row.child(col_header("ALT", COL_ALT)))
 }
 
 fn columns_header_row() -> gpui::Div {
@@ -369,6 +378,7 @@ fn col_header(label: &'static str, width: Pixels) -> impl IntoElement {
 fn render_departures_rows(
     rows: &[DepartureRow],
     read_only: bool,
+    show_altitude: bool,
     dispatch: &UiDispatcher,
 ) -> impl IntoElement {
     div()
@@ -380,16 +390,15 @@ fn render_departures_rows(
         .when(rows.is_empty(), |container| {
             container.child(empty_rows_placeholder("No departures"))
         })
-        .children(
-            rows.iter()
-                .enumerate()
-                .map(|(index, row)| render_departure_row(index, row, read_only, dispatch)),
-        )
+        .children(rows.iter().enumerate().map(|(index, row)| {
+            render_departure_row(index, row, read_only, show_altitude, dispatch)
+        }))
 }
 
 fn render_arrivals_rows(
     rows: &[ArrivalRow],
     read_only: bool,
+    show_altitude: bool,
     dispatch: &UiDispatcher,
 ) -> impl IntoElement {
     div()
@@ -401,11 +410,9 @@ fn render_arrivals_rows(
         .when(rows.is_empty(), |container| {
             container.child(empty_rows_placeholder("No arrivals"))
         })
-        .children(
-            rows.iter()
-                .enumerate()
-                .map(|(index, row)| render_arrival_row(index, row, read_only, dispatch)),
-        )
+        .children(rows.iter().enumerate().map(|(index, row)| {
+            render_arrival_row(index, row, read_only, show_altitude, dispatch)
+        }))
 }
 
 fn empty_rows_placeholder(text: &'static str) -> impl IntoElement {
@@ -421,6 +428,7 @@ fn render_departure_row(
     index: usize,
     row: &DepartureRow,
     read_only: bool,
+    show_altitude: bool,
     dispatch: &UiDispatcher,
 ) -> impl IntoElement {
     let accent = control_accent_rgb(row.control_state);
@@ -580,12 +588,20 @@ fn render_departure_row(
         },
         dispatch,
     ))
+    .when(show_altitude, |el| {
+        let (text, color) = match row.altitude_label.as_deref() {
+            Some(alt) => (SharedString::from(alt.to_owned()), ANCHOR_MAIN),
+            None => (SharedString::new_static("GND"), MUTED),
+        };
+        el.child(static_cell(text, COL_ALT, color, false))
+    })
 }
 
 fn render_arrival_row(
     index: usize,
     row: &ArrivalRow,
     read_only: bool,
+    show_altitude: bool,
     dispatch: &UiDispatcher,
 ) -> impl IntoElement {
     let accent = control_accent_rgb(row.control_state);
@@ -698,6 +714,13 @@ fn render_arrival_row(
         },
         dispatch,
     ))
+    .when(show_altitude, |el| {
+        let (text, color) = match row.altitude_label.as_deref() {
+            Some(alt) => (SharedString::from(alt.to_owned()), ANCHOR_MAIN),
+            None => (SharedString::new_static("GND"), MUTED),
+        };
+        el.child(static_cell(text, COL_ALT, color, false))
+    })
 }
 
 fn row_container(

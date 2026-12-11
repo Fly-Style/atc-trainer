@@ -1,7 +1,8 @@
 use std::{path::PathBuf, sync::Arc};
 
 use atc_shared::{
-    aircraft::AircraftState,
+    aircraft::{AircraftState, LandingOption},
+    ground::GroundState,
     ids::{AircraftId, AtcCallsign, SessionId},
     protocol::JoinStudentResponse,
     scenario::ResolvedScenario,
@@ -238,6 +239,9 @@ pub enum InteractionMode {
         target: Option<Box<PushbackTarget>>,
     },
     PickRoute,
+    PickLanding {
+        option: LandingOption,
+    },
 }
 
 impl InteractionMode {
@@ -295,6 +299,11 @@ impl InstructorInteraction {
             if matches!(self.mode, InteractionMode::PickRoute) {
                 self.mode = InteractionMode::Idle;
             }
+        }
+        if selected.physical.ground_state != GroundState::Flight
+            && matches!(self.mode, InteractionMode::PickLanding { .. })
+        {
+            self.mode = InteractionMode::Idle;
         }
     }
 }

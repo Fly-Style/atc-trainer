@@ -68,6 +68,7 @@ pub(crate) enum UiEvent {
         hovered: bool,
     },
     CancelPushback,
+    CancelLanding,
     ToggleRoutePicking,
     UndoRouteAnchor,
     ClearRoute,

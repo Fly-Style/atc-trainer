@@ -78,6 +78,12 @@ pub(super) fn render_map_area(
                 dispatch.emit(UiEvent::CancelPushback, window, cx);
             })
         })
+        .when(props.chrome.picking_landing, |map| {
+            let dispatch = dispatch.clone();
+            map.on_mouse_down_out(move |_, window, cx| {
+                dispatch.emit(UiEvent::CancelLanding, window, cx);
+            })
+        })
         .on_mouse_up(MouseButton::Left, {
             let dispatch = dispatch.clone();
             move |event, window, cx| {

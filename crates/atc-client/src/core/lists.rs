@@ -2,11 +2,13 @@ use std::borrow::Cow;
 
 use atc_shared::{
     aircraft::{
-        AircraftState, FlightRuleType, LabelControlState, StudentStatus, WakeTurbulenceCategory,
+        AircraftState, FlightRuleType, LabelControlState, RunwayClearance, StudentStatus,
+        WakeTurbulenceCategory,
     },
     ground::GroundState,
     ids::AircraftId,
     protocol::StudentAircraftChanges,
+    session::DEFAULT_TRANSITION_ALTITUDE_FT,
     validation::{
         is_valid_assigned_altitude, is_valid_squawk, validate_assigned_identifier,
         validate_scratchpad,
@@ -18,6 +20,7 @@ use crate::sector::{self, Airport, SidProcedure};
 
 use super::{
     runways::{ActiveRunways, RunwayUse},
+    traffic::format_label_altitude,
     transfers::{control_visual_state, ControlVisualState},
     visibility::AircraftVisibilityPolicy,
 };
@@ -223,6 +226,8 @@ pub struct DepartureRow {
     pub climb_label: Cow<'static, str>,
     pub assigned_squawk: Option<String>,
     pub scratchpad: Option<String>,
+    /// Live airborne altitude indicator (e.g. `015+`), or `None` when on the ground.
+    pub altitude_label: Option<String>,
     pub wake: WakeTurbulenceCategory,
     pub flight_rules: FlightRuleType,
     pub sid_match: SidMatch,
@@ -240,6 +245,8 @@ pub struct ArrivalRow {
     pub assigned_runway: Option<String>,
     pub assigned_squawk: Option<String>,
     pub scratchpad: Option<String>,
+    /// Live airborne altitude indicator (e.g. `025-`), or `None` when on the ground.
+    pub altitude_label: Option<String>,
     pub wake: WakeTurbulenceCategory,
     pub flight_rules: FlightRuleType,
     pub status: StudentStatus,
@@ -283,8 +290,20 @@ pub fn classify_list_bucket(aircraft: &AircraftState, airport: &Airport) -> List
             match (is_dep, is_arr) {
                 (true, true) => ListBucket::Both,
                 (true, false) => ListBucket::Departure,
+                (false, true)
+                    if matches!(
+                        aircraft.physical.runway_clearance,
+                        Some(RunwayClearance::Takeoff { .. })
+                    ) =>
+                {
+                    ListBucket::Departure
+                }
                 (false, true) => ListBucket::Arrival,
-                (false, false) => ListBucket::None,
+                (false, false) => match aircraft.physical.runway_clearance {
+                    Some(RunwayClearance::Takeoff { .. }) => ListBucket::Departure,
+                    Some(RunwayClearance::Landing { .. }) => ListBucket::Arrival,
+                    None => ListBucket::None,
+                },
             }
         }
     }
@@ -384,6 +403,35 @@ pub fn build_lists(
     arr_filter: ListFilter,
     selected_aircraft: Option<&AircraftId>,
 ) -> TrafficListsProjection {
+    build_lists_with_transition(
+        required_airport,
+        viewed_airport,
+        aircraft,
+        visibility,
+        dep_filter,
+        arr_filter,
+        selected_aircraft,
+        DEFAULT_TRANSITION_ALTITUDE_FT,
+    )
+}
+
+/// Builds Departure and Arrival list projections using `transition_altitude_ft` to format live
+/// airborne altitudes.
+#[must_use]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Pure projection takes read-only list filters, visibility policy, and transition altitude."
+)]
+pub fn build_lists_with_transition(
+    required_airport: Option<&str>,
+    viewed_airport: &Airport,
+    aircraft: &[AircraftState],
+    visibility: AircraftVisibilityPolicy,
+    dep_filter: ListFilter,
+    arr_filter: ListFilter,
+    selected_aircraft: Option<&AircraftId>,
+    transition_altitude_ft: i32,
+) -> TrafficListsProjection {
     if !required_airport.is_none_or(|icao| sector::matches_icao(viewed_airport, icao)) {
         return TrafficListsProjection::default();
     }
@@ -395,6 +443,13 @@ pub fn build_lists(
         }
         let bucket = classify_list_bucket(entry, viewed_airport);
         let selected = selected_aircraft.is_some_and(|id| id == &entry.aircraft_id);
+        let altitude_label = (entry.physical.ground_state == GroundState::Flight).then(|| {
+            format_label_altitude(
+                entry.physical.altitude_ft,
+                entry.physical.vertical_speed_fpm,
+                transition_altitude_ft,
+            )
+        });
 
         if matches!(bucket, ListBucket::Departure | ListBucket::Both) {
             projection.total_departures += 1;
@@ -412,6 +467,7 @@ pub fn build_lists(
                     ),
                     assigned_squawk: trimmed_owned(entry.student.assigned_squawk.as_deref()),
                     scratchpad: trimmed_owned(entry.student.scratchpad.as_deref()),
+                    altitude_label: altitude_label.clone(),
                     wake: entry.wake_turbulence,
                     flight_rules: entry.flight_plan.flight_rules,
                     sid_match: sid_status(entry, &viewed_airport.sids),
@@ -432,6 +488,7 @@ pub fn build_lists(
                     assigned_runway: trimmed_owned(entry.student.assigned_runway.as_deref()),
                     assigned_squawk: trimmed_owned(entry.student.assigned_squawk.as_deref()),
                     scratchpad: trimmed_owned(entry.student.scratchpad.as_deref()),
+                    altitude_label,
                     wake: entry.wake_turbulence,
                     flight_rules: entry.flight_plan.flight_rules,
                     status: entry.student.status,
@@ -765,6 +822,7 @@ pub(crate) struct DepartureListProps {
     pub total_count: usize,
     pub collapsed: bool,
     pub filter: ListFilter,
+    pub show_altitude: bool,
     pub rows: Vec<DepartureRow>,
 }
 
@@ -773,6 +831,7 @@ pub(crate) struct ArrivalListProps {
     pub total_count: usize,
     pub collapsed: bool,
     pub filter: ListFilter,
+    pub show_altitude: bool,
     pub rows: Vec<ArrivalRow>,
 }
 
@@ -953,6 +1012,7 @@ pub(crate) fn traffic_lists_overlay_props(
     lists_state: &TrafficListsState,
     projection: TrafficListsProjection,
     read_only: bool,
+    show_altitude: bool,
     edit_hint: Option<(TrafficListKind, SharedString)>,
     active_editor: Option<CellEditorProps>,
 ) -> Option<TrafficListsOverlayProps> {
@@ -963,12 +1023,14 @@ pub(crate) fn traffic_lists_overlay_props(
         total_count: projection.total_departures,
         collapsed: lists_state.departures.collapsed,
         filter: lists_state.departures.filter,
+        show_altitude,
         rows: projection.departures,
     });
     let arrivals = lists_state.arrivals.open.then_some(ArrivalListProps {
         total_count: projection.total_arrivals,
         collapsed: lists_state.arrivals.collapsed,
         filter: lists_state.arrivals.filter,
+        show_altitude,
         rows: projection.arrivals,
     });
     let active_editor = active_editor.filter(|editor| match editor.list {
@@ -1636,5 +1698,93 @@ mod tests {
                 ("OUT1", ControlVisualState::PendingOutbound),
             ]
         );
+    }
+
+    #[test]
+    fn tower_lists_track_takeoff_landing_stop_and_go_and_go_around_without_mutating_marks() {
+        use atc_shared::aircraft::{LandingOption, RunwayClearance};
+
+        let sector = test_sector_with_sids();
+        let airport = &sector.airports[0];
+        let tower = AircraftVisibilityPolicy::tower(Some(airport.reference_lon_lat));
+
+        // 1. Takeoff: DepReady -> Flight climbing out stays in Departures with live altitude.
+        let mut dep = make_aircraft("ac_dep", "DEP1", GroundState::DepReady, "ZZAA", "EGLL", 50.0, 10.0);
+        dep.student.assigned_runway = Some("36R".into());
+        dep.student.assigned_sid = Some("BASO1R".into());
+        dep.student.status = StudentStatus::Takeoff;
+        let before_liftoff = build_lists(Some("ZZAA"), airport, &[dep.clone()], tower, ListFilter::All, ListFilter::All, None);
+        assert_eq!(before_liftoff.departures.len(), 1);
+        assert_eq!(before_liftoff.departures[0].altitude_label, None);
+        assert_eq!(before_liftoff.departures[0].status, StudentStatus::Takeoff);
+
+        dep.physical.ground_state = GroundState::Flight;
+        dep.physical.movement_mode = MovementMode::Airborne;
+        dep.physical.altitude_ft = 1_450.0;
+        dep.physical.vertical_speed_fpm = 2_200.0;
+        dep.physical.runway_clearance = Some(RunwayClearance::Takeoff {
+            runway: "36R".into(),
+        });
+        let after_liftoff = build_lists(Some("ZZAA"), airport, &[dep.clone()], tower, ListFilter::All, ListFilter::All, None);
+        assert_eq!(after_liftoff.departures.len(), 1);
+        assert_eq!(after_liftoff.arrivals.len(), 0);
+        assert_eq!(after_liftoff.departures[0].altitude_label.as_deref(), Some("015+"));
+        assert_eq!(after_liftoff.departures[0].assigned_runway.as_deref(), Some("36R"));
+        assert_eq!(after_liftoff.departures[0].status, StudentStatus::Takeoff);
+
+        // 2. Full-stop landing: Flight descending -> Arrived on ground stays in Arrivals, ALT clears to GND.
+        let mut arr = make_aircraft("ac_arr", "ARR1", GroundState::Flight, "EGLL", "ZZAA", 50.0, 10.0);
+        arr.physical.altitude_ft = 1_800.0;
+        arr.physical.vertical_speed_fpm = -800.0;
+        arr.physical.runway_clearance = Some(RunwayClearance::Landing {
+            runway: "36R".into(),
+            option: LandingOption::FullStop,
+        });
+        arr.student.assigned_runway = Some("36R".into());
+        arr.student.scratchpad = Some("S12".into());
+        let on_final = build_lists(Some("ZZAA"), airport, &[arr.clone()], tower, ListFilter::All, ListFilter::All, None);
+        assert_eq!(on_final.arrivals.len(), 1);
+        assert_eq!(on_final.arrivals[0].altitude_label.as_deref(), Some("018-"));
+
+        arr.physical.ground_state = GroundState::Arrived;
+        arr.physical.movement_mode = MovementMode::Holding;
+        arr.physical.altitude_ft = 0.0;
+        arr.physical.vertical_speed_fpm = 0.0;
+        arr.physical.runway_clearance = None;
+        let landed = build_lists(Some("ZZAA"), airport, &[arr.clone()], tower, ListFilter::All, ListFilter::All, None);
+        assert_eq!(landed.arrivals.len(), 1);
+        assert_eq!(landed.arrivals[0].altitude_label, None);
+        assert_eq!(landed.arrivals[0].assigned_runway.as_deref(), Some("36R"));
+        assert_eq!(landed.arrivals[0].scratchpad.as_deref(), Some("S12"));
+
+        // 3. Stop-and-go arrival: Flight(Landing) -> DepReady(StopAndGo) -> Flight(Takeoff) moves cleanly to Departures.
+        let mut sng = make_aircraft("ac_sng", "SNG1", GroundState::DepReady, "EGLL", "ZZAA", 50.0, 10.0);
+        sng.physical.runway_clearance = Some(RunwayClearance::Landing {
+            runway: "36R".into(),
+            option: LandingOption::StopAndGo,
+        });
+        let stopped_sng = build_lists(Some("ZZAA"), airport, &[sng.clone()], tower, ListFilter::All, ListFilter::All, None);
+        assert_eq!(stopped_sng.departures.len(), 1);
+        assert_eq!(stopped_sng.departures[0].altitude_label, None);
+
+        sng.physical.ground_state = GroundState::Flight;
+        sng.physical.altitude_ft = 800.0;
+        sng.physical.vertical_speed_fpm = 700.0;
+        sng.physical.runway_clearance = Some(RunwayClearance::Takeoff {
+            runway: "36R".into(),
+        });
+        let climbing_sng = build_lists(Some("ZZAA"), airport, &[sng], tower, ListFilter::All, ListFilter::All, None);
+        assert_eq!(climbing_sng.departures.len(), 1);
+        assert_eq!(climbing_sng.arrivals.len(), 0);
+        assert_eq!(climbing_sng.departures[0].altitude_label.as_deref(), Some("008+"));
+
+        // 4. Go-around: Flight descending -> Flight climbing stays in Arrivals with rising trend.
+        let mut ga = make_aircraft("ac_ga", "GA01", GroundState::Flight, "EGLL", "ZZAA", 50.0, 10.0);
+        ga.physical.altitude_ft = 900.0;
+        ga.physical.vertical_speed_fpm = 1_500.0;
+        ga.physical.runway_clearance = None;
+        let ga_lists = build_lists(Some("ZZAA"), airport, &[ga], tower, ListFilter::All, ListFilter::All, None);
+        assert_eq!(ga_lists.arrivals.len(), 1);
+        assert_eq!(ga_lists.arrivals[0].altitude_label.as_deref(), Some("009+"));
     }
 }

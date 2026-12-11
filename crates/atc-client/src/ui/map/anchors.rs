@@ -1,13 +1,14 @@
 use super::aircraft::paint_closed_polygon;
 use crate::ui::theme::{
-    ANCHOR_DIMMED, ANCHOR_HOVERED, ANCHOR_MAIN, ANCHOR_STANDARD, MAP, PANEL, TEXT,
+    ANCHOR_DIMMED, ANCHOR_HOVERED, ANCHOR_MAIN, ANCHOR_STANDARD, ANCHOR_TDZ, ANCHOR_TORA, MAP,
+    PANEL, TEXT,
 };
 use crate::{
     core::{
         anchors::{
-            anchor_marker_style, anchor_tooltip, map_anchor_at, supports_pushback, supports_taxi,
-            AnchorFilter, AnchorMarkerShape, AnchorMarkerStyle, AnchorPaintMode, AnchorStroke,
-            AnchorTone,
+            anchor_marker_style, anchor_tooltip, map_anchor_at, supports_pushback,
+            supports_runway_landing, supports_taxi, AnchorFilter, AnchorMarkerShape,
+            AnchorMarkerStyle, AnchorPaintMode, AnchorStroke, AnchorTone,
         },
         traffic::{dot_bounds, label_placement},
     },
@@ -18,6 +19,8 @@ pub(super) const ANCHOR_RADIUS: f32 = 3.5;
 const ANCHOR_HOVERED_RADIUS: f32 = 5.5;
 pub(super) const ANCHOR_DIAMOND_RADIUS: f32 = 4.5;
 const ANCHOR_HOVERED_DIAMOND_RADIUS: f32 = 6.5;
+pub(super) const ANCHOR_SQUARE_HALF: f32 = 4.0;
+const ANCHOR_HOVERED_SQUARE_HALF: f32 = 6.0;
 pub(super) fn paint_anchors(
     anchors: &[Anchor],
     mode: AnchorPaintMode,
@@ -54,6 +57,13 @@ pub(super) fn paint_anchors(
             bounds,
             AnchorFilter::TaxiOnly,
         ),
+        AnchorPaintMode::PickingLanding => map_anchor_at(
+            anchors,
+            &project,
+            window.mouse_position(),
+            bounds,
+            AnchorFilter::TdzOnly,
+        ),
     };
 
     let mut paint_one = |anchor: &Anchor, emphasized: bool| {
@@ -88,6 +98,21 @@ pub(super) fn paint_anchors(
                 paint_one(anchor, false);
             }
             for anchor in anchors.iter().filter(|anchor| supports_taxi(anchor)) {
+                paint_one(anchor, false);
+            }
+        }
+        AnchorPaintMode::PickingLanding => {
+            // Paint dimmed non-TDZ anchors first so valid TDZ landing targets stay on top.
+            for anchor in anchors
+                .iter()
+                .filter(|anchor| !supports_runway_landing(anchor))
+            {
+                paint_one(anchor, false);
+            }
+            for anchor in anchors
+                .iter()
+                .filter(|anchor| supports_runway_landing(anchor))
+            {
                 paint_one(anchor, false);
             }
         }
@@ -136,6 +161,8 @@ const fn anchor_tone_rgb(tone: AnchorTone) -> u32 {
     match tone {
         AnchorTone::Standard => ANCHOR_STANDARD,
         AnchorTone::Main => ANCHOR_MAIN,
+        AnchorTone::Tora => ANCHOR_TORA,
+        AnchorTone::Tdz => ANCHOR_TDZ,
         AnchorTone::Hovered => ANCHOR_HOVERED,
         AnchorTone::Dimmed => ANCHOR_DIMMED,
     }
@@ -183,6 +210,24 @@ fn paint_anchor_marker(center: Point<Pixels>, style: AnchorMarkerStyle, window: 
                 rgb(stroke_rgb),
                 stroke_width,
                 window,
+            );
+        }
+        AnchorMarkerShape::Square => {
+            let half = px(if style.enlarged {
+                ANCHOR_HOVERED_SQUARE_HALF
+            } else {
+                ANCHOR_SQUARE_HALF
+            });
+            let border = px(if style.stroke == AnchorStroke::Highlight {
+                1.5
+            } else {
+                1.0
+            });
+            window.paint_quad(
+                fill(dot_bounds(center, half), rgb(color_rgb))
+                    .corner_radii(px(1.5))
+                    .border_widths(border)
+                    .border_color(rgb(stroke_rgb)),
             );
         }
     }

@@ -2,8 +2,8 @@ use std::fmt::Write as _;
 
 use atc_shared::{
     aircraft::{
-        AircraftState, FlightRuleType, LabelControlState, MovementMode, PendingTransfer,
-        PhysicalAircraftState, StudentAircraftState,
+        AircraftState, FlightRuleType, LabelControlState, LandingOption, MovementMode,
+        PendingTransfer, PhysicalAircraftState, StudentAircraftState,
     },
     ids::AtcCallsign,
     protocol::TrainerCommand,
@@ -16,8 +16,12 @@ use crate::sector::Anchor;
 use super::{
     context_menu::ground_state_label,
     lists::format_climb_altitude,
-    role::{ClientRole, InstructorInteraction},
+    role::{ClientRole, InstructorInteraction, InteractionMode},
     route::{aircraft_ground_route, can_edit_ground_route, route_box_props, RouteBoxProps},
+    runway_ops::{
+        active_clearance_summary, build_go_around_command, build_reject_takeoff_command,
+        build_takeoff_command, landing_option_short_label, runway_eligibility, LANDING_OPTIONS,
+    },
     transfers::{control_visual_state, short_position_tag, ControlVisualState},
 };
 
@@ -30,6 +34,10 @@ pub enum ControlPanelAction {
     Stop,
     MarkDepReady,
     Shutdown,
+    Takeoff,
+    RejectTakeoff,
+    PickLanding(LandingOption),
+    GoAround,
     AcceptOutboundTransfer,
     RejectOutboundTransfer,
     CancelInboundTransfer,
@@ -75,7 +83,11 @@ pub(crate) fn ground_movement_eligibility(
     let starting_taxi = matches!(physical.ground_state, Startup | Arrived);
     let has_route = !aircraft_ground_route(physical).is_empty();
     let taxiing = physical.movement_mode == MovementMode::Taxiing;
-    let stationary = physical.ground_speed_kt == 0.0 && !taxiing;
+    let on_runway_roll = matches!(
+        physical.movement_mode,
+        MovementMode::Lineup | MovementMode::TakeoffRoll | MovementMode::LandingRoll
+    );
+    let stationary = physical.ground_speed_kt == 0.0 && !taxiing && !on_runway_roll;
     let can_finish_taxi = stationary
         && matches!(
             physical.movement_mode,
@@ -108,6 +120,10 @@ pub enum GroundStateTone {
 pub enum MotionStatus {
     AutoStoppedOccupancy,
     PushingBack,
+    Lineup,
+    TakeoffRoll,
+    LandingRoll,
+    Airborne,
     Moving,
     Holding,
 }
@@ -118,6 +134,10 @@ impl MotionStatus {
         match self {
             Self::AutoStoppedOccupancy => "Auto-stopped: anchor occupied",
             Self::PushingBack => "Pushing back",
+            Self::Lineup => "Lining up",
+            Self::TakeoffRoll => "Takeoff roll",
+            Self::LandingRoll => "Landing roll",
+            Self::Airborne => "Airborne",
             Self::Moving => "Moving",
             Self::Holding => "Holding",
         }
@@ -125,8 +145,43 @@ impl MotionStatus {
 
     #[must_use]
     pub const fn is_amber(self) -> bool {
-        matches!(self, Self::AutoStoppedOccupancy | Self::PushingBack)
+        matches!(
+            self,
+            Self::AutoStoppedOccupancy
+                | Self::PushingBack
+                | Self::Lineup
+                | Self::TakeoffRoll
+                | Self::LandingRoll
+        )
     }
+}
+
+/// Visual tone hint for a Tower runway button inside `AIRCRAFT CONTROL`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunwayButtonTone {
+    Normal,
+    AcceptGreen,
+    ActiveCyan,
+    WarnAmber,
+}
+
+/// Single runway command button inside the `RUNWAY` section of `AIRCRAFT CONTROL`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunwayActionButton {
+    pub label: SharedString,
+    pub action: ControlPanelAction,
+    pub tone: RunwayButtonTone,
+    pub enabled: bool,
+}
+
+/// Compact contextual `RUNWAY` control section inside `AIRCRAFT CONTROL`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunwayControlProps {
+    pub header: SharedString,
+    pub clearance_summary: Option<SharedString>,
+    pub buttons: Vec<RunwayActionButton>,
+    pub go_around: Option<RunwayActionButton>,
+    pub cue: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -185,6 +240,7 @@ pub(crate) struct ControlPanelProps {
     pub speed_heading: SharedString,
     pub state_label: &'static str,
     pub route_slot: RouteSlotProps,
+    pub runway: Option<RunwayControlProps>,
     pub terminal: Option<TerminalActionProps>,
     pub student_marks: Option<StudentMarksProps>,
     pub transfer_bar: Option<TransferActionBarProps>,
@@ -212,21 +268,125 @@ pub fn motion_status(physical: &PhysicalAircraftState) -> MotionStatus {
     if physical.auto_stopped_for_occupancy {
         return MotionStatus::AutoStoppedOccupancy;
     }
-    if physical.active_pushback.is_some() || physical.movement_mode == MovementMode::Pushback {
+    if physical.active_pushback.is_some() {
         return MotionStatus::PushingBack;
     }
-    if matches!(
-        physical.movement_mode,
-        MovementMode::Taxiing
-            | MovementMode::Airborne
-            | MovementMode::TakeoffRoll
-            | MovementMode::LandingRoll
-            | MovementMode::Vacating
-    ) || physical.ground_speed_kt > 0.0
-    {
+    match physical.movement_mode {
+        MovementMode::Pushback => return MotionStatus::PushingBack,
+        MovementMode::Lineup => return MotionStatus::Lineup,
+        MovementMode::TakeoffRoll => return MotionStatus::TakeoffRoll,
+        MovementMode::LandingRoll => return MotionStatus::LandingRoll,
+        MovementMode::Airborne => return MotionStatus::Airborne,
+        MovementMode::Taxiing | MovementMode::Vacating => return MotionStatus::Moving,
+        MovementMode::Parked | MovementMode::Holding => {}
+    }
+    if physical.ground_speed_kt > 0.0 {
         return MotionStatus::Moving;
     }
     MotionStatus::Holding
+}
+
+fn runway_control_props(
+    interaction: &InstructorInteraction,
+    physical: &PhysicalAircraftState,
+    anchors: &[Anchor],
+) -> Option<RunwayControlProps> {
+    let eligibility = runway_eligibility(physical, anchors);
+    let clearance_summary = physical
+        .runway_clearance
+        .as_ref()
+        .map(|clearance| SharedString::from(active_clearance_summary(clearance, physical.movement_mode)));
+
+    if let Some(runway) = eligibility.takeoff_runway {
+        let header = if eligibility.post_stop_and_go {
+            format!("RUNWAY · STOP & GO (RWY {runway})").into()
+        } else {
+            format!("RUNWAY · RWY {runway} TORA").into()
+        };
+        return Some(RunwayControlProps {
+            header,
+            clearance_summary,
+            buttons: vec![RunwayActionButton {
+                label: format!("Takeoff RWY {runway}").into(),
+                action: ControlPanelAction::Takeoff,
+                tone: RunwayButtonTone::AcceptGreen,
+                enabled: true,
+            }],
+            go_around: None,
+            cue: None,
+        });
+    }
+
+    if eligibility.can_reject_takeoff {
+        return Some(RunwayControlProps {
+            header: SharedString::new_static("RUNWAY · TAKEOFF"),
+            clearance_summary,
+            buttons: vec![RunwayActionButton {
+                label: SharedString::new_static("Reject Takeoff"),
+                action: ControlPanelAction::RejectTakeoff,
+                tone: RunwayButtonTone::WarnAmber,
+                enabled: true,
+            }],
+            go_around: None,
+            cue: None,
+        });
+    }
+
+    if physical.ground_state == GroundState::Flight {
+        let picking_option = match interaction.mode {
+            InteractionMode::PickLanding { option } => Some(option),
+            _ => None,
+        };
+        let buttons = LANDING_OPTIONS
+            .into_iter()
+            .map(|option| {
+                let active = picking_option == Some(option);
+                let tone = if active {
+                    RunwayButtonTone::ActiveCyan
+                } else {
+                    RunwayButtonTone::Normal
+                };
+                RunwayActionButton {
+                    label: SharedString::new_static(landing_option_short_label(option)),
+                    action: ControlPanelAction::PickLanding(option),
+                    tone,
+                    enabled: eligibility.can_land,
+                }
+            })
+            .collect();
+        let go_around = eligibility.can_go_around.then_some(RunwayActionButton {
+            label: SharedString::new_static("Go Around"),
+            action: ControlPanelAction::GoAround,
+            tone: RunwayButtonTone::WarnAmber,
+            enabled: true,
+        });
+        let cue = if !eligibility.can_land {
+            Some("No TDZ anchors for this airport")
+        } else if picking_option.is_some() {
+            Some("Click a TDZ anchor on the map · Esc to cancel")
+        } else {
+            Some("Select option, then click a TDZ anchor")
+        };
+        return Some(RunwayControlProps {
+            header: SharedString::new_static("RUNWAY · TDZ"),
+            clearance_summary,
+            buttons,
+            go_around,
+            cue,
+        });
+    }
+
+    if physical.movement_mode == MovementMode::LandingRoll {
+        return Some(RunwayControlProps {
+            header: SharedString::new_static("RUNWAY · LANDING ROLL"),
+            clearance_summary,
+            buttons: Vec::new(),
+            go_around: None,
+            cue: Some("Decelerating on runway — select taxi route to vacate once stopped"),
+        });
+    }
+
+    None
 }
 
 const fn terminal_action_props(eligibility: GroundMovementEligibility) -> Option<TerminalActionProps> {
@@ -319,6 +479,17 @@ fn format_speed_heading(physical: &PhysicalAircraftState) -> SharedString {
         reason = "rem_euclid(360.0).round() is guaranteed finite in 0.0..=360.0"
     )]
     let heading = (heading_norm.round() as u16) % 360;
+
+    if physical.ground_state == GroundState::Flight {
+        let altitude = if physical.altitude_ft.is_finite() && physical.altitude_ft > 0.0 {
+            physical.altitude_ft
+        } else {
+            0.0
+        };
+        let mut text = String::with_capacity(38);
+        let _ = write!(text, "ALT {altitude:.0} ft · GS {speed:.0} kt · HDG {heading:03}°");
+        return SharedString::from(text);
+    }
 
     // Max typical length: "GS 999 kt · HDG 359°" (22 bytes including UTF-8 punctuation).
     let mut text = String::with_capacity(24);
@@ -503,6 +674,7 @@ pub(crate) fn control_panel_props_for_session(
         speed_heading: format_speed_heading(physical),
         state_label: ground_state_label(physical.ground_state),
         route_slot: route_slot(&instructor.interaction, aircraft, anchors),
+        runway: runway_control_props(&instructor.interaction, physical, anchors),
         terminal: terminal_action_props(eligibility),
         student_marks: in_session.then(|| student_marks_props(aircraft)),
         transfer_bar: in_session
@@ -522,13 +694,14 @@ pub(crate) fn command_for_action(
     aircraft: &AircraftState,
     action: ControlPanelAction,
 ) -> Option<TrainerCommand> {
-    command_for_action_in_session(aircraft, action, &[])
+    command_for_action_in_session(aircraft, action, &[], &[])
 }
 
 #[must_use]
 pub(crate) fn command_for_action_in_session(
     aircraft: &AircraftState,
     action: ControlPanelAction,
+    anchors: &[Anchor],
     emulated_neighbors: &[AtcCallsign],
 ) -> Option<TrainerCommand> {
     let eligibility = ground_movement_eligibility(&aircraft.physical);
@@ -552,6 +725,9 @@ pub(crate) fn command_for_action_in_session(
         {
             Some(TrainerCommand::MarkShutdown { aircraft_id })
         }
+        ControlPanelAction::Takeoff => build_takeoff_command(aircraft, anchors),
+        ControlPanelAction::RejectTakeoff => build_reject_takeoff_command(aircraft),
+        ControlPanelAction::GoAround => build_go_around_command(aircraft),
         ControlPanelAction::AcceptOutboundTransfer
             if matches!(
                 aircraft.student.pending_transfer,
@@ -594,6 +770,7 @@ pub(crate) fn command_for_action_in_session(
         | ControlPanelAction::Stop
         | ControlPanelAction::MarkDepReady
         | ControlPanelAction::Shutdown
+        | ControlPanelAction::PickLanding(_)
         | ControlPanelAction::AcceptOutboundTransfer
         | ControlPanelAction::RejectOutboundTransfer
         | ControlPanelAction::CancelInboundTransfer
@@ -1463,6 +1640,7 @@ mod tests {
             command_for_action_in_session(
                 &aircraft,
                 ControlPanelAction::AcceptOutboundTransfer,
+                &[],
                 &online,
             ),
             Some(TrainerCommand::AcceptOutboundTransfer { .. })
@@ -1471,6 +1649,7 @@ mod tests {
             command_for_action_in_session(
                 &aircraft,
                 ControlPanelAction::RejectOutboundTransfer,
+                &[],
                 &online,
             ),
             Some(TrainerCommand::RejectOutboundTransfer { .. })
@@ -1478,6 +1657,7 @@ mod tests {
         assert!(command_for_action_in_session(
             &aircraft,
             ControlPanelAction::CancelInboundTransfer,
+            &[],
             &online,
         )
         .is_none());
@@ -1504,6 +1684,7 @@ mod tests {
             command_for_action_in_session(
                 &aircraft,
                 ControlPanelAction::CancelInboundTransfer,
+                &[],
                 &online,
             ),
             Some(TrainerCommand::CancelInboundTransfer { .. })
@@ -1534,6 +1715,7 @@ mod tests {
             command_for_action_in_session(
                 &aircraft,
                 ControlPanelAction::InitiateInboundTransfer(AtcCallsign::new("ukbb_del")),
+                &[],
                 &online,
             ),
             Some(TrainerCommand::InitiateInboundTransfer { from_position, .. })
@@ -1542,6 +1724,7 @@ mod tests {
         assert!(command_for_action_in_session(
             &aircraft,
             ControlPanelAction::InitiateInboundTransfer(AtcCallsign::new("UKBV_CTR")),
+            &[],
             &online,
         )
         .is_none());
@@ -1634,5 +1817,248 @@ mod tests {
         aircraft.student.transferred_to = None;
         let transferred_anon = student_marks_props(&aircraft);
         assert_eq!(transferred_anon.control_label.as_ref(), "TRANSFERRED");
+    }
+
+    #[test]
+    fn tower_runway_controls_and_tdz_picking_preserve_student_marks_and_block_students() {
+        use super::{
+            command_for_action_in_session, control_panel_props_for_session, RunwayButtonTone,
+        };
+        use crate::core::anchors::AnchorPaintMode;
+        use crate::core::workspace::KeyCommand;
+        use atc_shared::aircraft::{LandingOption, RunwayClearance, StudentStatus};
+
+        const TORA_36R: (f64, f64) = (50.326_466_111_1, 30.903_933_333_3);
+        const TDZ_36R: (f64, f64) = (50.328_552_152_8, 30.904_116_805_6);
+
+        let directory = tempfile::tempdir().unwrap();
+        let manifest = directory.path().join("UKBU.isc");
+        let include = directory.path().join("Include");
+        let anchors_dir = directory.path().join("anchors");
+        std::fs::create_dir(&include).unwrap();
+        std::fs::create_dir(&anchors_dir).unwrap();
+        std::fs::write(&manifest, "[GEO]\nF;ukbb.geo\n").unwrap();
+        std::fs::write(
+            include.join("ukbb.geo"),
+            "50.32;30.90;50.36;30.91;RUNWAY;\n",
+        )
+        .unwrap();
+        std::fs::write(
+            anchors_dir.join("UKBB.toml"),
+            format!(
+                concat!(
+                    "[[anchors]]\nid = 'HOLD-A1'\nlat = 50.3260\nlon = 30.9020\n",
+                    "speed_class = 'standard'\ncapabilities = ['TAXI']\n",
+                    "[[anchors]]\nid = 'RWY-36R-TORA'\nlat = {}\nlon = {}\n",
+                    "speed_class = 'main'\ncapabilities = ['TAXI', 'TORA']\n",
+                    "[[anchors]]\nid = 'RWY-36R-TDZ'\nlat = {}\nlon = {}\n",
+                    "speed_class = 'main'\ncapabilities = ['TDZ']\n",
+                ),
+                TORA_36R.0, TORA_36R.1, TDZ_36R.0, TDZ_36R.1
+            ),
+        )
+        .unwrap();
+        let sector = crate::sector::load(&manifest).unwrap();
+        let anchors = sector.airports[0].anchors.as_deref().unwrap();
+
+        // 1. Control panel projects Takeoff at TORA and dispatches Takeoff command.
+        let mut dep = sample_aircraft(GroundState::DepReady);
+        (dep.physical.lat_deg, dep.physical.lon_deg) = TORA_36R;
+        dep.student.assigned_runway = Some("36R".into());
+        dep.student.status = StudentStatus::Lineup;
+        let role = instructor_selecting(&dep.aircraft_id, InteractionMode::Idle);
+        let dep_props =
+            control_panel_props_for_session(&role, Some(&dep), anchors, map_bounds(), true, &[])
+                .unwrap();
+        let runway = dep_props.runway.expect("TORA runway section");
+        assert_eq!(runway.header.as_ref(), "RUNWAY · RWY 36R TORA");
+        assert_eq!(runway.buttons[0].label.as_ref(), "Takeoff RWY 36R");
+        assert_eq!(runway.buttons[0].tone, RunwayButtonTone::AcceptGreen);
+        assert!(matches!(
+            command_for_action_in_session(&dep, ControlPanelAction::Takeoff, anchors, &[]),
+            Some(TrainerCommand::Takeoff { .. })
+        ));
+
+        // 2. Airborne aircraft projects altitude telemetry, 4 TDZ options, and Go Around when on approach.
+        let mut arr = sample_aircraft(GroundState::Flight);
+        arr.aircraft_id = AircraftId::new("ac_arr");
+        arr.callsign = "WZZ915".into();
+        arr.physical.altitude_ft = 2_500.0;
+        arr.physical.ground_speed_kt = 160.0;
+        arr.physical.heading_deg = 360.0;
+        arr.physical.movement_mode = MovementMode::Airborne;
+        arr.physical.runway_clearance = Some(RunwayClearance::Landing {
+            runway: "36R".into(),
+            option: LandingOption::FullStop,
+        });
+        arr.student.assigned_runway = Some("36R".into());
+        arr.student.scratchpad = Some("ILS36R".into());
+        let expected_student_marks = arr.student.clone();
+
+        let arr_role = instructor_selecting(
+            &arr.aircraft_id,
+            InteractionMode::PickLanding {
+                option: LandingOption::TouchAndGo,
+            },
+        );
+        let arr_props = control_panel_props_for_session(
+            &arr_role,
+            Some(&arr),
+            anchors,
+            map_bounds(),
+            true,
+            &[],
+        )
+        .unwrap();
+        assert_eq!(
+            arr_props.speed_heading.as_ref(),
+            "ALT 2500 ft · GS 160 kt · HDG 000°"
+        );
+        assert_eq!(arr_props.motion_status, MotionStatus::Airborne);
+        let arr_runway = arr_props.runway.expect("airborne runway section");
+        assert_eq!(arr_runway.buttons.len(), 4);
+        assert_eq!(arr_runway.buttons[1].tone, RunwayButtonTone::ActiveCyan);
+        assert!(arr_runway.go_around.is_some());
+        assert!(matches!(
+            command_for_action_in_session(&arr, ControlPanelAction::GoAround, anchors, &[]),
+            Some(TrainerCommand::TriggerGoAround { .. })
+        ));
+
+        // 3. Full instructor WorkspaceState TDZ picking workflow emits Land without mutating student marks.
+        let mut workspace = WorkspaceState::new(WorkspaceConfig::default());
+        workspace.apply(WorkspaceIntent::StartSectorLoad(manifest.clone()));
+        workspace.apply(WorkspaceIntent::SectorLoaded {
+            file_name: "UKBU.isc".into(),
+            result: Ok(Box::new(sector)),
+        });
+        workspace.apply(WorkspaceIntent::ServerEventReceived(Box::new(
+            ServerEvent::SessionState(Box::new(sample_session_state(vec![
+                dep.clone(),
+                arr.clone(),
+            ]))),
+        )));
+        workspace.apply(WorkspaceIntent::SelectAircraft(Some(arr.aircraft_id.clone())));
+        let enter_pick = workspace.apply(WorkspaceIntent::ControlPanelAction(
+            ControlPanelAction::PickLanding(LandingOption::StopAndGo),
+        ));
+        assert!(enter_pick.changed && enter_pick.effects.is_empty());
+
+        let view = WorkspaceViewModel::project(&workspace, map_bounds());
+        let ScreenViewModel::Workspace(screen) = view.screen else {
+            panic!("expected workspace screen");
+        };
+        assert_eq!(screen.anchor_paint, Some(AnchorPaintMode::PickingLanding));
+        assert!(screen.chrome.picking_landing);
+        assert_eq!(
+            screen.status.unwrap().prompt,
+            Some("Click a TDZ anchor for Stop & Go · Esc to cancel")
+        );
+
+        // Clicking a TORA anchor cancels without emitting a Land command.
+        let wrong_anchor = workspace.apply(WorkspaceIntent::ClickLandingMap {
+            hit_tdz_anchor: Some(1),
+        });
+        assert!(wrong_anchor.effects.is_empty());
+        assert!(matches!(
+            workspace.role().instructor().unwrap().interaction.mode,
+            InteractionMode::Idle
+        ));
+
+        // Re-enter PickLanding and click TDZ anchor -> dispatches TrainerCommand::Land.
+        workspace.apply(WorkspaceIntent::ControlPanelAction(
+            ControlPanelAction::PickLanding(LandingOption::StopAndGo),
+        ));
+        let landed_cmd = workspace.apply(WorkspaceIntent::ClickLandingMap {
+            hit_tdz_anchor: Some(2),
+        });
+        assert!(matches!(
+            landed_cmd.effects.as_slice(),
+            [WorkspaceEffect::SendTrainerCommand(cmd)]
+                if matches!(
+                    cmd.as_ref(),
+                    TrainerCommand::Land {
+                        aircraft_id,
+                        anchor_id,
+                        option: LandingOption::StopAndGo,
+                    } if aircraft_id == &arr.aircraft_id
+                        && anchor_id == &GroundAnchorId::new("RWY-36R-TDZ")
+                )
+        ));
+        // §5 independence: runway actions never mutate student marks.
+        assert_eq!(workspace.aircraft()[1].student, expected_student_marks);
+
+        // Escape cancels active PickLanding cleanly.
+        workspace.apply(WorkspaceIntent::ControlPanelAction(
+            ControlPanelAction::PickLanding(LandingOption::LowPass),
+        ));
+        assert!(workspace.role().instructor().unwrap().interaction.picking_landing());
+        let esc = workspace.apply(WorkspaceIntent::Key(KeyCommand::Escape, map_bounds()));
+        assert!(esc.changed);
+        assert!(!workspace.role().instructor().unwrap().interaction.picking_landing());
+
+        // 4. Tower student cannot trigger ANY runway movement command or see anchor cues.
+        let student_sector = crate::sector::load(&manifest).unwrap();
+        let admission = JoinStudentResponse {
+            student_token: StudentToken::new("stu_twr"),
+            session_id: SessionId::new("sess_1"),
+            position_id: PositionId::new("pos_twr"),
+            position_type: StudentPositionType::Twr,
+            sector_id: student_sector.identity.sector_id.clone(),
+            sector_name: student_sector.identity.name.clone(),
+            airport_icao: Some("UKBB".into()),
+        };
+        let mut student_ws = WorkspaceState::new(WorkspaceConfig::default());
+        student_ws.apply(WorkspaceIntent::ShowJoinForm);
+        student_ws.apply(WorkspaceIntent::SubmitJoin {
+            address_result: Ok("http://127.0.0.1:8080".into()),
+            raw_invitation: "join-TWR".into(),
+        });
+        student_ws.apply(WorkspaceIntent::JoinCompleted {
+            address: "http://127.0.0.1:8080".into(),
+            result: Ok(Box::new(admission)),
+        });
+        student_ws.apply(WorkspaceIntent::StartSectorLoad(manifest));
+        student_ws.apply(WorkspaceIntent::SectorLoaded {
+            file_name: "UKBU.isc".into(),
+            result: Ok(Box::new(student_sector)),
+        });
+        student_ws.apply(WorkspaceIntent::ServerEventReceived(Box::new(
+            ServerEvent::SessionState(Box::new(sample_session_state(vec![dep, arr.clone()]))),
+        )));
+        student_ws.apply(WorkspaceIntent::SelectAircraft(Some(arr.aircraft_id.clone())));
+
+        for intent in [
+            WorkspaceIntent::ControlPanelAction(ControlPanelAction::Takeoff),
+            WorkspaceIntent::ControlPanelAction(ControlPanelAction::RejectTakeoff),
+            WorkspaceIntent::ControlPanelAction(ControlPanelAction::PickLanding(
+                LandingOption::FullStop,
+            )),
+            WorkspaceIntent::ControlPanelAction(ControlPanelAction::GoAround),
+            WorkspaceIntent::ChooseAircraftMenuAction(MenuAction::Takeoff),
+            WorkspaceIntent::ChooseAircraftMenuAction(MenuAction::PickLanding(
+                LandingOption::TouchAndGo,
+            )),
+            WorkspaceIntent::ChooseAircraftMenuAction(MenuAction::GoAround),
+            WorkspaceIntent::ClickLandingMap {
+                hit_tdz_anchor: Some(2),
+            },
+        ] {
+            let outcome = student_ws.apply(intent);
+            assert!(
+                outcome.effects.is_empty(),
+                "student must never emit runway movement commands"
+            );
+        }
+        let student_view = WorkspaceViewModel::project(&student_ws, map_bounds());
+        let ScreenViewModel::Workspace(student_screen) = student_view.screen else {
+            panic!("expected student workspace");
+        };
+        assert!(student_screen.anchor_paint.is_none());
+        assert!(student_screen.control_panel.is_none());
+        assert!(student_screen
+            .traffic_lists
+            .as_ref()
+            .and_then(|lists| lists.arrivals.as_ref())
+            .is_some_and(|arr_list| arr_list.show_altitude));
     }
 }
