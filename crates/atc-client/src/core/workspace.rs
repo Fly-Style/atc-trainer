@@ -165,6 +165,10 @@ pub enum WorkspaceIntent {
         hit_pushback_anchor: Option<usize>,
     },
     CancelPushback,
+    ClickLandingMap {
+        hit_tdz_anchor: Option<usize>,
+    },
+    CancelLanding,
     ToggleRoutePicking,
     UndoRouteAnchor,
     ClearRoute,
@@ -482,6 +486,22 @@ impl WorkspaceState {
             cursor,
             map,
             AnchorFilter::PushbackOnly,
+        )
+    }
+
+    pub(crate) fn tdz_anchor_at(
+        &self,
+        cursor: Point<Pixels>,
+        map: Bounds<Pixels>,
+    ) -> Option<usize> {
+        self.role.instructor()?.interaction.landing_selection()?;
+        let transform = self.camera.layout(self.airport_bounds?, viewport(map));
+        map_anchor_at(
+            airport_anchors(self.airport()),
+            |position| project_map_point(transform, map.origin, position),
+            cursor,
+            map,
+            AnchorFilter::TdzOnly,
         )
     }
 
@@ -1985,6 +2005,7 @@ impl WorkspaceState {
             .selected_aircraft
             .as_ref()
             .and_then(find);
+        let anchors = airport_anchors(airport);
         let interaction = &mut instructor.interaction;
         match intent {
             Intent::SelectAircraft(id) if id.as_ref().is_none_or(|id| find(id).is_some()) => {
@@ -1994,7 +2015,7 @@ impl WorkspaceState {
                 aircraft_id,
                 anchor,
             } => {
-                transition.changed = interaction.cancel_pushback();
+                transition.changed = interaction.cancel_pushback() || interaction.cancel_landing();
                 if let Some(id) = aircraft_id.filter(|id| find(id).is_some()) {
                     interaction.select(Some(id));
                     interaction.menu_anchor = Some(anchor);
@@ -2007,8 +2028,13 @@ impl WorkspaceState {
                 transition.changed = interaction.dismiss_menu();
             }
             Intent::ChooseAircraftMenuAction(action) => {
-                let outcome =
-                    interaction.choose_menu_action(action, selected, in_session, emulated_neighbors);
+                let outcome = interaction.choose_menu_action(
+                    action,
+                    selected,
+                    anchors,
+                    in_session,
+                    emulated_neighbors,
+                );
                 transition.changed = !matches!(outcome, ContextMenuOutcome::Ignored);
                 match outcome {
                     ContextMenuOutcome::DispatchCommand(command) => {
@@ -2023,6 +2049,9 @@ impl WorkspaceState {
                     | ContextMenuOutcome::ModeChanged => {}
                 }
             }
+            Intent::ControlPanelAction(ControlPanelAction::PickLanding(option)) => {
+                transition.changed = interaction.toggle_landing_pick(selected, anchors, option);
+            }
             Intent::ControlPanelAction(action) => {
                 let is_transfer_action = matches!(
                     action,
@@ -2036,6 +2065,7 @@ impl WorkspaceState {
                         control_panel::command_for_action_in_session(
                             aircraft,
                             action,
+                            anchors,
                             emulated_neighbors,
                         )
                     }) {
@@ -2047,11 +2077,9 @@ impl WorkspaceState {
                 if interaction.pushback_selection().is_some() =>
             {
                 transition.changed = true;
-                if let Some((index, anchor)) = hit_anchor.and_then(|index| {
-                    airport_anchors(airport)
-                        .get(index)
-                        .map(|anchor| (index, anchor))
-                }) {
+                if let Some((index, anchor)) = hit_anchor
+                    .and_then(|index| anchors.get(index).map(|anchor| (index, anchor)))
+                {
                     if let Some(command) = interaction.pick_pushback_target(index, anchor) {
                         transition.push(WorkspaceEffect::SendTrainerCommand(Box::new(command)));
                     }
@@ -2063,7 +2091,7 @@ impl WorkspaceState {
                 target_index,
                 heading,
             } if interaction.pushback_target_index() == Some(target_index) => {
-                if let Some(anchor) = airport_anchors(airport).get(target_index) {
+                if let Some(anchor) = anchors.get(target_index) {
                     if let Some(command) = interaction.choose_pushback_heading(anchor, heading) {
                         transition.push(WorkspaceEffect::SendTrainerCommand(Box::new(command)));
                     }
@@ -2083,6 +2111,18 @@ impl WorkspaceState {
                 transition.stop_propagation = outcome.stop_propagation;
             }
             Intent::CancelPushback => transition.changed = interaction.cancel_pushback(),
+            Intent::ClickLandingMap { hit_tdz_anchor } if interaction.picking_landing() => {
+                transition.changed = true;
+                if let Some(command) = hit_tdz_anchor
+                    .and_then(|index| anchors.get(index))
+                    .and_then(|anchor| interaction.pick_landing_target(selected, anchor))
+                {
+                    transition.push(WorkspaceEffect::SendTrainerCommand(Box::new(command)));
+                } else {
+                    interaction.cancel_landing();
+                }
+            }
+            Intent::CancelLanding => transition.changed = interaction.cancel_landing(),
             Intent::ToggleRoutePicking => {
                 transition.changed = interaction.toggle_route_picking(selected);
             }
@@ -2157,6 +2197,7 @@ impl WorkspaceState {
                 let interaction = &mut instructor.interaction;
                 transition.changed = interaction.dismiss_pushback_target()
                     || interaction.cancel_pushback()
+                    || interaction.cancel_landing()
                     || interaction.cancel_route_picking()
                     || interaction.dismiss_menu()
                     || interaction.select(None);

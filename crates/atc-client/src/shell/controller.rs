@@ -111,6 +111,7 @@ impl WorkspaceController {
             UiEvent::CopyAddress => Intent::CopyHostAddress,
             UiEvent::CopyInvitation => Intent::CopyHostJoinString,
             UiEvent::CancelPushback => Intent::CancelPushback,
+            UiEvent::CancelLanding => Intent::CancelLanding,
             UiEvent::ToggleRoutePicking => Intent::ToggleRoutePicking,
             UiEvent::UndoRouteAnchor => Intent::UndoRouteAnchor,
             UiEvent::ClearRoute => Intent::ClearRoute,
@@ -286,6 +287,13 @@ impl WorkspaceController {
             .is_some_and(|role| role.interaction.pushback_selection().is_some())
     }
 
+    fn picking_landing(&self) -> bool {
+        self.state
+            .role()
+            .instructor()
+            .is_some_and(|role| role.interaction.picking_landing())
+    }
+
     fn picking_route(&self) -> bool {
         self.state
             .role()
@@ -301,7 +309,7 @@ impl WorkspaceController {
                 .state
                 .route_anchor_at(position, self.canvas_bounds.get(), AnchorFilter::All)
                 .is_some();
-        if self.picking_pushback() || on_route_anchor {
+        if self.picking_pushback() || self.picking_landing() || on_route_anchor {
             self.map_press = Some(MapPress {
                 start: position,
                 last_pan: None,
@@ -395,6 +403,10 @@ impl WorkspaceController {
                 let intent = if self.picking_pushback() {
                     WorkspaceIntent::ClickPushbackMap {
                         hit_anchor: self.state.pushback_anchor_at(position, map),
+                    }
+                } else if self.picking_landing() {
+                    WorkspaceIntent::ClickLandingMap {
+                        hit_tdz_anchor: self.state.tdz_anchor_at(position, map),
                     }
                 } else if self.picking_route() {
                     WorkspaceIntent::ClickRouteMap {

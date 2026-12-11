@@ -1,11 +1,16 @@
 use super::{
     control_panel::{ground_movement_eligibility, is_pushback_in_progress, TerminalGroundAction},
     role::{InstructorInteraction, InteractionMode},
+    runway_ops::{
+        build_go_around_command, build_reject_takeoff_command, build_takeoff_command,
+        landing_option_menu_label, runway_eligibility, LANDING_OPTIONS,
+    },
 };
+use crate::sector::Anchor;
 use atc_shared::{
     aircraft::{
-        AircraftState, LabelControlState, PendingTransfer, PhysicalAircraftState,
-        StudentAircraftState,
+        AircraftState, LabelControlState, LandingOption, MovementMode, PendingTransfer,
+        PhysicalAircraftState, StudentAircraftState,
     },
     ids::AtcCallsign,
     protocol::TrainerCommand,
@@ -30,6 +35,10 @@ pub enum MenuAction {
     Stop,
     MarkDepReady,
     Shutdown,
+    Takeoff,
+    RejectTakeoff,
+    PickLanding(LandingOption),
+    GoAround,
     ToggleTransferSubmenu,
     InitiateInboundTransfer(AtcCallsign),
     CancelInboundTransfer,
@@ -302,18 +311,163 @@ pub(crate) struct ContextMenuProps {
     pub rows: Vec<InstructorMenuRow>,
 }
 
+fn operational_rows(physical: &PhysicalAircraftState, anchors: &[Anchor]) -> Vec<InstructorMenuRow> {
+    use GroundState::{
+        Arrived, Cleared, DepReady, Flight, New, Pushback, Shutdown, Startup, TaxiIn, TaxiOut,
+    };
+    let eligibility = runway_eligibility(physical, anchors);
+    let mut rows = Vec::with_capacity(6);
+    let push_row = |rows: &mut Vec<InstructorMenuRow>,
+                    label: SharedString,
+                    detail: Option<SharedString>,
+                    tone: InstructorMenuRowTone,
+                    action: Option<MenuAction>| {
+        rows.push(InstructorMenuRow {
+            label,
+            detail,
+            action,
+            tone,
+            indented: false,
+            section_break: false,
+        });
+    };
+
+    match physical.ground_state {
+        New | Cleared | Pushback | Startup | Arrived | TaxiOut | TaxiIn => {
+            for row in menu_rows(physical).into_iter().flatten() {
+                let tone = if row.action.is_some() {
+                    InstructorMenuRowTone::Normal
+                } else {
+                    InstructorMenuRowTone::Muted
+                };
+                push_row(
+                    &mut rows,
+                    SharedString::new_static(row.label),
+                    None,
+                    tone,
+                    row.action,
+                );
+            }
+            if physical.ground_state == Arrived
+                && physical.movement_mode == MovementMode::LandingRoll
+            {
+                push_row(
+                    &mut rows,
+                    SharedString::new_static("Landing roll…"),
+                    None,
+                    InstructorMenuRowTone::Muted,
+                    None,
+                );
+            }
+            if let Some(runway) = eligibility.takeoff_runway {
+                push_row(
+                    &mut rows,
+                    format!("Takeoff (RWY {runway})").into(),
+                    None,
+                    InstructorMenuRowTone::AccentGreen,
+                    Some(MenuAction::Takeoff),
+                );
+            }
+        }
+        DepReady => {
+            if let Some(runway) = eligibility.takeoff_runway {
+                let detail = eligibility
+                    .post_stop_and_go
+                    .then_some(SharedString::new_static("Stop & Go"));
+                push_row(
+                    &mut rows,
+                    format!("Takeoff (RWY {runway})").into(),
+                    detail,
+                    InstructorMenuRowTone::AccentGreen,
+                    Some(MenuAction::Takeoff),
+                );
+            } else if eligibility.can_reject_takeoff {
+                push_row(
+                    &mut rows,
+                    SharedString::new_static("Reject Takeoff"),
+                    None,
+                    InstructorMenuRowTone::AccentAmber,
+                    Some(MenuAction::RejectTakeoff),
+                );
+            } else if physical.movement_mode == MovementMode::LandingRoll {
+                push_row(
+                    &mut rows,
+                    SharedString::new_static("Landing roll…"),
+                    None,
+                    InstructorMenuRowTone::Muted,
+                    None,
+                );
+            } else {
+                push_row(
+                    &mut rows,
+                    SharedString::new_static("Taxi to TORA for takeoff"),
+                    None,
+                    InstructorMenuRowTone::Muted,
+                    None,
+                );
+            }
+        }
+        Flight => {
+            if eligibility.can_land {
+                for option in LANDING_OPTIONS {
+                    let tone = if option == LandingOption::FullStop {
+                        InstructorMenuRowTone::AccentCyan
+                    } else {
+                        InstructorMenuRowTone::Normal
+                    };
+                    push_row(
+                        &mut rows,
+                        SharedString::new_static(landing_option_menu_label(option)),
+                        None,
+                        tone,
+                        Some(MenuAction::PickLanding(option)),
+                    );
+                }
+            } else {
+                push_row(
+                    &mut rows,
+                    SharedString::new_static("No TDZ anchors available"),
+                    None,
+                    InstructorMenuRowTone::Muted,
+                    None,
+                );
+            }
+            if eligibility.can_go_around {
+                push_row(
+                    &mut rows,
+                    SharedString::new_static("Go Around"),
+                    None,
+                    InstructorMenuRowTone::AccentAmber,
+                    Some(MenuAction::GoAround),
+                );
+            }
+        }
+        Shutdown => {
+            push_row(
+                &mut rows,
+                SharedString::new_static("No ground actions available"),
+                None,
+                InstructorMenuRowTone::Muted,
+                None,
+            );
+        }
+    }
+    rows
+}
+
 #[cfg(test)]
 pub(crate) fn context_menu_props(
     interaction: &InstructorInteraction,
     aircraft: &AircraftState,
     map: Bounds<Pixels>,
 ) -> Option<ContextMenuProps> {
-    context_menu_props_for_session(interaction, aircraft, false, &[], &[], map)
+    context_menu_props_for_session(interaction, aircraft, &[], false, &[], &[], map)
 }
 
 pub(crate) fn context_menu_props_for_session(
     interaction: &InstructorInteraction,
     aircraft: &AircraftState,
+    anchors: &[Anchor],
     in_session: bool,
     emulated_neighbors: &[AtcCallsign],
     atc_positions: &[AtcPosition],
@@ -323,7 +477,7 @@ pub(crate) fn context_menu_props_for_session(
     if interaction.selected_aircraft.as_ref() != Some(&aircraft.aircraft_id) {
         return None;
     }
-    let ground_rows = menu_rows(&aircraft.physical);
+    let mut rows = operational_rows(&aircraft.physical, anchors);
     let transfer_rows = if in_session {
         instructor_transfer_rows(
             &aircraft.student,
@@ -335,22 +489,6 @@ pub(crate) fn context_menu_props_for_session(
         Vec::new()
     };
     let has_transfers = !transfer_rows.is_empty();
-    let mut rows = Vec::with_capacity(4 + transfer_rows.len());
-    for row in ground_rows.into_iter().flatten() {
-        let tone = if row.action.is_some() {
-            InstructorMenuRowTone::Normal
-        } else {
-            InstructorMenuRowTone::Muted
-        };
-        rows.push(InstructorMenuRow {
-            label: SharedString::new_static(row.label),
-            detail: None,
-            indented: false,
-            section_break: false,
-            tone,
-            action: row.action,
-        });
-    }
     for (index, mut row) in transfer_rows.into_iter().enumerate() {
         if index == 0 && !rows.is_empty() {
             row.section_break = true;
@@ -405,6 +543,7 @@ impl InstructorInteraction {
         &mut self,
         action: MenuAction,
         aircraft: Option<&AircraftState>,
+        anchors: &[Anchor],
         in_session: bool,
         emulated_neighbors: &[AtcCallsign],
     ) -> ContextMenuOutcome {
@@ -499,6 +638,34 @@ impl InstructorInteraction {
                     TrainerCommand::RejectOutboundTransfer { aircraft_id },
                 );
             }
+            MenuAction::Takeoff => {
+                if let Some(command) = build_takeoff_command(aircraft, anchors) {
+                    self.mode = InteractionMode::Idle;
+                    return ContextMenuOutcome::DispatchCommand(command);
+                }
+                return ContextMenuOutcome::Dismissed;
+            }
+            MenuAction::RejectTakeoff => {
+                if let Some(command) = build_reject_takeoff_command(aircraft) {
+                    self.mode = InteractionMode::Idle;
+                    return ContextMenuOutcome::DispatchCommand(command);
+                }
+                return ContextMenuOutcome::Dismissed;
+            }
+            MenuAction::PickLanding(option) => {
+                if runway_eligibility(&aircraft.physical, anchors).can_land {
+                    self.mode = InteractionMode::PickLanding { option };
+                    return ContextMenuOutcome::ModeChanged;
+                }
+                return ContextMenuOutcome::Dismissed;
+            }
+            MenuAction::GoAround => {
+                if let Some(command) = build_go_around_command(aircraft) {
+                    self.mode = InteractionMode::Idle;
+                    return ContextMenuOutcome::DispatchCommand(command);
+                }
+                return ContextMenuOutcome::Dismissed;
+            }
             MenuAction::ViewFlightPlan => return ContextMenuOutcome::OpenFlightPlan,
             MenuAction::ToggleTransferSubmenu => return ContextMenuOutcome::Dismissed,
             _ => {}
@@ -526,7 +693,11 @@ impl InstructorInteraction {
             MenuAction::Stop => TrainerCommand::StopGroundAircraft { aircraft_id },
             MenuAction::MarkDepReady => TrainerCommand::MarkDepReady { aircraft_id },
             MenuAction::Shutdown => TrainerCommand::MarkShutdown { aircraft_id },
-            MenuAction::ToggleTransferSubmenu
+            MenuAction::Takeoff
+            | MenuAction::RejectTakeoff
+            | MenuAction::PickLanding(_)
+            | MenuAction::GoAround
+            | MenuAction::ToggleTransferSubmenu
             | MenuAction::InitiateInboundTransfer(_)
             | MenuAction::CancelInboundTransfer
             | MenuAction::AcceptOutboundTransfer
@@ -781,6 +952,7 @@ mod tests {
             interaction.choose_menu_action(
                 MenuAction::InitiateInboundTransfer(AtcCallsign::new("UKBB_1_TWR")),
                 Some(&free),
+                &[],
                 true,
                 &one_neighbor,
             ),
@@ -800,6 +972,7 @@ mod tests {
             interaction.choose_menu_action(
                 MenuAction::ToggleTransferSubmenu,
                 Some(&free),
+                &[],
                 true,
                 &two_neighbors,
             ),
@@ -811,6 +984,7 @@ mod tests {
         let props = context_menu_props_for_session(
             &interaction,
             &free,
+            &[],
             true,
             &two_neighbors,
             &catalog,
@@ -837,6 +1011,7 @@ mod tests {
             interaction.choose_menu_action(
                 MenuAction::InitiateInboundTransfer(AtcCallsign::new("UKBV_CTR")),
                 Some(&free),
+                &[],
                 true,
                 &two_neighbors,
             ),
@@ -861,6 +1036,7 @@ mod tests {
             interaction.choose_menu_action(
                 MenuAction::AcceptOutboundTransfer,
                 Some(&outbound),
+                &[],
                 true,
                 &two_neighbors,
             ),
@@ -885,6 +1061,7 @@ mod tests {
             interaction.choose_menu_action(
                 MenuAction::CancelInboundTransfer,
                 Some(&inbound),
+                &[],
                 true,
                 &two_neighbors,
             ),
@@ -903,6 +1080,7 @@ mod tests {
         let fpl_props = context_menu_props_for_session(
             &interaction,
             &assumed,
+            &[],
             true,
             &two_neighbors,
             &catalog,
@@ -917,11 +1095,246 @@ mod tests {
             interaction.choose_menu_action(
                 MenuAction::ViewFlightPlan,
                 Some(&assumed),
+                &[],
                 true,
                 &two_neighbors,
             ),
             ContextMenuOutcome::OpenFlightPlan
         ));
         assert!(interaction.menu_anchor.is_none());
+    }
+
+    #[test]
+    fn tower_context_menu_gates_takeoff_to_tora_or_stop_and_go_and_landing_to_tdz() {
+        use super::{context_menu_props_for_session, ContextMenuOutcome, MenuAction};
+        use crate::{
+            core::role::{InstructorInteraction, InteractionMode},
+            sector::Anchor,
+        };
+        use atc_shared::{
+            aircraft::{
+                AircraftOrigin, AircraftState, FlightPlan, FlightRuleType, LandingOption,
+                RunwayClearance, StudentAircraftState, WakeTurbulenceCategory,
+            },
+            ids::AircraftId,
+            protocol::TrainerCommand,
+            AnchorCapability, AnchorSpeedClass,
+        };
+
+        const TORA: (f64, f64) = (50.326_466_111_1, 30.903_933_333_3);
+        const TDZ: (f64, f64) = (50.328_552_152_8, 30.904_116_805_6);
+        let anchors = vec![
+            Anchor {
+                id: "HOLD-A1".into(),
+                lat_deg: 50.326_0,
+                lon_deg: 30.902_0,
+                position: [0.0, 0.0],
+                speed_class: AnchorSpeedClass::Standard,
+                capabilities: vec![AnchorCapability::Taxi],
+            },
+            Anchor {
+                id: "RWY-36R-TORA".into(),
+                lat_deg: TORA.0,
+                lon_deg: TORA.1,
+                position: [10.0, 10.0],
+                speed_class: AnchorSpeedClass::Main,
+                capabilities: vec![AnchorCapability::Taxi, AnchorCapability::Tora],
+            },
+            Anchor {
+                id: "RWY-36R-TDZ".into(),
+                lat_deg: TDZ.0,
+                lon_deg: TDZ.1,
+                position: [20.0, 20.0],
+                speed_class: AnchorSpeedClass::Main,
+                capabilities: vec![AnchorCapability::Tdz],
+            },
+        ];
+        let map = Bounds::new(point(px(0.), px(0.)), size(px(800.), px(600.)));
+        let make_ac = |state, pos: (f64, f64)| {
+            let mut p = physical(state);
+            (p.lat_deg, p.lon_deg) = pos;
+            AircraftState {
+                aircraft_id: AircraftId::new("ac_twr"),
+                origin: AircraftOrigin::Scenario,
+                callsign: "AUI101".into(),
+                aircraft_type: "A320".into(),
+                wake_turbulence: WakeTurbulenceCategory::Medium,
+                flight_plan: FlightPlan {
+                    flight_rules: FlightRuleType::Ifr,
+                    departure_airfield: "UKBB".into(),
+                    destination_airfield: "EPWA".into(),
+                    alternate_airfield: None,
+                    cruise_altitude_ft: Some(34_000),
+                    route: String::new(),
+                    remarks: String::new(),
+                },
+                physical: p,
+                student: StudentAircraftState::default(),
+                draft_path: None,
+                active_path: None,
+                revision: 1,
+            }
+        };
+
+        let mut interaction = InstructorInteraction {
+            selected_aircraft: Some(AircraftId::new("ac_twr")),
+            menu_anchor: Some(point(px(120.), px(120.))),
+            ..Default::default()
+        };
+
+        // Holding off TORA: no Takeoff row, and attempting Takeoff dismisses cleanly.
+        let off_tora = make_ac(GroundState::DepReady, (50.326_0, 30.902_0));
+        let off_props =
+            context_menu_props_for_session(&interaction, &off_tora, &anchors, true, &[], &[], map)
+                .unwrap();
+        assert!(!off_props
+            .rows
+            .iter()
+            .any(|row| row.action == Some(MenuAction::Takeoff)));
+        assert!(matches!(
+            interaction.choose_menu_action(MenuAction::Takeoff, Some(&off_tora), &anchors, true, &[]),
+            ContextMenuOutcome::Dismissed
+        ));
+
+        // Stationary at TORA: Takeoff row enabled and dispatches TrainerCommand::Takeoff.
+        let at_tora = make_ac(GroundState::DepReady, TORA);
+        interaction.menu_anchor = Some(point(px(120.), px(120.)));
+        let tora_props =
+            context_menu_props_for_session(&interaction, &at_tora, &anchors, true, &[], &[], map)
+                .unwrap();
+        assert!(tora_props
+            .rows
+            .iter()
+            .any(|row| row.label.as_ref() == "Takeoff (RWY 36R)"
+                && row.action == Some(MenuAction::Takeoff)));
+        assert!(matches!(
+            interaction.choose_menu_action(MenuAction::Takeoff, Some(&at_tora), &anchors, true, &[]),
+            ContextMenuOutcome::DispatchCommand(TrainerCommand::Takeoff { aircraft_id })
+                if aircraft_id == at_tora.aircraft_id
+        ));
+
+        // During TakeoffRoll: Reject Takeoff offered and dispatches TriggerRejectedTakeoff.
+        let mut rolling = make_ac(GroundState::DepReady, TORA);
+        rolling.physical.movement_mode = MovementMode::TakeoffRoll;
+        rolling.physical.ground_speed_kt = 65.0;
+        interaction.menu_anchor = Some(point(px(120.), px(120.)));
+        let roll_props =
+            context_menu_props_for_session(&interaction, &rolling, &anchors, true, &[], &[], map)
+                .unwrap();
+        assert!(roll_props
+            .rows
+            .iter()
+            .any(|row| row.action == Some(MenuAction::RejectTakeoff)));
+        assert!(matches!(
+            interaction.choose_menu_action(
+                MenuAction::RejectTakeoff,
+                Some(&rolling),
+                &anchors,
+                true,
+                &[],
+            ),
+            ContextMenuOutcome::DispatchCommand(TrainerCommand::TriggerRejectedTakeoff { .. })
+        ));
+
+        // Airborne with TDZ anchors: all four TDZ landing options shown; Go Around only on active approach.
+        let mut airborne = make_ac(GroundState::Flight, (50.25, 30.91));
+        airborne.physical.movement_mode = MovementMode::Airborne;
+        airborne.physical.ground_speed_kt = 160.0;
+        interaction.menu_anchor = Some(point(px(120.), px(120.)));
+        let flight_props =
+            context_menu_props_for_session(&interaction, &airborne, &anchors, true, &[], &[], map)
+                .unwrap();
+        for option in [
+            LandingOption::FullStop,
+            LandingOption::TouchAndGo,
+            LandingOption::LowPass,
+            LandingOption::StopAndGo,
+        ] {
+            assert!(flight_props
+                .rows
+                .iter()
+                .any(|row| row.action == Some(MenuAction::PickLanding(option))));
+        }
+        assert!(!flight_props
+            .rows
+            .iter()
+            .any(|row| row.action == Some(MenuAction::GoAround)));
+
+        // Choosing Touch & Go enters PickLanding mode.
+        assert!(matches!(
+            interaction.choose_menu_action(
+                MenuAction::PickLanding(LandingOption::TouchAndGo),
+                Some(&airborne),
+                &anchors,
+                true,
+                &[],
+            ),
+            ContextMenuOutcome::ModeChanged
+        ));
+        assert_eq!(
+            interaction.mode,
+            InteractionMode::PickLanding {
+                option: LandingOption::TouchAndGo
+            }
+        );
+
+        // Without TDZ anchors, landing options are omitted.
+        interaction.menu_anchor = Some(point(px(120.), px(120.)));
+        let no_tdz = context_menu_props_for_session(
+            &interaction,
+            &airborne,
+            &anchors[..2],
+            true,
+            &[],
+            &[],
+            map,
+        )
+        .unwrap();
+        assert!(!no_tdz
+            .rows
+            .iter()
+            .any(|row| matches!(row.action, Some(MenuAction::PickLanding(_)))));
+
+        // Active landing clearance enables Go Around.
+        airborne.physical.runway_clearance = Some(RunwayClearance::Landing {
+            runway: "36R".into(),
+            option: LandingOption::FullStop,
+        });
+        let approach_props =
+            context_menu_props_for_session(&interaction, &airborne, &anchors, true, &[], &[], map)
+                .unwrap();
+        assert!(approach_props
+            .rows
+            .iter()
+            .any(|row| row.action == Some(MenuAction::GoAround)));
+        assert!(matches!(
+            interaction.choose_menu_action(
+                MenuAction::GoAround,
+                Some(&airborne),
+                &anchors,
+                true,
+                &[],
+            ),
+            ContextMenuOutcome::DispatchCommand(TrainerCommand::TriggerGoAround { .. })
+        ));
+
+        // Full-stop LandingRoll disables Move until stopped, then enables manual taxi vacate.
+        let mut landed = make_ac(GroundState::Arrived, TDZ);
+        landed.physical.draft_ground_route.push(GroundAnchorId::new("HOLD-A1"));
+        landed.physical.movement_mode = MovementMode::LandingRoll;
+        landed.physical.ground_speed_kt = 45.0;
+        interaction.menu_anchor = Some(point(px(120.), px(120.)));
+        let roll_menu =
+            context_menu_props_for_session(&interaction, &landed, &anchors, true, &[], &[], map)
+                .unwrap();
+        assert!(!roll_menu.rows.iter().any(|row| row.action == Some(MenuAction::Move)));
+        assert!(roll_menu.rows.iter().any(|row| row.label.as_ref() == "Landing roll…"));
+
+        landed.physical.movement_mode = MovementMode::Holding;
+        landed.physical.ground_speed_kt = 0.0;
+        let vacate_menu =
+            context_menu_props_for_session(&interaction, &landed, &anchors, true, &[], &[], map)
+                .unwrap();
+        assert!(vacate_menu.rows.iter().any(|row| row.action == Some(MenuAction::Move)));
     }
 }

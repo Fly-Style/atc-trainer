@@ -234,10 +234,17 @@ impl TrafficRenderItem<'_> {
                 .as_deref()
                 .map(str::trim)
                 .filter(|scratchpad| !scratchpad.is_empty());
-            let third = match scratchpad {
-                Some(scratchpad) => format!("{altitude} · {scratchpad}"),
-                None => altitude,
-            };
+            let badge = transfer_badge_parts(&aircraft.student);
+            let mut third = altitude;
+            if let Some(scratchpad) = scratchpad {
+                third.push_str(" · ");
+                third.push_str(scratchpad);
+            }
+            if let Some((arrow, tag)) = badge {
+                third.push_str(" · ");
+                third.push(arrow);
+                third.push_str(&tag);
+            }
             vec![
                 LabelRow::identity(callsign, " ", wake, "", LabelFont::Primary),
                 LabelRow::plain(format!("{route} {speed:03}"), LabelFont::Secondary),
@@ -1491,6 +1498,79 @@ mod tests {
             .unwrap();
         assert_eq!(label_texts(&item.label(false, 4_000))[1], "— 032");
         assert_eq!(label_texts(&item.label(true, 4_000))[1..], ["— 095", "032"]);
+    }
+
+    #[test]
+    fn tower_map_labels_transition_across_takeoff_landing_go_around_and_preserve_transfers() {
+        let sector = sector_with_stand();
+        let mut aircraft = stand_scenario(&sector);
+        let airport = &sector.airports[0];
+        let tower = AircraftVisibilityPolicy::tower(Some(airport.reference_lon_lat));
+
+        aircraft[0].student.assigned_sid = Some("KEDUB1D".into());
+        aircraft[0].student.assigned_runway = Some("36R".into());
+        aircraft[0].student.scratchpad = Some("RWY36R".into());
+        aircraft[0].student.label_control = LabelControlState::Assumed;
+        aircraft[0].student.pending_transfer = Some(PendingTransfer::Outbound {
+            to_position: AtcCallsign::new("UKBB_APP"),
+        });
+
+        // Ground before takeoff -> Ground surface label with transfer badge.
+        aircraft[0].physical.ground_state = GroundState::DepReady;
+        let ground_item = build_render_items(Some("UKBB"), airport, &aircraft, tower)
+            .next()
+            .unwrap();
+        let ground_expanded = ground_item.label(true, 4_000);
+        assert_eq!(ground_expanded.surface, LabelSurface::Ground);
+        assert!(label_texts(&ground_expanded)[1].contains("→APP"));
+
+        // Airborne climb-out -> Airborne surface label retaining scratchpad and transfer badge.
+        aircraft[0].physical.ground_state = GroundState::Flight;
+        aircraft[0].physical.altitude_ft = 1_500.0;
+        aircraft[0].physical.vertical_speed_fpm = 2_000.0;
+        aircraft[0].physical.ground_speed_kt = 180.0;
+        let climb_item = build_render_items(Some("UKBB"), airport, &aircraft, tower)
+            .next()
+            .unwrap();
+        let climb_expanded = climb_item.label(true, 4_000);
+        assert_eq!(climb_expanded.surface, LabelSurface::Airborne);
+        assert_eq!(
+            label_texts(&climb_expanded),
+            ["AUI101 M", "KEDUB1D 180", "015+ · RWY36R · →APP"]
+        );
+
+        // Approach descent -> Go-around flips trend from '-' to '+' without dropping transfer badge.
+        aircraft[0].student.scratchpad = None;
+        aircraft[0].student.pending_transfer = Some(PendingTransfer::Inbound {
+            from_position: AtcCallsign::new("UKBB_APP"),
+        });
+        aircraft[0].physical.altitude_ft = 1_200.0;
+        aircraft[0].physical.vertical_speed_fpm = -700.0;
+        let descent_item = build_render_items(Some("UKBB"), airport, &aircraft, tower)
+            .next()
+            .unwrap();
+        assert_eq!(
+            label_texts(&descent_item.label(true, 4_000))[2],
+            "012- · ←APP"
+        );
+
+        aircraft[0].physical.vertical_speed_fpm = 1_400.0;
+        let go_around_item = build_render_items(Some("UKBB"), airport, &aircraft, tower)
+            .next()
+            .unwrap();
+        assert_eq!(
+            label_texts(&go_around_item.label(true, 4_000))[2],
+            "012+ · ←APP"
+        );
+
+        // Touchdown -> switches back to Ground surface label cleanly.
+        aircraft[0].physical.ground_state = GroundState::Arrived;
+        aircraft[0].physical.altitude_ft = 0.0;
+        aircraft[0].physical.vertical_speed_fpm = 0.0;
+        let landed_item = build_render_items(Some("UKBB"), airport, &aircraft, tower)
+            .next()
+            .unwrap();
+        assert_eq!(landed_item.label(false, 4_000).surface, LabelSurface::Ground);
     }
 
     #[test]

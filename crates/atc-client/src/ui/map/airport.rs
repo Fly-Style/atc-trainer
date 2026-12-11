@@ -1,4 +1,6 @@
-use super::anchors::{paint_anchors, ANCHOR_DIAMOND_RADIUS, ANCHOR_RADIUS};
+use super::anchors::{
+    paint_anchors, ANCHOR_DIAMOND_RADIUS, ANCHOR_RADIUS, ANCHOR_SQUARE_HALF,
+};
 use crate::{
     core::{
         anchors::{classify_anchor_visual, AnchorMarkerShape, AnchorPaintMode},
@@ -96,6 +98,7 @@ fn paint_labels(
             let radius = match classify_anchor_visual(anchor).shape {
                 AnchorMarkerShape::Circle => ANCHOR_RADIUS,
                 AnchorMarkerShape::Diamond => ANCHOR_DIAMOND_RADIUS,
+                AnchorMarkerShape::Square => ANCHOR_SQUARE_HALF,
             };
             Some(dot_bounds(center, px(radius)))
         })
