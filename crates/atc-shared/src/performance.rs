@@ -43,6 +43,8 @@ pub struct AircraftPerformance {
     pub takeoff_accel_kt_per_sec: f64,
     /// Braking deceleration in the landing roll in knots per second.
     pub rollout_decel_kt_per_sec: f64,
+    /// Certified service ceiling in feet MSL.
+    pub max_altitude_ft: f64,
 }
 
 /// Built-in Airbus A320 performance profile (`M`).
@@ -63,6 +65,7 @@ pub const A320_PERFORMANCE: AircraftPerformance = AircraftPerformance {
     max_turn_rate_deg_per_sec: 3.0,
     takeoff_accel_kt_per_sec: 4.0,
     rollout_decel_kt_per_sec: 3.0,
+    max_altitude_ft: 39_000.0,
 };
 
 /// Built-in Boeing 737-800 performance profile (`M`).
@@ -83,6 +86,7 @@ pub const B737_800_PERFORMANCE: AircraftPerformance = AircraftPerformance {
     max_turn_rate_deg_per_sec: 3.0,
     takeoff_accel_kt_per_sec: 4.0,
     rollout_decel_kt_per_sec: 3.0,
+    max_altitude_ft: 41_000.0,
 };
 
 /// Built-in Cessna 172 Skyhawk performance profile (`L`).
@@ -103,6 +107,7 @@ pub const C172_PERFORMANCE: AircraftPerformance = AircraftPerformance {
     max_turn_rate_deg_per_sec: 3.0,
     takeoff_accel_kt_per_sec: 3.5,
     rollout_decel_kt_per_sec: 4.0,
+    max_altitude_ft: 14_000.0,
 };
 
 /// Built-in Boeing 777-300ER performance profile (`H` / `J` wake fallback).
@@ -123,6 +128,7 @@ pub const B77W_PERFORMANCE: AircraftPerformance = AircraftPerformance {
     max_turn_rate_deg_per_sec: 2.5,
     takeoff_accel_kt_per_sec: 3.5,
     rollout_decel_kt_per_sec: 2.8,
+    max_altitude_ft: 43_000.0,
 };
 
 impl AircraftPerformance {
@@ -142,6 +148,56 @@ impl AircraftPerformance {
     #[must_use]
     pub fn resolve(aircraft_type: &str, wake_turbulence: WakeTurbulenceCategory) -> Self {
         Self::for_model(AircraftModel::resolve(aircraft_type, wake_turbulence))
+    }
+
+    /// Integer `(min_kt, max_kt)` commanded TAS bounds for validation and UI hints.
+    #[must_use]
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "built-in operating speed bounds are positive and well within u16"
+    )]
+    pub fn speed_envelope_kt(self) -> (u16, u16) {
+        (
+            self.min_operating_kt.ceil() as u16,
+            self.max_operating_kt.floor() as u16,
+        )
+    }
+
+    /// Integer service ceiling in feet MSL for altitude validation and UI hints.
+    #[must_use]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "built-in service ceilings are well within i32"
+    )]
+    pub fn max_altitude_i32(self) -> i32 {
+        self.max_altitude_ft.floor() as i32
+    }
+
+    /// Normal phase TAS in knots when no explicit instructor speed restriction is active.
+    ///
+    /// Respects standard 250 kt terminal airspace speed below 10,000 ft for jets and uses
+    /// `initial_climb_kt` during low-altitude climb below 5,000 ft.
+    #[must_use]
+    pub fn normal_airborne_speed_kt(self, altitude_ft: f64, target_altitude_ft: f64) -> f64 {
+        let alt = if altitude_ft.is_finite() {
+            altitude_ft.max(0.0)
+        } else {
+            0.0
+        };
+        let target = if target_altitude_ft.is_finite() {
+            target_altitude_ft.max(0.0)
+        } else {
+            alt
+        };
+        let desired = if target > alt + 100.0 && alt < 5_000.0 {
+            self.initial_climb_kt
+        } else if alt < 10_000.0 {
+            self.cruise_kt.min(250.0)
+        } else {
+            self.cruise_kt
+        };
+        self.clamp_speed_kt(desired)
     }
 
     /// Clamp a requested TAS in knots to `[min_operating_kt, max_operating_kt]`.
@@ -309,5 +365,32 @@ mod tests {
         assert!(slow_turn > 2.5 && slow_turn <= A320_PERFORMANCE.max_turn_rate_deg_per_sec);
         assert!(fast_turn > 1.0 && fast_turn < slow_turn);
         assert!((slow_turn / fast_turn - 2.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn normal_airborne_speed_and_envelopes_reflect_phase_and_altitude() {
+        assert_eq!(A320_PERFORMANCE.speed_envelope_kt(), (125, 470));
+        assert_eq!(B737_800_PERFORMANCE.speed_envelope_kt(), (130, 475));
+        assert_eq!(C172_PERFORMANCE.speed_envelope_kt(), (50, 140));
+        assert_eq!(A320_PERFORMANCE.max_altitude_i32(), 39_000);
+        assert_eq!(C172_PERFORMANCE.max_altitude_i32(), 14_000);
+
+        // Low-altitude climb uses initial_climb_kt; level below FL100 caps jets at 250 kt.
+        assert_eq!(
+            A320_PERFORMANCE.normal_airborne_speed_kt(1_800.0, 3_000.0),
+            A320_PERFORMANCE.initial_climb_kt
+        );
+        assert_eq!(
+            A320_PERFORMANCE.normal_airborne_speed_kt(3_000.0, 3_000.0),
+            250.0
+        );
+        assert_eq!(
+            A320_PERFORMANCE.normal_airborne_speed_kt(12_000.0, 12_000.0),
+            A320_PERFORMANCE.cruise_kt
+        );
+        assert_eq!(
+            C172_PERFORMANCE.normal_airborne_speed_kt(3_000.0, 3_000.0),
+            C172_PERFORMANCE.cruise_kt
+        );
     }
 }

@@ -13,6 +13,11 @@ use super::{
         build_go_around_command, build_reject_takeoff_command, build_takeoff_command,
         landing_option_menu_label, landing_option_short_label, runway_eligibility, LANDING_OPTIONS,
     },
+    vectoring::{
+        altitude_presets_ft, build_assign_altitude_command, build_assign_speed_command,
+        format_altitude_label, is_vectorable_ifr, speed_presets_kt, AirborneMenuSubmenu,
+        VectorTrigger,
+    },
 };
 use crate::sector::Anchor;
 use atc_shared::{
@@ -50,6 +55,10 @@ pub enum MenuAction {
     PickLanding(LandingOption),
     PatternLand(LandingOption),
     GoAround,
+    StartVectorHeading,
+    ToggleAirborneSubmenu(AirborneMenuSubmenu),
+    AssignAltitude(i32),
+    AssignSpeed(Option<u16>),
     TogglePatternSubmenu,
     JoinTrafficPattern {
         runway: String,
@@ -98,6 +107,7 @@ pub enum InstructorMenuRowTone {
     Normal,
     AccentGreen,
     AccentAmber,
+    AccentOrange,
     AccentCyan,
     Muted,
 }
@@ -354,11 +364,14 @@ fn direction_detail(direction: PatternDirection, altitude_ft: f32) -> SharedStri
 }
 
 fn operational_rows(
-    physical: &PhysicalAircraftState,
+    aircraft: &AircraftState,
     anchors: &[Anchor],
     pattern_ctx: PatternContext<'_>,
     pattern_submenu_open: bool,
+    airborne_submenu: Option<AirborneMenuSubmenu>,
+    transition_altitude_ft: i32,
 ) -> Vec<InstructorMenuRow> {
+    let physical = &aircraft.physical;
     use GroundState::{
         Arrived, Cleared, DepReady, Flight, New, Pushback, Shutdown, Startup, TaxiIn, TaxiOut,
     };
@@ -606,30 +619,111 @@ fn operational_rows(
                         Some(MenuAction::GoAround),
                     );
                 }
-            } else {
+                } else {
+                if is_vectorable_ifr(aircraft) {
+                    push_row(
+                        &mut rows,
+                        SharedString::new_static("Vector Heading…"),
+                        Some(SharedString::new_static("Ctrl")),
+                        InstructorMenuRowTone::AccentOrange,
+                        Some(MenuAction::StartVectorHeading),
+                    );
+                    let targets = physical.airborne_targets;
+                    let alt_detail = targets
+                        .and_then(|t| t.altitude_ft)
+                        .map(|alt| format_altitude_label(alt, transition_altitude_ft));
+                    let alt_open = airborne_submenu == Some(AirborneMenuSubmenu::Altitude);
+                    push_row(
+                        &mut rows,
+                        SharedString::new_static(if alt_open {
+                            "Altitude ▾"
+                        } else {
+                            "Altitude ▸"
+                        }),
+                        alt_detail,
+                        InstructorMenuRowTone::Normal,
+                        Some(MenuAction::ToggleAirborneSubmenu(
+                            AirborneMenuSubmenu::Altitude,
+                        )),
+                    );
+                    if alt_open {
+                        for alt_ft in altitude_presets_ft(aircraft) {
+                            rows.push(InstructorMenuRow {
+                                label: format_altitude_label(alt_ft, transition_altitude_ft),
+                                detail: None,
+                                action: Some(MenuAction::AssignAltitude(alt_ft)),
+                                tone: InstructorMenuRowTone::Normal,
+                                indented: true,
+                                section_break: false,
+                            });
+                        }
+                    }
+
+                    let spd_detail = Some(
+                        targets
+                            .and_then(|t| t.speed_kt)
+                            .map_or_else(
+                                || SharedString::new_static("Normal"),
+                                |spd| format!("{spd} kt").into(),
+                            ),
+                    );
+                    let spd_open = airborne_submenu == Some(AirborneMenuSubmenu::Speed);
+                    push_row(
+                        &mut rows,
+                        SharedString::new_static(if spd_open { "Speed ▾" } else { "Speed ▸" }),
+                        spd_detail,
+                        InstructorMenuRowTone::Normal,
+                        Some(MenuAction::ToggleAirborneSubmenu(
+                            AirborneMenuSubmenu::Speed,
+                        )),
+                    );
+                    if spd_open {
+                        for spd_kt in speed_presets_kt(aircraft) {
+                            rows.push(InstructorMenuRow {
+                                label: format!("{spd_kt} kt").into(),
+                                detail: None,
+                                action: Some(MenuAction::AssignSpeed(Some(spd_kt))),
+                                tone: InstructorMenuRowTone::Normal,
+                                indented: true,
+                                section_break: false,
+                            });
+                        }
+                        rows.push(InstructorMenuRow {
+                            label: SharedString::new_static("Resume Normal"),
+                            detail: None,
+                            action: Some(MenuAction::AssignSpeed(None)),
+                            tone: InstructorMenuRowTone::AccentCyan,
+                            indented: true,
+                            section_break: false,
+                        });
+                    }
+                }
+                let landing_break = !rows.is_empty();
                 if eligibility.can_land {
-                    for option in LANDING_OPTIONS {
+                    for (index, option) in LANDING_OPTIONS.into_iter().enumerate() {
                         let tone = if option == LandingOption::FullStop {
                             InstructorMenuRowTone::AccentCyan
                         } else {
                             InstructorMenuRowTone::Normal
                         };
-                        push_row(
-                            &mut rows,
-                            SharedString::new_static(landing_option_menu_label(option)),
-                            None,
+                        rows.push(InstructorMenuRow {
+                            label: SharedString::new_static(landing_option_menu_label(option)),
+                            detail: None,
+                            action: Some(MenuAction::PickLanding(option)),
                             tone,
-                            Some(MenuAction::PickLanding(option)),
-                        );
+                            indented: false,
+                            section_break: index == 0 && landing_break,
+                        });
                     }
                 } else {
-                    push_row(
-                        &mut rows,
-                        SharedString::new_static("No TDZ anchors available"),
-                        None,
-                        InstructorMenuRowTone::Muted,
-                        None,
-                    );
+                    rows.push(InstructorMenuRow {
+                        label: SharedString::new_static("No TDZ anchors available"),
+                        detail: None,
+                        action: None,
+                        tone: InstructorMenuRowTone::Muted,
+                        indented: false,
+                        section_break: landing_break,
+                    });
                 }
                 if eligibility.can_go_around {
                     push_row(
@@ -744,6 +838,7 @@ pub(crate) fn context_menu_props(
         false,
         &[],
         &[],
+        atc_shared::session::DEFAULT_TRANSITION_ALTITUDE_FT,
         map,
     )
 }
@@ -766,6 +861,7 @@ pub(crate) fn context_menu_props_for_session(
         in_session,
         emulated_neighbors,
         atc_positions,
+        atc_shared::session::DEFAULT_TRANSITION_ALTITUDE_FT,
         map,
     )
 }
@@ -782,6 +878,7 @@ pub(crate) fn context_menu_props_with_patterns(
     in_session: bool,
     emulated_neighbors: &[AtcCallsign],
     atc_positions: &[AtcPosition],
+    transition_altitude_ft: i32,
     map: Bounds<Pixels>,
 ) -> Option<ContextMenuProps> {
     let cursor = interaction.menu_anchor?;
@@ -789,10 +886,12 @@ pub(crate) fn context_menu_props_with_patterns(
         return None;
     }
     let mut rows = operational_rows(
-        &aircraft.physical,
+        aircraft,
         anchors,
         pattern_ctx,
         interaction.pattern_submenu_open,
+        interaction.airborne_submenu,
+        transition_altitude_ft,
     );
     let transfer_rows = if in_session {
         instructor_transfer_rows(
@@ -900,6 +999,7 @@ impl InstructorInteraction {
                 self.transfer_submenu_open = !self.transfer_submenu_open;
                 if self.transfer_submenu_open {
                     self.pattern_submenu_open = false;
+                    self.airborne_submenu = None;
                 }
                 return ContextMenuOutcome::SubmenuToggled;
             }
@@ -915,10 +1015,28 @@ impl InstructorInteraction {
                 self.pattern_submenu_open = !self.pattern_submenu_open;
                 if self.pattern_submenu_open {
                     self.transfer_submenu_open = false;
+                    self.airborne_submenu = None;
                 }
                 return ContextMenuOutcome::SubmenuToggled;
             }
             self.pattern_submenu_open = false;
+            return ContextMenuOutcome::Dismissed;
+        }
+
+        if let MenuAction::ToggleAirborneSubmenu(submenu) = action {
+            if is_vectorable_ifr(aircraft) {
+                self.airborne_submenu = if self.airborne_submenu == Some(submenu) {
+                    None
+                } else {
+                    Some(submenu)
+                };
+                if self.airborne_submenu.is_some() {
+                    self.transfer_submenu_open = false;
+                    self.pattern_submenu_open = false;
+                }
+                return ContextMenuOutcome::SubmenuToggled;
+            }
+            self.airborne_submenu = None;
             return ContextMenuOutcome::Dismissed;
         }
 
@@ -1036,6 +1154,30 @@ impl InstructorInteraction {
                 }
                 return ContextMenuOutcome::Dismissed;
             }
+            MenuAction::StartVectorHeading => {
+                if is_vectorable_ifr(aircraft) {
+                    self.mode = InteractionMode::VectorHeading {
+                        trigger: VectorTrigger::Manual,
+                    };
+                    return ContextMenuOutcome::ModeChanged;
+                }
+                return ContextMenuOutcome::Dismissed;
+            }
+            MenuAction::AssignAltitude(altitude_ft) => {
+                if let Some(command) = build_assign_altitude_command(aircraft, altitude_ft) {
+                    self.mode = InteractionMode::Idle;
+                    return ContextMenuOutcome::DispatchCommand(command);
+                }
+                return ContextMenuOutcome::Dismissed;
+            }
+            MenuAction::AssignSpeed(speed_kt) => {
+                if let Some(command) = build_assign_speed_command(aircraft, speed_kt) {
+                    self.mode = InteractionMode::Idle;
+                    return ContextMenuOutcome::DispatchCommand(command);
+                }
+                return ContextMenuOutcome::Dismissed;
+            }
+            MenuAction::ToggleAirborneSubmenu(_) => return ContextMenuOutcome::Dismissed,
             MenuAction::JoinTrafficPattern {
                 runway,
                 direction,
@@ -1134,6 +1276,10 @@ impl InstructorInteraction {
             | MenuAction::PickLanding(_)
             | MenuAction::PatternLand(_)
             | MenuAction::GoAround
+            | MenuAction::StartVectorHeading
+            | MenuAction::ToggleAirborneSubmenu(_)
+            | MenuAction::AssignAltitude(_)
+            | MenuAction::AssignSpeed(_)
             | MenuAction::TogglePatternSubmenu
             | MenuAction::JoinTrafficPattern { .. }
             | MenuAction::ExtendUpwind
@@ -1184,6 +1330,7 @@ mod tests {
             auto_stopped_for_occupancy: false,
             runway_clearance: None,
             traffic_pattern: None,
+            airborne_targets: None,
         }
     }
 
@@ -1782,5 +1929,115 @@ mod tests {
             context_menu_props_for_session(&interaction, &landed, &anchors, true, &[], &[], map)
                 .unwrap();
         assert!(vacate_menu.rows.iter().any(|row| row.action == Some(MenuAction::Move)));
+    }
+
+    #[test]
+    fn airborne_ifr_context_menu_starts_with_vector_heading_and_hides_for_vfr() {
+        use super::{
+            context_menu_props, ContextMenuOutcome, InstructorInteraction, InstructorMenuRowTone,
+            InteractionMode, MenuAction,
+        };
+        use crate::core::vectoring::{AirborneMenuSubmenu, VectorTrigger};
+        use atc_shared::aircraft::{
+            AircraftOrigin, AircraftState, FlightPlan, FlightRuleType, StudentAircraftState,
+            WakeTurbulenceCategory,
+        };
+        use atc_shared::ids::AircraftId;
+
+        let map = Bounds::new(point(px(0.), px(0.)), size(px(1000.), px(700.)));
+        let mut phys = physical(GroundState::Flight);
+        phys.movement_mode = MovementMode::Airborne;
+        phys.altitude_ft = 2_500.0;
+        phys.ground_speed_kt = 180.0;
+        let ifr = AircraftState {
+            aircraft_id: AircraftId::new("ac_ifr"),
+            origin: AircraftOrigin::Scenario,
+            callsign: "AUI101".into(),
+            aircraft_type: "B738".into(),
+            wake_turbulence: WakeTurbulenceCategory::Medium,
+            flight_plan: FlightPlan {
+                flight_rules: FlightRuleType::Ifr,
+                departure_airfield: "UKBB".into(),
+                destination_airfield: "UKLL".into(),
+                alternate_airfield: None,
+                cruise_altitude_ft: Some(12_000),
+                route: String::new(),
+                remarks: String::new(),
+            },
+            physical: phys,
+            student: StudentAircraftState::default(),
+            draft_path: None,
+            active_path: None,
+            revision: 1,
+        };
+
+        let mut interaction = InstructorInteraction {
+            selected_aircraft: Some(ifr.aircraft_id.clone()),
+            menu_anchor: Some(point(px(140.), px(140.))),
+            ..Default::default()
+        };
+        let props = context_menu_props(&interaction, &ifr, map).unwrap();
+        // Upper (first) menu row must be Vector Heading… with Ctrl hint and orange accent.
+        assert_eq!(props.rows[0].label.as_ref(), "Vector Heading…");
+        assert_eq!(props.rows[0].detail.as_ref().map(AsRef::as_ref), Some("Ctrl"));
+        assert_eq!(props.rows[0].tone, InstructorMenuRowTone::AccentOrange);
+        assert_eq!(props.rows[0].action, Some(MenuAction::StartVectorHeading));
+        assert!(props.rows.iter().any(|r| {
+            r.action == Some(MenuAction::ToggleAirborneSubmenu(AirborneMenuSubmenu::Altitude))
+        }));
+        assert!(props.rows.iter().any(|r| {
+            r.action == Some(MenuAction::ToggleAirborneSubmenu(AirborneMenuSubmenu::Speed))
+        }));
+
+        // Expanding Altitude submenu reveals preset rows and dispatches AssignAltitude.
+        assert!(matches!(
+            interaction.choose_menu_action(
+                MenuAction::ToggleAirborneSubmenu(AirborneMenuSubmenu::Altitude),
+                Some(&ifr),
+                &[],
+                true,
+                &[],
+            ),
+            ContextMenuOutcome::SubmenuToggled
+        ));
+        let expanded = context_menu_props(&interaction, &ifr, map).unwrap();
+        assert!(expanded
+            .rows
+            .iter()
+            .any(|r| r.indented && r.action == Some(MenuAction::AssignAltitude(3_000))));
+
+        // Clicking Vector Heading… enters Manual vectoring mode.
+        assert!(matches!(
+            interaction.choose_menu_action(
+                MenuAction::StartVectorHeading,
+                Some(&ifr),
+                &[],
+                true,
+                &[],
+            ),
+            ContextMenuOutcome::ModeChanged
+        ));
+        assert_eq!(
+            interaction.mode,
+            InteractionMode::VectorHeading {
+                trigger: VectorTrigger::Manual
+            }
+        );
+
+        // VFR airborne aircraft must never show vectoring, altitude, or speed menu rows.
+        let mut vfr = ifr.clone();
+        vfr.flight_plan.flight_rules = FlightRuleType::Vfr;
+        interaction.mode = InteractionMode::Idle;
+        interaction.menu_anchor = Some(point(px(140.), px(140.)));
+        let vfr_props = context_menu_props(&interaction, &vfr, map).unwrap();
+        assert!(!vfr_props.rows.iter().any(|r| matches!(
+            r.action,
+            Some(
+                MenuAction::StartVectorHeading
+                    | MenuAction::ToggleAirborneSubmenu(_)
+                    | MenuAction::AssignAltitude(_)
+                    | MenuAction::AssignSpeed(_)
+            )
+        )));
     }
 }

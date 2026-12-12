@@ -1,7 +1,7 @@
 use std::{path::PathBuf, sync::Arc};
 
 use atc_shared::{
-    aircraft::{AircraftState, LandingOption},
+    aircraft::{AircraftState, LandingOption, TurnDirection},
     ground::GroundState,
     ids::{AircraftId, AtcCallsign, SessionId},
     pattern::PatternDirection,
@@ -15,6 +15,7 @@ use super::{
     pushback::PushbackTarget,
     route::PendingRouteEdit,
     runways::ActiveRunways,
+    vectoring::{is_vectorable_ifr, AirborneEditField, AirborneMenuSubmenu, VectorTrigger},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -243,6 +244,9 @@ pub enum InteractionMode {
     PickLanding {
         option: LandingOption,
     },
+    VectorHeading {
+        trigger: VectorTrigger,
+    },
 }
 
 impl InteractionMode {
@@ -250,6 +254,14 @@ impl InteractionMode {
         Self::PickPushback {
             with_startup,
             target: None,
+        }
+    }
+
+    #[must_use]
+    pub(crate) const fn vector_trigger(&self) -> Option<VectorTrigger> {
+        match self {
+            Self::VectorHeading { trigger } => Some(*trigger),
+            _ => None,
         }
     }
 }
@@ -261,16 +273,27 @@ pub struct InstructorInteraction {
     pub menu_anchor: Option<Point<Pixels>>,
     pub transfer_submenu_open: bool,
     pub pattern_submenu_open: bool,
+    pub airborne_submenu: Option<AirborneMenuSubmenu>,
     pub pattern_join_runway: Option<String>,
     pub pattern_join_direction: Option<PatternDirection>,
+    pub vector_turn_direction: TurnDirection,
+    pub vector_cursor: Option<Point<Pixels>>,
+    pub airborne_editor: Option<AirborneEditField>,
+    pub airborne_edit_hint: Option<SharedString>,
     pub(crate) pending_route: Option<PendingRouteEdit>,
 }
 
 impl InstructorInteraction {
+    #[must_use]
+    pub(crate) const fn vector_trigger(&self) -> Option<VectorTrigger> {
+        self.mode.vector_trigger()
+    }
+
     pub(crate) const fn dismiss_menu(&mut self) -> bool {
         let changed = self.menu_anchor.take().is_some()
             || self.transfer_submenu_open
-            || self.pattern_submenu_open;
+            || self.pattern_submenu_open
+            || self.airborne_submenu.take().is_some();
         self.transfer_submenu_open = false;
         self.pattern_submenu_open = false;
         changed
@@ -285,24 +308,34 @@ impl InstructorInteraction {
             || self.menu_anchor.is_some()
             || self.transfer_submenu_open
             || self.pattern_submenu_open
+            || self.airborne_submenu.is_some()
             || self.pattern_join_runway.is_some()
             || self.pattern_join_direction.is_some()
+            || self.airborne_editor.is_some()
+            || self.airborne_edit_hint.is_some()
             || self.pending_route.is_some();
+        let cursor = self.vector_cursor;
         *self = Self {
             selected_aircraft: aircraft,
+            vector_cursor: cursor,
             ..Self::default()
         };
         changed
     }
 
-    pub(crate) fn retain_selection(&mut self, aircraft: &[AircraftState]) {
+    pub(crate) fn retain_selection(&mut self, aircraft: &[AircraftState]) -> bool {
         let Some(selected_id) = self.selected_aircraft.as_ref() else {
             self.pending_route = None;
-            return;
+            return false;
         };
         let Some(selected) = aircraft.iter().find(|entry| &entry.aircraft_id == selected_id) else {
-            *self = Self::default();
-            return;
+            let had_editor = self.airborne_editor.is_some();
+            let cursor = self.vector_cursor;
+            *self = Self {
+                vector_cursor: cursor,
+                ..Self::default()
+            };
+            return had_editor;
         };
         if !super::route::can_edit_ground_route(selected.physical.ground_state) {
             self.pending_route = None;
@@ -319,6 +352,17 @@ impl InstructorInteraction {
         if landing_blocked && matches!(self.mode, InteractionMode::PickLanding { .. }) {
             self.mode = InteractionMode::Idle;
         }
+        if !is_vectorable_ifr(selected) {
+            if matches!(self.mode, InteractionMode::VectorHeading { .. }) {
+                self.mode = InteractionMode::Idle;
+            }
+            self.airborne_submenu = None;
+            if self.airborne_editor.take().is_some() {
+                self.airborne_edit_hint = None;
+                return true;
+            }
+        }
+        false
     }
 }
 

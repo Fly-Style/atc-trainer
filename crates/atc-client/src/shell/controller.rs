@@ -3,10 +3,10 @@ use std::{
     rc::Rc,
 };
 
-use atc_shared::ids::AircraftId;
+use atc_shared::{aircraft::TurnDirection, ids::AircraftId};
 use gpui::{
-    div, prelude::*, rgb, Bounds, Context, Entity, FocusHandle, KeyDownEvent, MouseButton, Pixels,
-    Point, ScrollHandle, Subscription, Task, Window,
+    div, prelude::*, rgb, Bounds, Context, Entity, FocusHandle, KeyDownEvent,
+    ModifiersChangedEvent, MouseButton, Pixels, Point, ScrollHandle, Subscription, Task, Window,
 };
 
 use crate::{
@@ -41,6 +41,7 @@ pub(super) struct WorkspaceController {
     pub(super) join_inputs: Option<JoinFormInputs>,
     pub(super) list_cell_input: Option<Entity<TextInput>>,
     pub(super) atc_filter_input: Option<(Entity<TextInput>, Subscription)>,
+    pub(super) airborne_input: Option<Entity<TextInput>>,
     canvas_bounds: Rc<Cell<Bounds<Pixels>>>,
     pub(super) traffic_layout: Rc<RefCell<TrafficLayout>>,
     map_press: Option<MapPress>,
@@ -66,6 +67,7 @@ impl WorkspaceController {
             join_inputs: None,
             list_cell_input: None,
             atc_filter_input: None,
+            airborne_input: None,
             canvas_bounds: Rc::default(),
             traffic_layout: Rc::default(),
             map_press: None,
@@ -112,11 +114,27 @@ impl WorkspaceController {
             UiEvent::CopyInvitation => Intent::CopyHostJoinString,
             UiEvent::CancelPushback => Intent::CancelPushback,
             UiEvent::CancelLanding => Intent::CancelLanding,
+            UiEvent::CancelVectoring => Intent::CancelVectoring,
+            UiEvent::SubmitAirborneInput => {
+                self.submit_airborne_input(Some(window), cx);
+                return;
+            }
             UiEvent::ToggleRoutePicking => Intent::ToggleRoutePicking,
             UiEvent::UndoRouteAnchor => Intent::UndoRouteAnchor,
             UiEvent::ClearRoute => Intent::ClearRoute,
             UiEvent::CloseControlPanel => Intent::SelectAircraft(None),
-            UiEvent::ControlPanelAction(action) => Intent::ControlPanelAction(action),
+            UiEvent::ControlPanelAction(action) => {
+                if self.state.has_vectorable_selection() {
+                    self.dispatch(
+                        WorkspaceIntent::UpdateVectorCursor {
+                            cursor: Some(window.mouse_position()),
+                        },
+                        Some(window),
+                        cx,
+                    );
+                }
+                Intent::ControlPanelAction(action)
+            }
             UiEvent::ToggleAtcNeighbors => Intent::ToggleAtcNeighbors,
             UiEvent::DismissAtcNeighbors => Intent::DismissAtcNeighbors,
             UiEvent::ToggleEmulatedNeighbor(callsign) => Intent::ToggleEmulatedNeighbor(callsign),
@@ -172,7 +190,18 @@ impl WorkspaceController {
             }
             UiEvent::ClearListCellValue => Intent::ClearListCellValue,
             UiEvent::DismissAircraftMenu => Intent::DismissAircraftMenu,
-            UiEvent::ChooseAircraftMenuAction(action) => Intent::ChooseAircraftMenuAction(action),
+            UiEvent::ChooseAircraftMenuAction(action) => {
+                if self.state.has_vectorable_selection() {
+                    self.dispatch(
+                        WorkspaceIntent::UpdateVectorCursor {
+                            cursor: Some(window.mouse_position()),
+                        },
+                        Some(window),
+                        cx,
+                    );
+                }
+                Intent::ChooseAircraftMenuAction(action)
+            }
             UiEvent::ChooseStudentMenuAction(action) => Intent::ChooseStudentMenuAction(action),
             UiEvent::ChoosePushbackHeading {
                 target_index,
@@ -202,7 +231,35 @@ impl WorkspaceController {
             UiEvent::MapMouseDown {
                 position,
                 button: MouseButton::Right,
+                control_pressed,
             } => {
+                // On macOS, AppKit converts Ctrl+Left-click into MouseButton::Right (and may clear
+                // modifiers.control on the synthesized event). Whenever Ctrl-hold vectoring is
+                // active or Ctrl is held, commit the heading vector instead of cancelling/opening menu.
+                let commit_vector = self.state.is_ctrl_hold_vectoring()
+                    || ((control_pressed || window.modifiers().control)
+                        && (self.state.is_vectoring() || self.state.has_vectorable_selection()));
+                if commit_vector {
+                    if !self.state.is_vectoring() {
+                        self.dispatch(
+                            WorkspaceIntent::ControlKeyChanged {
+                                pressed: true,
+                                cursor: Some(position),
+                            },
+                            Some(window),
+                            cx,
+                        );
+                    }
+                    self.dispatch(
+                        WorkspaceIntent::ClickVectorMap {
+                            cursor: position,
+                            map_bounds: map,
+                        },
+                        Some(window),
+                        cx,
+                    );
+                    return;
+                }
                 let aircraft_id =
                     self.traffic_layout
                         .borrow()
@@ -216,12 +273,20 @@ impl WorkspaceController {
                     anchor: position,
                 }
             }
-            UiEvent::MapMouseDown { position, .. } => {
-                self.mouse_down_left(position, window);
+            UiEvent::MapMouseDown {
+                position,
+                control_pressed,
+                ..
+            } => {
+                self.mouse_down_left(position, control_pressed, window, cx);
                 return;
             }
-            UiEvent::MapMouseMove { position, dragging } => {
-                self.mouse_move(position, dragging, cx);
+            UiEvent::MapMouseMove {
+                position,
+                dragging,
+                control_pressed,
+            } => {
+                self.mouse_move(position, dragging, control_pressed, window, cx);
                 return;
             }
             UiEvent::MapMouseUp { position } => {
@@ -235,6 +300,18 @@ impl WorkspaceController {
             UiEvent::MapHoverChanged { hovered } => {
                 if !hovered {
                     self.traffic_layout.borrow_mut().update_hover(None);
+                    // Only clear the vector cursor when the pointer actually leaves the map bounds,
+                    // not when hovering an occluded child overlay (context menu / control panel).
+                    if !map.contains(&window.mouse_position())
+                        && (self.state.is_vectoring() || self.state.has_vectorable_selection())
+                    {
+                        self.dispatch(
+                            WorkspaceIntent::UpdateVectorCursor { cursor: None },
+                            Some(window),
+                            cx,
+                        );
+                        return;
+                    }
                 }
                 cx.notify();
                 return;
@@ -253,6 +330,18 @@ impl WorkspaceController {
             }
         };
         self.dispatch(intent, Some(window), cx);
+    }
+
+    pub(super) fn submit_airborne_input(
+        &mut self,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(input) = &self.airborne_input else {
+            return;
+        };
+        let value = input.read(cx).value().to_owned();
+        self.dispatch(WorkspaceIntent::SubmitAirborneInput(value), window, cx);
     }
 
     pub(super) fn submit_list_cell_input(
@@ -303,9 +392,36 @@ impl WorkspaceController {
             .is_some_and(|role| role.interaction.picking_route())
     }
 
-    fn mouse_down_left(&mut self, position: Point<Pixels>, window: &mut Window) {
+    fn mouse_down_left(
+        &mut self,
+        position: Point<Pixels>,
+        control_pressed: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.focus.focus(window);
         self.cancel_map_press();
+        if control_pressed && !self.state.is_vectoring() && self.state.has_vectorable_selection() {
+            self.dispatch(
+                WorkspaceIntent::ControlKeyChanged {
+                    pressed: true,
+                    cursor: Some(position),
+                },
+                Some(window),
+                cx,
+            );
+        }
+        if self.state.is_vectoring() {
+            self.dispatch(
+                WorkspaceIntent::ClickVectorMap {
+                    cursor: position,
+                    map_bounds: self.canvas_bounds.get(),
+                },
+                Some(window),
+                cx,
+            );
+            return;
+        }
         let on_route_anchor = self.picking_route()
             && self
                 .state
@@ -344,9 +460,45 @@ impl WorkspaceController {
         }
     }
 
-    fn mouse_move(&mut self, position: Point<Pixels>, dragging: bool, cx: &mut Context<Self>) {
+    fn mouse_move(
+        &mut self,
+        position: Point<Pixels>,
+        dragging: bool,
+        control_pressed: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !dragging {
             self.cancel_map_press();
+            if self.state.is_vectoring() || self.state.has_vectorable_selection() {
+                if control_pressed && !self.state.is_vectoring() {
+                    self.dispatch(
+                        WorkspaceIntent::ControlKeyChanged {
+                            pressed: true,
+                            cursor: Some(position),
+                        },
+                        Some(window),
+                        cx,
+                    );
+                } else if !control_pressed && self.state.is_ctrl_hold_vectoring() {
+                    self.dispatch(
+                        WorkspaceIntent::ControlKeyChanged {
+                            pressed: false,
+                            cursor: Some(position),
+                        },
+                        Some(window),
+                        cx,
+                    );
+                } else {
+                    self.dispatch(
+                        WorkspaceIntent::UpdateVectorCursor {
+                            cursor: Some(position),
+                        },
+                        Some(window),
+                        cx,
+                    );
+                }
+            }
             let hover_changed = self
                 .traffic_layout
                 .borrow_mut()
@@ -432,8 +584,49 @@ impl WorkspaceController {
         self.map_press = None;
     }
 
+    fn modifiers_changed(
+        &mut self,
+        event: &ModifiersChangedEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.state.is_vectoring() || self.state.has_vectorable_selection() {
+            self.dispatch(
+                WorkspaceIntent::ControlKeyChanged {
+                    pressed: event.modifiers.control,
+                    cursor: Some(window.mouse_position()),
+                },
+                Some(window),
+                cx,
+            );
+        }
+    }
+
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
+        if self.state.is_vectoring()
+            && self.airborne_input.is_none()
+            && !key.modifiers.platform
+            && !key.modifiers.alt
+        {
+            let turn = match key.key.as_str() {
+                "l" => Some(TurnDirection::Left),
+                "r" => Some(TurnDirection::Right),
+                "a" => Some(TurnDirection::Shortest),
+                _ => None,
+            };
+            if let Some(direction) = turn {
+                self.dispatch(
+                    WorkspaceIntent::Key(
+                        KeyCommand::VectorTurn(direction),
+                        self.canvas_bounds.get(),
+                    ),
+                    Some(window),
+                    cx,
+                );
+                return;
+            }
+        }
         let command = match key.key.as_str() {
             "enter" => KeyCommand::Enter,
             "escape" => KeyCommand::Escape,
@@ -472,6 +665,7 @@ impl Render for WorkspaceController {
         });
         let root = div()
             .track_focus(&self.focus)
+            .on_modifiers_changed(cx.listener(Self::modifiers_changed))
             .on_key_down(cx.listener(Self::key_down))
             .on_action(cx.listener(|controller, _: &OpenSector, window, cx| {
                 controller.dispatch(WorkspaceIntent::OpenSectorRequested, Some(window), cx);
@@ -504,6 +698,7 @@ impl Render for WorkspaceController {
                 join_inputs: self.join_inputs.as_ref(),
                 list_cell_input: self.list_cell_input.as_ref(),
                 atc_filter_input: self.atc_filter_input.as_ref().map(|(input, _)| input),
+                airborne_input: self.airborne_input.as_ref(),
                 canvas_bounds: Rc::clone(&self.canvas_bounds),
                 traffic_layout: Rc::clone(&self.traffic_layout),
                 owner: cx.entity_id(),

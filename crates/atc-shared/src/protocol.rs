@@ -1,6 +1,6 @@
 use crate::aircraft::{
     AircraftState, FlightPath, FlightPlan, LandingOption, MovementMode, SquawkMode, StudentStatus,
-    WakeTurbulenceCategory,
+    TurnDirection, WakeTurbulenceCategory,
 };
 use crate::ground::{deserialize_facing_deg, GroundAnchor};
 use crate::ids::{
@@ -319,6 +319,26 @@ pub enum TrainerCommand {
     },
     TriggerRejectedTakeoff {
         aircraft_id: AircraftId,
+    },
+    /// Assign a target heading (`1..=360`, with `0` normalized to `360`) and turn direction to an
+    /// airborne IFR aircraft.
+    AssignHeading {
+        aircraft_id: AircraftId,
+        heading_deg: u16,
+        #[serde(default)]
+        turn_direction: TurnDirection,
+    },
+    /// Assign a target MSL altitude in feet to an airborne IFR aircraft.
+    AssignAltitude {
+        aircraft_id: AircraftId,
+        altitude_ft: i32,
+    },
+    /// Assign a target True Airspeed in knots to an airborne IFR aircraft, or resume normal phase
+    /// speed when `speed_kt` is `None`.
+    AssignSpeed {
+        aircraft_id: AircraftId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        speed_kt: Option<u16>,
     },
     PauseSession,
     ResumeSession,
@@ -650,6 +670,40 @@ mod tests {
                 departure: PatternDeparture::ViaVfrPoint {
                     point_name: "ALPHA".into(),
                 },
+            },
+        ];
+
+        for cmd in cases {
+            let wire = serde_json::to_value(&cmd).unwrap();
+            let decoded: TrainerCommand = serde_json::from_value(wire.clone()).unwrap();
+            assert_eq!(serde_json::to_value(&decoded).unwrap(), wire);
+        }
+    }
+
+    #[test]
+    fn airborne_vectoring_commands_roundtrip_on_wire() {
+        let cases = [
+            TrainerCommand::AssignHeading {
+                aircraft_id: AircraftId::new("ac_1"),
+                heading_deg: 275,
+                turn_direction: TurnDirection::Left,
+            },
+            TrainerCommand::AssignHeading {
+                aircraft_id: AircraftId::new("ac_1"),
+                heading_deg: 360,
+                turn_direction: TurnDirection::Shortest,
+            },
+            TrainerCommand::AssignAltitude {
+                aircraft_id: AircraftId::new("ac_1"),
+                altitude_ft: 3_000,
+            },
+            TrainerCommand::AssignSpeed {
+                aircraft_id: AircraftId::new("ac_1"),
+                speed_kt: Some(180),
+            },
+            TrainerCommand::AssignSpeed {
+                aircraft_id: AircraftId::new("ac_1"),
+                speed_kt: None,
             },
         ];
 

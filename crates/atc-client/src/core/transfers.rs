@@ -995,6 +995,7 @@ mod tests {
                 auto_stopped_for_occupancy: false,
                 runway_clearance: None,
                 traffic_pattern: None,
+                airborne_targets: None,
             },
             student: StudentAircraftState {
                 label_control: if matches!(pending, Some(PendingTransfer::Outbound { .. })) {

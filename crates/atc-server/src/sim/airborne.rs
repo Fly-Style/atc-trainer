@@ -4,24 +4,13 @@
 //! governed by an [`AircraftPerformance`] profile with zero single-tick snapping.
 
 use atc_shared::aircraft::{MovementMode, PhysicalAircraftState};
+pub use atc_shared::aircraft::TurnDirection;
 use atc_shared::performance::AircraftPerformance;
 
 use super::{advance_speed, normalize_heading_f32, sanitize_speed, LocalPlane};
 
 /// Tolerance below which heading difference is treated as aligned (exceeds `f32` ULP at 360°).
 const HEADING_EPSILON_DEG: f64 = 1e-4;
-
-/// Turn direction preference when maneuvering toward a target heading.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum TurnDirection {
-    /// Turn along the shortest angular arc (`(-180°, 180°]`).
-    #[default]
-    Shortest,
-    /// Force a counter-clockwise (left) turn toward the target heading.
-    Left,
-    /// Force a clockwise (right) turn toward the target heading.
-    Right,
-}
 
 /// Commanded target state for the pure airborne kinematics integrator.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -63,6 +52,9 @@ impl AirborneTarget {
 pub struct AirborneMotion {
     performance: AircraftPerformance,
     target: AirborneTarget,
+    /// When `Some`, overrides normal phase speed with an explicit commanded TAS.
+    /// When `None`, speed dynamically follows [`AircraftPerformance::normal_airborne_speed_kt`].
+    speed_override_kt: Option<f64>,
 }
 
 impl AirborneMotion {
@@ -71,6 +63,28 @@ impl AirborneMotion {
         Self {
             performance,
             target,
+            speed_override_kt: Some(target.speed_kt),
+        }
+    }
+
+    /// Creates continuous airborne motion that dynamically flies the profile's normal phase speed
+    /// unless overridden later via [`Self::set_speed_override`].
+    #[must_use]
+    pub const fn with_normal_speed(
+        performance: AircraftPerformance,
+        heading_deg: f64,
+        turn_direction: TurnDirection,
+        altitude_ft: f64,
+    ) -> Self {
+        Self {
+            performance,
+            target: AirborneTarget {
+                speed_kt: performance.initial_climb_kt,
+                altitude_ft,
+                heading_deg,
+                turn_direction,
+            },
+            speed_override_kt: None,
         }
     }
 
@@ -84,13 +98,42 @@ impl AirborneMotion {
         self.target
     }
 
+    #[must_use]
+    pub const fn speed_override_kt(&self) -> Option<f64> {
+        self.speed_override_kt
+    }
+
     pub fn set_target(&mut self, target: AirborneTarget) {
         self.target = target;
+        self.speed_override_kt = Some(target.speed_kt);
+    }
+
+    pub fn set_heading(&mut self, heading_deg: f64, turn_direction: TurnDirection) {
+        self.target.heading_deg = heading_deg;
+        self.target.turn_direction = turn_direction;
+    }
+
+    pub fn set_altitude(&mut self, altitude_ft: f64) {
+        self.target.altitude_ft = altitude_ft;
+    }
+
+    pub fn set_speed_override(&mut self, speed_kt: Option<f64>) {
+        self.speed_override_kt = speed_kt;
+        if let Some(speed) = speed_kt {
+            self.target.speed_kt = speed;
+        }
     }
 
     /// Advance `aircraft` by `dt_secs` toward the active [`AirborneTarget`].
     pub fn step(&self, aircraft: &mut PhysicalAircraftState, dt_secs: f64) -> bool {
-        step_airborne(aircraft, self.performance, self.target, dt_secs)
+        let mut effective = self.target;
+        effective.speed_kt = match self.speed_override_kt {
+            Some(speed) => speed,
+            None => self
+                .performance
+                .normal_airborne_speed_kt(f64::from(aircraft.altitude_ft), self.target.altitude_ft),
+        };
+        step_airborne(aircraft, self.performance, effective, dt_secs)
     }
 }
 
@@ -233,6 +276,7 @@ mod tests {
             auto_stopped_for_occupancy: false,
             runway_clearance: None,
             traffic_pattern: None,
+            airborne_targets: None,
         }
     }
 

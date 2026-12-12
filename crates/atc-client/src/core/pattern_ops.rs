@@ -838,6 +838,7 @@ mod tests {
                 auto_stopped_for_occupancy: false,
                 runway_clearance: None,
                 traffic_pattern,
+                airborne_targets: None,
             },
             student: StudentAircraftState::default(),
             draft_path: None,
@@ -1072,6 +1073,7 @@ mod tests {
             true,
             &[],
             &[],
+            atc_shared::session::DEFAULT_TRANSITION_ALTITUDE_FT,
             map,
         )
         .unwrap();
@@ -1112,6 +1114,7 @@ mod tests {
             map,
             true,
             &[],
+            atc_shared::session::DEFAULT_TRANSITION_ALTITUDE_FT,
         )
         .unwrap();
         let runway = panel.runway.unwrap();
@@ -1156,6 +1159,7 @@ mod tests {
             map,
             true,
             &[],
+            atc_shared::session::DEFAULT_TRANSITION_ALTITUDE_FT,
         )
         .is_none());
     }

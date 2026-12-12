@@ -212,6 +212,36 @@ impl AircraftMotion {
         }
     }
 
+    pub fn airborne_mut(&mut self) -> Option<&mut AirborneMotion> {
+        match &mut self.active {
+            ActiveMotion::Airborne(airborne) => Some(airborne),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn airborne(&self) -> Option<&AirborneMotion> {
+        match &self.active {
+            ActiveMotion::Airborne(airborne) => Some(airborne),
+            _ => None,
+        }
+    }
+
+    pub fn approach_mut(&mut self) -> Option<&mut Approach> {
+        match &mut self.active {
+            ActiveMotion::Approach(approach) => Some(approach),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn approach(&self) -> Option<&Approach> {
+        match &self.active {
+            ActiveMotion::Approach(approach) => Some(approach),
+            _ => None,
+        }
+    }
+
     #[must_use]
     pub fn is_takeoff_active(&self) -> bool {
         match &self.active {

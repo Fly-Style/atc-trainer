@@ -1,20 +1,23 @@
-use gpui::{div, prelude::*, px, rgb, FontWeight, MouseButton};
+use gpui::{div, prelude::*, px, rgb, Entity, FontWeight, MouseButton};
 
 use crate::{
     core::{
         control_panel::{
-            ControlPanelAction, ControlPanelProps, GroundStateTone, PatternControlBody,
-            PatternControlProps, PatternSelectorPill, RouteSlotProps, RunwayActionButton,
-            RunwayButtonTone, RunwayControlProps, StudentMarksProps, TerminalActionProps,
-            TransferActionBarProps, TransferActionButton, TransferButtonTone, CONTROL_PANEL_INSET,
-            CONTROL_PANEL_WIDTH,
+            AirborneControlProps, ControlPanelAction, ControlPanelProps, GroundStateTone,
+            PatternControlBody, PatternControlProps, PatternSelectorPill, RouteSlotProps,
+            RunwayActionButton, RunwayButtonTone, RunwayControlProps, StudentMarksProps,
+            TerminalActionProps, TransferActionBarProps, TransferActionButton, TransferButtonTone,
+            CONTROL_PANEL_INSET, CONTROL_PANEL_WIDTH,
         },
         transfers::control_accent_rgb,
+        vectoring::AirborneEditField,
     },
     ui::{
+        text_input::TextInput,
         theme::{
             AIRCRAFT_SELECTED, ANCHOR_HOVERED, ANCHOR_MAIN, BORDER, BUTTON_BG, BUTTON_DISABLED,
             BUTTON_HOVER, MUTED, PANEL, PILL_CYAN_BG, SELECTED, SID_MISMATCH_CORAL, TEXT,
+            VECTOR_ORANGE, VECTOR_ORANGE_BG,
         },
         UiDispatcher, UiEvent,
     },
@@ -44,6 +47,7 @@ const fn pill_colors(tone: GroundStateTone) -> (u32, u32, u32) {
 
 pub(crate) fn render_control_panel(
     props: &ControlPanelProps,
+    airborne_input: Option<&Entity<TextInput>>,
     dispatch: &UiDispatcher,
 ) -> impl IntoElement {
     let (pill_bg, pill_border, pill_text) = pill_colors(props.state_tone);
@@ -133,6 +137,9 @@ pub(crate) fn render_control_panel(
                         .child(props.motion_status.label()),
                 ),
         )
+        .when_some(props.airborne.as_ref(), |card, airborne| {
+            card.child(render_airborne_section(airborne, airborne_input, dispatch))
+        })
         .when_some(props.runway.as_ref(), |card, runway| {
             card.child(render_runway_section(runway, dispatch))
         })
@@ -204,6 +211,357 @@ fn render_header(dispatch: &UiDispatcher) -> impl IntoElement {
                 .on_click(dispatch.callback(UiEvent::CloseControlPanel))
                 .child("×"),
         )
+}
+
+fn render_airborne_section(
+    airborne: &AirborneControlProps,
+    airborne_input: Option<&Entity<TextInput>>,
+    dispatch: &UiDispatcher,
+) -> impl IntoElement {
+    let vector_bg = if airborne.vectoring_active {
+        VECTOR_ORANGE_BG
+    } else {
+        BUTTON_BG
+    };
+    let vector_border = if airborne.vectoring_active {
+        VECTOR_ORANGE
+    } else {
+        BORDER
+    };
+    let vector_text = if airborne.vectoring_active {
+        VECTOR_ORANGE
+    } else {
+        TEXT
+    };
+    let vector_label = if airborne.vectoring_active {
+        "Vectoring… ●"
+    } else {
+        "Vector (Ctrl)"
+    };
+    let editor_label = airborne.active_editor.map(|field| match field {
+        AirborneEditField::Heading => "HDG",
+        AirborneEditField::Altitude => "ALT",
+        AirborneEditField::Speed => "SPD",
+    });
+
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .border_t_1()
+        .border_color(rgb(BORDER))
+        .pt_2()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(div().text_xs().text_color(rgb(MUTED)).child("AIRBORNE · IFR"))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(VECTOR_ORANGE))
+                        .child(airborne.envelope_hint.clone()),
+                ),
+        )
+        // Heading header + editable value chip + Vector on Map button
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_1()
+                .child(
+                    div()
+                        .id("airborne-edit-hdg")
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .px_2()
+                        .py(px(2.0))
+                        .rounded_sm()
+                        .border_1()
+                        .bg(rgb(BUTTON_BG))
+                        .border_color(rgb(
+                            if airborne.active_editor == Some(AirborneEditField::Heading) {
+                                VECTOR_ORANGE
+                            } else {
+                                BORDER
+                            },
+                        ))
+                        .text_xs()
+                        .text_color(rgb(TEXT))
+                        .cursor_pointer()
+                        .hover(|el| el.bg(rgb(BUTTON_HOVER)))
+                        .on_click(dispatch.callback(UiEvent::ControlPanelAction(
+                            ControlPanelAction::OpenAirborneEditor(AirborneEditField::Heading),
+                        )))
+                        .child(div().text_color(rgb(MUTED)).child("HDG"))
+                        .child(airborne.heading_label.clone()),
+                )
+                .child(
+                    div()
+                        .id("airborne-toggle-vector")
+                        .px_2()
+                        .py(px(2.0))
+                        .rounded_sm()
+                        .border_1()
+                        .bg(rgb(vector_bg))
+                        .border_color(rgb(vector_border))
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(vector_text))
+                        .cursor_pointer()
+                        .hover(|el| el.bg(rgb(VECTOR_ORANGE_BG)))
+                        .on_click(dispatch.callback(UiEvent::ControlPanelAction(
+                            ControlPanelAction::ToggleVectorHeading,
+                        )))
+                        .child(vector_label),
+                ),
+        )
+        // Turn direction pills [L | Auto | R] + [-10°] [+10°]
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .children(airborne.turn_pills.iter().enumerate().map(|(index, pill)| {
+                    let (bg, border, text) = if pill.active {
+                        (VECTOR_ORANGE_BG, VECTOR_ORANGE, VECTOR_ORANGE)
+                    } else {
+                        (BUTTON_BG, BORDER, MUTED)
+                    };
+                    div()
+                        .id(("airborne-turn-pill", index))
+                        .px_2()
+                        .py(px(2.0))
+                        .rounded_sm()
+                        .border_1()
+                        .bg(rgb(bg))
+                        .border_color(rgb(border))
+                        .text_xs()
+                        .text_color(rgb(text))
+                        .cursor_pointer()
+                        .hover(|el| el.bg(rgb(BUTTON_HOVER)))
+                        .on_click(dispatch.callback(UiEvent::ControlPanelAction(
+                            pill.action.clone(),
+                        )))
+                        .child(pill.label.clone())
+                }))
+                .children(airborne.heading_steps.iter().enumerate().map(|(index, btn)| {
+                    render_compact_airborne_button(index, btn, dispatch)
+                })),
+        )
+        // Altitude header + step buttons
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_1()
+                .pt_1()
+                .child(
+                    div()
+                        .id("airborne-edit-alt")
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .px_2()
+                        .py(px(2.0))
+                        .rounded_sm()
+                        .border_1()
+                        .bg(rgb(BUTTON_BG))
+                        .border_color(rgb(
+                            if airborne.active_editor == Some(AirborneEditField::Altitude) {
+                                VECTOR_ORANGE
+                            } else {
+                                BORDER
+                            },
+                        ))
+                        .text_xs()
+                        .text_color(rgb(TEXT))
+                        .cursor_pointer()
+                        .hover(|el| el.bg(rgb(BUTTON_HOVER)))
+                        .on_click(dispatch.callback(UiEvent::ControlPanelAction(
+                            ControlPanelAction::OpenAirborneEditor(AirborneEditField::Altitude),
+                        )))
+                        .child(div().text_color(rgb(MUTED)).child("ALT"))
+                        .child(airborne.altitude_label.clone()),
+                )
+                .child(div().text_xs().text_color(rgb(MUTED)).child("click to type")),
+        )
+        .child(
+            div()
+                .flex()
+                .gap_1()
+                .children(airborne.altitude_steps.iter().enumerate().map(|(index, btn)| {
+                    render_compact_airborne_button(10 + index, btn, dispatch)
+                })),
+        )
+        // Speed header + step buttons + Normal resume
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_1()
+                .pt_1()
+                .child(
+                    div()
+                        .id("airborne-edit-spd")
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .px_2()
+                        .py(px(2.0))
+                        .rounded_sm()
+                        .border_1()
+                        .bg(rgb(BUTTON_BG))
+                        .border_color(rgb(
+                            if airborne.active_editor == Some(AirborneEditField::Speed) {
+                                VECTOR_ORANGE
+                            } else {
+                                BORDER
+                            },
+                        ))
+                        .text_xs()
+                        .text_color(rgb(TEXT))
+                        .cursor_pointer()
+                        .hover(|el| el.bg(rgb(BUTTON_HOVER)))
+                        .on_click(dispatch.callback(UiEvent::ControlPanelAction(
+                            ControlPanelAction::OpenAirborneEditor(AirborneEditField::Speed),
+                        )))
+                        .child(div().text_color(rgb(MUTED)).child("SPD"))
+                        .child(airborne.speed_label.clone()),
+                )
+                .child({
+                    let enabled = airborne.can_resume_speed;
+                    let (bg, border, text) = if enabled {
+                        (PILL_CYAN_BG, ANCHOR_MAIN, ANCHOR_MAIN)
+                    } else {
+                        (BUTTON_DISABLED_BG, BUTTON_DISABLED_BORDER, BUTTON_DISABLED_TEXT)
+                    };
+                    div()
+                        .id("airborne-resume-speed")
+                        .px_2()
+                        .py(px(2.0))
+                        .rounded_sm()
+                        .border_1()
+                        .bg(rgb(bg))
+                        .border_color(rgb(border))
+                        .text_xs()
+                        .text_color(rgb(text))
+                        .when(enabled, |el| {
+                            el.cursor_pointer()
+                                .hover(|style| style.bg(rgb(OFFER_HOVER_BG)))
+                                .on_click(dispatch.callback(UiEvent::ControlPanelAction(
+                                    ControlPanelAction::AssignSpeed(None),
+                                )))
+                        })
+                        .child("Normal Spd")
+                }),
+        )
+        .child(
+            div()
+                .flex()
+                .gap_1()
+                .children(airborne.speed_steps.iter().enumerate().map(|(index, btn)| {
+                    render_compact_airborne_button(20 + index, btn, dispatch)
+                })),
+        )
+        // Inline numeric input when editing HDG / ALT / SPD
+        .when_some(editor_label.zip(airborne_input), |section, (label, input)| {
+            section.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .pt_1()
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_xs()
+                            .text_color(rgb(VECTOR_ORANGE))
+                            .child(label),
+                    )
+                    .child(div().flex_1().min_w_0().child(input.clone()))
+                    .child(
+                        div()
+                            .id("airborne-input-set")
+                            .px_2()
+                            .py(px(3.0))
+                            .rounded_sm()
+                            .border_1()
+                            .bg(rgb(SELECTED))
+                            .border_color(rgb(AIRCRAFT_SELECTED))
+                            .text_xs()
+                            .text_color(rgb(AIRCRAFT_SELECTED))
+                            .cursor_pointer()
+                            .hover(|el| el.bg(rgb(ACCEPT_HOVER_BG)))
+                            .on_click(dispatch.callback(UiEvent::SubmitAirborneInput))
+                            .child("Set"),
+                    )
+                    .child(
+                        div()
+                            .id("airborne-input-cancel")
+                            .px(px(6.0))
+                            .py(px(3.0))
+                            .rounded_sm()
+                            .border_1()
+                            .bg(rgb(BUTTON_BG))
+                            .border_color(rgb(BORDER))
+                            .text_xs()
+                            .text_color(rgb(MUTED))
+                            .cursor_pointer()
+                            .hover(|el| el.bg(rgb(BUTTON_HOVER)))
+                            .on_click(dispatch.callback(UiEvent::ControlPanelAction(
+                                ControlPanelAction::DismissAirborneEditor,
+                            )))
+                            .child("×"),
+                    ),
+            )
+        })
+        .when_some(airborne.edit_hint.as_ref(), |section, hint| {
+            section.child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(ANCHOR_HOVERED))
+                    .child(hint.clone()),
+            )
+        })
+}
+
+fn render_compact_airborne_button(
+    index: usize,
+    button: &RunwayActionButton,
+    dispatch: &UiDispatcher,
+) -> impl IntoElement {
+    let (bg, border, text) = if button.enabled {
+        (BUTTON_BG, BORDER, TEXT)
+    } else {
+        (BUTTON_DISABLED_BG, BUTTON_DISABLED_BORDER, BUTTON_DISABLED_TEXT)
+    };
+    div()
+        .id(("airborne-step-btn", index))
+        .flex_1()
+        .flex()
+        .items_center()
+        .justify_center()
+        .px_1()
+        .py(px(3.0))
+        .rounded_sm()
+        .border_1()
+        .bg(rgb(bg))
+        .border_color(rgb(border))
+        .text_xs()
+        .text_color(rgb(text))
+        .when(button.enabled, |el| {
+            el.cursor_pointer()
+                .hover(|style| style.bg(rgb(BUTTON_HOVER)))
+                .on_click(dispatch.callback(UiEvent::ControlPanelAction(button.action.clone())))
+        })
+        .child(button.label.clone())
 }
 
 fn render_runway_section(

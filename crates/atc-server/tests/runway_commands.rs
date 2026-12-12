@@ -85,6 +85,7 @@ fn aircraft(id: &str, north_m: f64, ground_state: GroundState) -> AircraftState 
             auto_stopped_for_occupancy: false,
             runway_clearance: None,
             traffic_pattern: None,
+            airborne_targets: None,
         },
         student: StudentAircraftState {
             scratchpad: Some("RWY".to_owned()),

@@ -3,10 +3,11 @@ use std::fmt::Write as _;
 use atc_shared::{
     aircraft::{
         AircraftState, FlightRuleType, LabelControlState, LandingOption, MovementMode,
-        PendingTransfer, PhysicalAircraftState, StudentAircraftState,
+        PendingTransfer, PhysicalAircraftState, StudentAircraftState, TurnDirection,
     },
     ids::AtcCallsign,
     pattern::{PatternDeparture, PatternDirection, PatternJoinMode, PatternLeg},
+    performance::AircraftPerformance,
     protocol::TrainerCommand,
     GroundState,
 };
@@ -32,6 +33,11 @@ use super::{
         build_takeoff_command, landing_option_short_label, runway_eligibility, LANDING_OPTIONS,
     },
     transfers::{control_visual_state, short_position_tag, ControlVisualState},
+    vectoring::{
+        build_assign_altitude_command, build_assign_heading_command, build_assign_speed_command,
+        current_heading_u16, format_altitude_label, is_vectorable_ifr, step_aviation_heading,
+        AirborneEditField,
+    },
 };
 
 pub(crate) const CONTROL_PANEL_WIDTH: Pixels = px(280.0);
@@ -51,6 +57,16 @@ pub enum ControlPanelAction {
     PickLanding(LandingOption),
     PatternLand(LandingOption),
     GoAround,
+    ToggleVectorHeading,
+    SetVectorTurnDirection(TurnDirection),
+    AssignHeading {
+        heading_deg: u16,
+        turn_direction: TurnDirection,
+    },
+    AssignAltitude(i32),
+    AssignSpeed(Option<u16>),
+    OpenAirborneEditor(AirborneEditField),
+    DismissAirborneEditor,
     SelectPatternJoinRunway(String),
     SelectPatternJoinDirection(PatternDirection),
     JoinTrafficPattern {
@@ -292,6 +308,23 @@ pub(crate) enum RouteSlotProps {
     Disabled { cue: &'static str },
 }
 
+/// Compact IFR airborne vectoring section inside `AIRCRAFT CONTROL`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AirborneControlProps {
+    pub envelope_hint: SharedString,
+    pub vectoring_active: bool,
+    pub heading_label: SharedString,
+    pub turn_pills: [PatternSelectorPill; 3],
+    pub heading_steps: [RunwayActionButton; 2],
+    pub altitude_label: SharedString,
+    pub altitude_steps: [RunwayActionButton; 4],
+    pub speed_label: SharedString,
+    pub speed_steps: [RunwayActionButton; 2],
+    pub can_resume_speed: bool,
+    pub active_editor: Option<AirborneEditField>,
+    pub edit_hint: Option<SharedString>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ControlPanelProps {
     pub callsign: SharedString,
@@ -299,6 +332,7 @@ pub(crate) struct ControlPanelProps {
     pub speed_heading: SharedString,
     pub state_label: &'static str,
     pub route_slot: RouteSlotProps,
+    pub airborne: Option<AirborneControlProps>,
     pub runway: Option<RunwayControlProps>,
     pub traffic_pattern: Option<PatternControlProps>,
     pub terminal: Option<TerminalActionProps>,
@@ -950,6 +984,143 @@ pub fn transfer_action_bar_props(
     }
 }
 
+fn airborne_control_props(
+    interaction: &InstructorInteraction,
+    aircraft: &AircraftState,
+    transition_altitude_ft: i32,
+) -> Option<AirborneControlProps> {
+    if !is_vectorable_ifr(aircraft) {
+        return None;
+    }
+    let perf = AircraftPerformance::for_model(aircraft.model());
+    let (min_kt, max_kt) = perf.speed_envelope_kt();
+    let max_alt = perf.max_altitude_i32();
+    let targets = aircraft.physical.airborne_targets;
+    let turn = interaction.vector_turn_direction;
+    let base_hdg = targets
+        .and_then(|t| t.heading_deg)
+        .unwrap_or_else(|| current_heading_u16(aircraft));
+    let heading_label: SharedString = match targets.and_then(|t| t.heading_deg) {
+        Some(hdg) => format!("TGT {hdg:03}°").into(),
+        None => format!("{base_hdg:03}°").into(),
+    };
+
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "aircraft altitude_ft is bounded well within i32"
+    )]
+    let current_alt_ft = if aircraft.physical.altitude_ft.is_finite() {
+        (aircraft.physical.altitude_ft.max(0.0) / 100.0).round() as i32 * 100
+    } else {
+        0
+    };
+    let base_alt_ft = targets
+        .and_then(|t| t.altitude_ft)
+        .unwrap_or(current_alt_ft);
+    let altitude_label: SharedString = match targets.and_then(|t| t.altitude_ft) {
+        Some(alt) => format!("TGT {}", format_altitude_label(alt, transition_altitude_ft)).into(),
+        None => format_altitude_label(base_alt_ft, transition_altitude_ft),
+    };
+
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "sanitized ground_speed_kt is bounded well within u16"
+    )]
+    let current_spd_kt = if aircraft.physical.ground_speed_kt.is_finite() {
+        aircraft.physical.ground_speed_kt.max(0.0).round() as u16
+    } else {
+        min_kt
+    };
+    let base_spd_kt = targets
+        .and_then(|t| t.speed_kt)
+        .unwrap_or_else(|| current_spd_kt.clamp(min_kt, max_kt));
+    let speed_label: SharedString = match targets.and_then(|t| t.speed_kt) {
+        Some(spd) => format!("{spd} kt").into(),
+        None => SharedString::new_static("Normal"),
+    };
+
+    let make_alt_step = |label: &'static str, delta: i32| {
+        let next = (base_alt_ft + delta).clamp(0, max_alt);
+        RunwayActionButton {
+            label: SharedString::new_static(label),
+            action: ControlPanelAction::AssignAltitude(next),
+            tone: RunwayButtonTone::Normal,
+            enabled: next != base_alt_ft,
+        }
+    };
+    let make_spd_step = |label: &'static str, delta: i16| {
+        let raw = i32::from(base_spd_kt) + i32::from(delta);
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "clamped into u16 operating envelope bounds"
+        )]
+        let next = raw.clamp(i32::from(min_kt), i32::from(max_kt)) as u16;
+        RunwayActionButton {
+            label: SharedString::new_static(label),
+            action: ControlPanelAction::AssignSpeed(Some(next)),
+            tone: RunwayButtonTone::Normal,
+            enabled: next != base_spd_kt || targets.and_then(|t| t.speed_kt).is_none(),
+        }
+    };
+
+    Some(AirborneControlProps {
+        envelope_hint: format!("{min_kt}–{max_kt} kt").into(),
+        vectoring_active: interaction.vector_trigger().is_some(),
+        heading_label,
+        turn_pills: [
+            PatternSelectorPill {
+                label: SharedString::new_static("L"),
+                action: ControlPanelAction::SetVectorTurnDirection(TurnDirection::Left),
+                active: turn == TurnDirection::Left,
+            },
+            PatternSelectorPill {
+                label: SharedString::new_static("Auto"),
+                action: ControlPanelAction::SetVectorTurnDirection(TurnDirection::Shortest),
+                active: turn == TurnDirection::Shortest,
+            },
+            PatternSelectorPill {
+                label: SharedString::new_static("R"),
+                action: ControlPanelAction::SetVectorTurnDirection(TurnDirection::Right),
+                active: turn == TurnDirection::Right,
+            },
+        ],
+        heading_steps: [
+            RunwayActionButton {
+                label: SharedString::new_static("-10°"),
+                action: ControlPanelAction::AssignHeading {
+                    heading_deg: step_aviation_heading(base_hdg, -10),
+                    turn_direction: TurnDirection::Left,
+                },
+                tone: RunwayButtonTone::Normal,
+                enabled: true,
+            },
+            RunwayActionButton {
+                label: SharedString::new_static("+10°"),
+                action: ControlPanelAction::AssignHeading {
+                    heading_deg: step_aviation_heading(base_hdg, 10),
+                    turn_direction: TurnDirection::Right,
+                },
+                tone: RunwayButtonTone::Normal,
+                enabled: true,
+            },
+        ],
+        altitude_label,
+        altitude_steps: [
+            make_alt_step("-1000", -1_000),
+            make_alt_step("-500", -500),
+            make_alt_step("+500", 500),
+            make_alt_step("+1000", 1_000),
+        ],
+        speed_label,
+        speed_steps: [make_spd_step("-10", -10), make_spd_step("+10", 10)],
+        can_resume_speed: targets.and_then(|t| t.speed_kt).is_some(),
+        active_editor: interaction.airborne_editor,
+        edit_hint: interaction.airborne_edit_hint.clone(),
+    })
+}
+
 #[cfg(test)]
 #[must_use]
 pub(crate) fn control_panel_props(
@@ -966,6 +1137,7 @@ pub(crate) fn control_panel_props(
         map,
         false,
         &[],
+        atc_shared::session::DEFAULT_TRANSITION_ALTITUDE_FT,
     )
 }
 
@@ -987,9 +1159,14 @@ pub(crate) fn control_panel_props_for_session(
         map,
         in_session,
         emulated_neighbors,
+        atc_shared::session::DEFAULT_TRANSITION_ALTITUDE_FT,
     )
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Pure projection takes explicit read-only session slices without coupling to WorkspaceState."
+)]
 #[must_use]
 pub(crate) fn control_panel_props_with_patterns(
     role: &ClientRole,
@@ -999,6 +1176,7 @@ pub(crate) fn control_panel_props_with_patterns(
     map: Bounds<Pixels>,
     in_session: bool,
     emulated_neighbors: &[AtcCallsign],
+    transition_altitude_ft: i32,
 ) -> Option<ControlPanelProps> {
     let instructor = role.instructor()?;
     let selected_id = instructor.interaction.selected_aircraft.as_ref()?;
@@ -1014,6 +1192,7 @@ pub(crate) fn control_panel_props_with_patterns(
         speed_heading: format_speed_heading(physical),
         state_label: ground_state_label(physical.ground_state),
         route_slot: route_slot(&instructor.interaction, aircraft, anchors),
+        airborne: airborne_control_props(&instructor.interaction, aircraft, transition_altitude_ft),
         runway: runway_control_props(&instructor.interaction, physical, anchors, pattern_ctx),
         traffic_pattern: pattern_control_props(
             &instructor.interaction,
@@ -1080,6 +1259,16 @@ pub(crate) fn command_for_action_in_session(
             build_pattern_land_command(aircraft, anchors, option)
         }
         ControlPanelAction::GoAround => build_go_around_command(aircraft),
+        ControlPanelAction::AssignHeading {
+            heading_deg,
+            turn_direction,
+        } => build_assign_heading_command(aircraft, heading_deg, turn_direction),
+        ControlPanelAction::AssignAltitude(altitude_ft) => {
+            build_assign_altitude_command(aircraft, altitude_ft)
+        }
+        ControlPanelAction::AssignSpeed(speed_kt) => {
+            build_assign_speed_command(aircraft, speed_kt)
+        }
         ControlPanelAction::JoinTrafficPattern {
             runway,
             direction,
@@ -1144,6 +1333,10 @@ pub(crate) fn command_for_action_in_session(
         | ControlPanelAction::MarkDepReady
         | ControlPanelAction::Shutdown
         | ControlPanelAction::PickLanding(_)
+        | ControlPanelAction::ToggleVectorHeading
+        | ControlPanelAction::SetVectorTurnDirection(_)
+        | ControlPanelAction::OpenAirborneEditor(_)
+        | ControlPanelAction::DismissAirborneEditor
         | ControlPanelAction::SelectPatternJoinRunway(_)
         | ControlPanelAction::SelectPatternJoinDirection(_)
         | ControlPanelAction::AcceptOutboundTransfer
@@ -1222,6 +1415,7 @@ mod tests {
                 auto_stopped_for_occupancy: false,
                 runway_clearance: None,
                 traffic_pattern: None,
+                airborne_targets: None,
             },
             student: StudentAircraftState::default(),
             draft_path: None,
@@ -2438,5 +2632,193 @@ mod tests {
             .as_ref()
             .and_then(|lists| lists.arrivals.as_ref())
             .is_some_and(|arr_list| arr_list.show_altitude));
+    }
+
+    #[test]
+    fn ctrl_hold_and_manual_vectoring_and_airborne_panel_enforce_ifr_only_and_5_deg_rounding() {
+        use crate::core::{
+            vectoring::{AirborneEditField, VectorTrigger},
+            view_model::{ScreenViewModel, WorkspaceViewModel},
+            workspace::{KeyCommand, WorkspaceConfig, WorkspaceEffect, WorkspaceIntent, WorkspaceState},
+        };
+        use atc_shared::{aircraft::TurnDirection, protocol::ServerEvent};
+        use gpui::point;
+
+        let dir = tempfile::tempdir().unwrap();
+        let include = dir.path().join("Include");
+        std::fs::create_dir(&include).unwrap();
+        let manifest = dir.path().join("UKBU.isc");
+        std::fs::write(&manifest, "[GEO]\nF;ukbb.geo\n").unwrap();
+        std::fs::write(
+            include.join("ukbb.geo"),
+            "50.320;30.870;50.370;30.920;RUNWAY;\n",
+        )
+        .unwrap();
+        let sector = crate::sector::load(&manifest).unwrap();
+
+        let mut ifr = sample_aircraft(GroundState::Flight);
+        ifr.aircraft_id = AircraftId::new("ac_ifr");
+        ifr.callsign = "AUI101".into();
+        ifr.aircraft_type = "B738".into();
+        ifr.flight_plan.flight_rules = FlightRuleType::Ifr;
+        ifr.physical.lat_deg = 50.345;
+        ifr.physical.lon_deg = 30.895;
+        ifr.physical.heading_deg = 360.0;
+        ifr.physical.altitude_ft = 2_000.0;
+        ifr.physical.ground_speed_kt = 180.0;
+        ifr.physical.air_speed_kt = Some(180.0);
+        ifr.physical.movement_mode = MovementMode::Airborne;
+
+        let mut vfr = ifr.clone();
+        vfr.aircraft_id = AircraftId::new("ac_vfr");
+        vfr.callsign = "URVFR1".into();
+        vfr.aircraft_type = "C172".into();
+        vfr.flight_plan.flight_rules = FlightRuleType::Vfr;
+
+        let mut workspace = WorkspaceState::new(WorkspaceConfig::default());
+        workspace.apply(WorkspaceIntent::StartSectorLoad(manifest));
+        workspace.apply(WorkspaceIntent::SectorLoaded {
+            file_name: "UKBU.isc".into(),
+            result: Ok(Box::new(sector)),
+        });
+        workspace.apply(WorkspaceIntent::ServerEventReceived(Box::new(
+            ServerEvent::SessionState(Box::new(sample_session_state(vec![
+                ifr.clone(),
+                vfr.clone(),
+            ]))),
+        )));
+
+        // 1. Selecting VFR aircraft hides AIRBORNE panel and ignores Ctrl hold.
+        workspace.apply(WorkspaceIntent::SelectAircraft(Some(vfr.aircraft_id.clone())));
+        let ctrl_vfr = workspace.apply(WorkspaceIntent::ControlKeyChanged {
+            pressed: true,
+            cursor: Some(point(px(200.0), px(350.0))),
+        });
+        assert!(!ctrl_vfr.changed);
+        assert!(!workspace.is_vectoring());
+        let ScreenViewModel::Workspace(vfr_view) =
+            WorkspaceViewModel::project(&workspace, map_bounds()).screen
+        else {
+            panic!("expected workspace");
+        };
+        assert!(vfr_view.control_panel.unwrap().airborne.is_none());
+        assert!(vfr_view.vector_overlay.is_none());
+
+        // 2. Selecting IFR aircraft shows AIRBORNE panel, and Ctrl hold enables live vectoring.
+        workspace.apply(WorkspaceIntent::SelectAircraft(Some(ifr.aircraft_id.clone())));
+        workspace.apply(WorkspaceIntent::UpdateVectorCursor {
+            cursor: Some(point(px(200.0), px(350.0))),
+        });
+        let ctrl_on = workspace.apply(WorkspaceIntent::ControlKeyChanged {
+            pressed: true,
+            cursor: Some(point(px(200.0), px(350.0))),
+        });
+        assert!(ctrl_on.changed);
+        assert_eq!(
+            workspace.role().instructor().unwrap().interaction.vector_trigger(),
+            Some(VectorTrigger::ControlHold)
+        );
+        let ScreenViewModel::Workspace(vec_view) =
+            WorkspaceViewModel::project(&workspace, map_bounds()).screen
+        else {
+            panic!("expected workspace");
+        };
+        let overlay = vec_view.vector_overlay.expect("vector overlay visible on Ctrl");
+        assert_eq!(overlay.target_heading_deg % 5, 0);
+        assert!(vec_view.control_panel.unwrap().airborne.unwrap().vectoring_active);
+
+        // Releasing Ctrl cancels ControlHold vectoring cleanly.
+        let ctrl_off = workspace.apply(WorkspaceIntent::ControlKeyChanged {
+            pressed: false,
+            cursor: None,
+        });
+        assert!(ctrl_off.changed);
+        assert!(!workspace.is_vectoring());
+
+        // 3. Re-hold Ctrl, force Left turn via key 'L', and click map to commit AssignHeading.
+        workspace.apply(WorkspaceIntent::ControlKeyChanged {
+            pressed: true,
+            cursor: Some(point(px(200.0), px(350.0))),
+        });
+        workspace.apply(WorkspaceIntent::Key(
+            KeyCommand::VectorTurn(TurnDirection::Left),
+            map_bounds(),
+        ));
+        let click = workspace.apply(WorkspaceIntent::ClickVectorMap {
+            cursor: point(px(200.0), px(350.0)),
+            map_bounds: map_bounds(),
+        });
+        assert!(click.stop_propagation);
+        assert!(!workspace.is_vectoring());
+        assert!(matches!(
+            click.effects.as_slice(),
+            [WorkspaceEffect::SendTrainerCommand(cmd)]
+                if matches!(
+                    cmd.as_ref(),
+                    TrainerCommand::AssignHeading {
+                        aircraft_id,
+                        heading_deg,
+                        turn_direction: TurnDirection::Left,
+                    } if aircraft_id == &ifr.aircraft_id && *heading_deg % 5 == 0
+                )
+        ));
+
+        // 4. Inline speed editor validates B738 operating envelope (130–475 kt) and dispatches.
+        let open_spd = workspace.apply(WorkspaceIntent::ControlPanelAction(
+            ControlPanelAction::OpenAirborneEditor(AirborneEditField::Speed),
+        ));
+        assert!(matches!(
+            open_spd.effects.as_slice(),
+            [WorkspaceEffect::OpenAirborneInput { .. }]
+        ));
+        let bad_spd = workspace.apply(WorkspaceIntent::SubmitAirborneInput("90".into()));
+        assert!(bad_spd.effects.is_empty());
+        assert!(workspace
+            .role()
+            .instructor()
+            .unwrap()
+            .interaction
+            .airborne_edit_hint
+            .as_deref()
+            .is_some_and(|hint| hint.contains("130")));
+
+        let ok_spd = workspace.apply(WorkspaceIntent::SubmitAirborneInput("195".into()));
+        assert!(ok_spd.effects.iter().any(|eff| matches!(
+            eff,
+            WorkspaceEffect::SendTrainerCommand(cmd)
+                if matches!(
+                    cmd.as_ref(),
+                    TrainerCommand::AssignSpeed {
+                        aircraft_id,
+                        speed_kt: Some(195),
+                    } if aircraft_id == &ifr.aircraft_id
+                )
+        )));
+
+        // 5. Right-clicking IFR aircraft and choosing Vector Heading… enters manual vectoring
+        //    and focuses the workspace cleanly even when previously unselected.
+        workspace.apply(WorkspaceIntent::SelectAircraft(None));
+        workspace.apply(WorkspaceIntent::OpenAircraftMenu {
+            aircraft_id: Some(ifr.aircraft_id.clone()),
+            anchor: point(px(300.0), px(300.0)),
+        });
+        workspace.apply(WorkspaceIntent::UpdateVectorCursor {
+            cursor: Some(point(px(220.0), px(320.0))),
+        });
+        let menu_vec = workspace.apply(WorkspaceIntent::ChooseAircraftMenuAction(
+            MenuAction::StartVectorHeading,
+        ));
+        assert!(menu_vec.changed);
+        assert_eq!(
+            workspace.role().instructor().unwrap().interaction.vector_trigger(),
+            Some(VectorTrigger::Manual)
+        );
+        let ScreenViewModel::Workspace(menu_view) =
+            WorkspaceViewModel::project(&workspace, map_bounds()).screen
+        else {
+            panic!("expected workspace");
+        };
+        assert!(menu_view.vector_overlay.is_some());
+        assert!(menu_view.chrome.vectoring_heading);
     }
 }

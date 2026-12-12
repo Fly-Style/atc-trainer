@@ -1,7 +1,7 @@
 use std::{collections::HashMap, ops::Range, sync::Arc};
 
 use atc_shared::{
-    aircraft::{AircraftModel, AircraftState, FlightRuleType},
+    aircraft::{AircraftModel, AircraftState, FlightRuleType, MovementMode},
     ground::GroundState,
     ids::AircraftId,
     scenario::ResolvedScenario,
@@ -166,6 +166,29 @@ impl TrafficRenderItem<'_> {
     #[must_use]
     pub fn aircraft_model(&self) -> AircraftModel {
         self.aircraft.model()
+    }
+
+    /// World-space endpoint (`[east_m, north_m]`) of a 1-minute predicted movement vector for
+    /// airborne aircraft, or `None` for ground / stationary aircraft.
+    #[must_use]
+    pub fn one_minute_vector_end_m(&self) -> Option<[f64; 2]> {
+        let physical = &self.aircraft.physical;
+        if physical.ground_state != GroundState::Flight
+            || physical.movement_mode != MovementMode::Airborne
+        {
+            return None;
+        }
+        let speed_kt = f64::from(physical.ground_speed_kt);
+        if !speed_kt.is_finite() || speed_kt <= 0.0 || !physical.heading_deg.is_finite() {
+            return None;
+        }
+        // 1 minute at `speed_kt` knots = `speed_kt * (1852 m / 60 min)`.
+        let distance_m = speed_kt * (1_852.0 / 60.0);
+        let (sin_h, cos_h) = f64::from(physical.heading_deg).to_radians().sin_cos();
+        Some([
+            self.position_m[0] + distance_m * sin_h,
+            self.position_m[1] + distance_m * cos_h,
+        ])
     }
 
     /// Projects the label text: `expanded` is true while the cursor is on the aircraft or label.
@@ -1639,6 +1662,46 @@ mod tests {
         layout.hovered = Some(AircraftId::new("ac_label"));
         assert!(layout.update_hover(None));
         assert_eq!(layout.hovered, None);
+    }
+
+    #[test]
+    fn one_minute_movement_vector_only_applies_to_airborne_aircraft() {
+        let sector = sector_with_stand();
+        let airport = &sector.airports[0];
+        let mut aircraft = stand_scenario(&sector);
+        let mut ground = aircraft[0].clone();
+        ground.aircraft_id = AircraftId::new("ac_gnd");
+        ground.callsign = "AUI101".into();
+
+        aircraft[0].physical.ground_state = GroundState::Flight;
+        aircraft[0].physical.movement_mode = super::MovementMode::Airborne;
+        aircraft[0].physical.heading_deg = 90.0;
+        aircraft[0].physical.ground_speed_kt = 180.0;
+
+        ground.physical.ground_state = GroundState::TaxiOut;
+        ground.physical.movement_mode = super::MovementMode::Taxiing;
+        ground.physical.heading_deg = 90.0;
+        ground.physical.ground_speed_kt = 15.0;
+        aircraft.push(ground);
+
+        let items: Vec<_> = build_render_items(
+            Some("UKBB"),
+            airport,
+            &aircraft,
+            AircraftVisibilityPolicy::all(),
+        )
+        .collect();
+        assert_eq!(items.len(), 2);
+
+        // 180 kt for 1 minute = 3.0 NM = 5,556 m due East.
+        let end = items[0]
+            .one_minute_vector_end_m()
+            .expect("airborne aircraft must have 1-minute movement vector");
+        assert!(((end[0] - items[0].position_m[0]) - 5_556.0).abs() < 1e-6);
+        assert!((end[1] - items[0].position_m[1]).abs() < 1e-6);
+
+        // Taxiing ground aircraft must not show a 1-minute airborne vector.
+        assert!(items[1].one_minute_vector_end_m().is_none());
     }
 }
 
