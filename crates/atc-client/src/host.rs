@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::{fmt, io};
 
 use atc_server::error::AppError;
-use atc_server::logging::POSITION_STATUS_OPEN;
+use atc_server::logging::{LogActor, PositionEvent};
 use atc_server::sessions::prefixed_id;
 use atc_server::{build_router, ServerConfig};
 
@@ -113,7 +113,7 @@ pub fn prepare_with_log_dir(
     let session = state.registry.create_with_scenario(
         &state.config,
         name,
-        trainer_id.clone(),
+        trainer_id,
         identity.clone(),
         scenario,
         catalog,
@@ -141,13 +141,13 @@ pub fn prepare_with_log_dir(
             record.session_start_log(),
         )
     };
-    log.write_session_started(trainer_id.as_str(), &start_log);
+    log.write_session_started(&start_log);
     log.write_position_active(
-        trainer_id.as_str(),
+        LogActor::Instructor,
         position_type,
         None,
         None,
-        POSITION_STATUS_OPEN,
+        PositionEvent::Opened,
     );
     Ok(HostStartup {
         info: HostInfo {
@@ -416,8 +416,8 @@ mod tests {
 
     #[test]
     fn hosted_session_writes_session_log_only_when_log_dir_is_configured() {
-        const EVENT_SESSION_STARTED: &str = "event=session_started";
-        const EVENT_POSITION_ACTIVE: &str = "event=position_active";
+        use atc_server::logging::SESSION_LOG_HEADER;
+        const POSITION_OPENED: &str = "Student position opened (GND)";
 
         let without_log = prepare(
             LOOPBACK_EPHEMERAL_ADDR,
@@ -452,7 +452,7 @@ mod tests {
         let mut content = String::new();
         for _ in 0..50 {
             if let Ok(text) = std::fs::read_to_string(&log_path) {
-                if text.contains(EVENT_SESSION_STARTED) && text.contains(EVENT_POSITION_ACTIVE) {
+                if text.contains(SESSION_LOG_HEADER) && text.contains(POSITION_OPENED) {
                     content = text;
                     break;
                 }
@@ -460,12 +460,12 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         assert!(
-            content.contains(EVENT_SESSION_STARTED),
-            "missing session_started in {content}"
+            content.contains(SESSION_LOG_HEADER),
+            "missing session header in {content}"
         );
         assert!(
-            content.contains("event=position_active position_type=gnd"),
-            "missing position_active in {content}"
+            content.contains(POSITION_OPENED),
+            "missing position opened in {content}"
         );
         let _ = std::fs::remove_dir_all(&log_dir);
     }

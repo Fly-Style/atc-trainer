@@ -9,10 +9,11 @@ use std::sync::{Arc, Mutex};
 
 use atc_shared::aircraft::{
     AircraftOrigin, AircraftState, FlightPath, LabelControlState, MovementMode,
-    PhysicalAircraftState, StudentAircraftState,
+    PhysicalAircraftState, StudentAircraftState, TurnDirection,
 };
 use atc_shared::ground::GroundState;
 use atc_shared::ids::{AircraftId, SessionId};
+use atc_shared::pattern::PatternDirection;
 use atc_shared::protocol::{
     AircraftEventPayload, AircraftRemovedPayload, ClientEvent, ServerEvent, SpawnAircraftPayload,
     StudentAircraftChanges, StudentCommand, TrainerCommand,
@@ -28,8 +29,8 @@ use crate::app::AppState;
 use crate::auth::TokenSubject;
 use crate::error::AppError;
 use crate::logging::{
-    AircraftPhase, AircraftTelemetry, PhaseChangeRecord, SessionLog, ACTOR_STUDENT,
-    POSITION_STATUS_ACTIVE,
+    landing_option_label, AircraftPhase, AircraftTelemetry, LogActor, PhaseChangeRecord,
+    PositionEvent, SessionLog,
 };
 use crate::sessions::{
     lock_session, prefixed_id, publish_session_events, update_session, SessionRecord,
@@ -60,35 +61,34 @@ pub async fn handle_client_event(
 
 struct PendingLog {
     log: Arc<SessionLog>,
-    aircraft_id: Option<AircraftId>,
     callsign: Option<String>,
     phase_change: Option<PhaseChangeRecord>,
 }
 
 impl PendingLog {
-    fn finish(self, actor: &str, action: &str, result: impl fmt::Display) {
-        match (self.aircraft_id.as_ref(), self.callsign.as_deref()) {
-            (Some(id), Some(callsign)) => {
-                self.log.write_aircraft(actor, id, callsign, action, result);
-            }
-            _ => {
-                self.log
-                    .write(actor, self.aircraft_id.as_ref(), action, result);
-            }
-        }
+    fn finish(self, actor: LogActor, description: impl fmt::Display) {
+        self.log
+            .write_command(actor, self.callsign.as_deref(), description);
         if let Some(change) = &self.phase_change {
             self.log.write_phase_change(actor, change);
         }
     }
 }
 
+const fn pattern_direction_word(direction: PatternDirection) -> &'static str {
+    match direction {
+        PatternDirection::Left => "left",
+        PatternDirection::Right => "right",
+    }
+}
+
 fn handle_trainer_command(
     arc: &Arc<Mutex<SessionRecord>>,
-    actor: &str,
+    _actor: &str,
     command: TrainerCommand,
 ) -> Result<(), AppError> {
     match command {
-        TrainerCommand::SpawnAircraft(payload) => spawn_aircraft(arc, actor, *payload),
+        TrainerCommand::SpawnAircraft(payload) => spawn_aircraft(arc, *payload),
         TrainerCommand::RemoveAircraft { aircraft_id } => {
             let emit = {
                 let mut rec = lock_session(arc)?;
@@ -101,18 +101,17 @@ fn handle_trainer_command(
                     .pending
                     .push_back(Arc::new(ServerEvent::AircraftRemoved(
                         AircraftRemovedPayload {
-                            aircraft_id: aircraft_id.clone(),
+                            aircraft_id,
                             revision,
                         },
                     )));
                 PendingLog {
                     log: Arc::clone(&rec.log),
-                    aircraft_id: Some(aircraft_id),
                     callsign: Some(callsign),
                     phase_change: None,
                 }
             };
-            emit.finish(actor, "remove_aircraft", "removed");
+            emit.finish(LogActor::Instructor, "Removed aircraft from session");
             Ok(())
         }
         TrainerCommand::SetActiveRunway { runway } => {
@@ -121,7 +120,11 @@ fn handle_trainer_command(
                 Arc::clone(&rec.log)
             };
             update_session(arc, None, Some(runway.clone()))?;
-            log.write(actor, None, "set_active_runway", runway);
+            log.write_command(
+                LogActor::Instructor,
+                None,
+                format_args!("Active runway changed to {runway}"),
+            );
             return Ok(());
         }
         TrainerCommand::SetSpeed {
@@ -138,7 +141,10 @@ fn handle_trainer_command(
                 physical.ground_speed_kt = target_speed_kt;
                 prepare_aircraft_updated(&mut rec, idx)
             };
-            emit.finish(actor, "set_speed", format_args!("{target_speed_kt} kt"));
+            emit.finish(
+                LogActor::Instructor,
+                format_args!("Set speed to {target_speed_kt} kt"),
+            );
             Ok(())
         }
         TrainerCommand::SetPath {
@@ -155,9 +161,8 @@ fn handle_trainer_command(
                 prepare_aircraft_updated(&mut rec, idx)
             };
             emit.finish(
-                actor,
-                "set_path",
-                format_args!("{point_count} points, launch pending"),
+                LogActor::Instructor,
+                format_args!("Drafted flight path ({point_count} points)"),
             );
             Ok(())
         }
@@ -173,12 +178,11 @@ fn handle_trainer_command(
                 start_flight_path(&mut rec, idx, path);
                 prepare_aircraft_updated_with_phase(&mut rec, idx, phase_before)
             };
-            emit.finish(actor, "launch_path", "movement started");
+            emit.finish(LogActor::Instructor, "Launched flight path");
             Ok(())
         }
         TrainerCommand::MarkClearanceReceived { aircraft_id } => apply_ground_command(
             arc,
-            actor,
             &aircraft_id,
             ground::GroundCommand::MarkClearanceReceived,
         ),
@@ -189,7 +193,6 @@ fn handle_trainer_command(
             with_startup,
         } => apply_ground_command(
             arc,
-            actor,
             &aircraft_id,
             ground::GroundCommand::StartPushback {
                 anchor_id: &anchor_id,
@@ -197,47 +200,31 @@ fn handle_trainer_command(
                 with_startup,
             },
         ),
-        TrainerCommand::ApproveStartup { aircraft_id } => apply_ground_command(
-            arc,
-            actor,
-            &aircraft_id,
-            ground::GroundCommand::ApproveStartup,
-        ),
+        TrainerCommand::ApproveStartup { aircraft_id } => {
+            apply_ground_command(arc, &aircraft_id, ground::GroundCommand::ApproveStartup)
+        }
         TrainerCommand::SetGroundRoute {
             aircraft_id,
             anchor_ids,
         } => apply_ground_command(
             arc,
-            actor,
             &aircraft_id,
             ground::GroundCommand::SetGroundRoute {
                 anchor_ids: &anchor_ids,
             },
         ),
-        TrainerCommand::MoveGroundAircraft { aircraft_id } => apply_ground_command(
-            arc,
-            actor,
-            &aircraft_id,
-            ground::GroundCommand::MoveGroundAircraft,
-        ),
-        TrainerCommand::StopGroundAircraft { aircraft_id } => apply_ground_command(
-            arc,
-            actor,
-            &aircraft_id,
-            ground::GroundCommand::StopGroundAircraft,
-        ),
-        TrainerCommand::MarkDepReady { aircraft_id } => apply_ground_command(
-            arc,
-            actor,
-            &aircraft_id,
-            ground::GroundCommand::MarkDepReady,
-        ),
-        TrainerCommand::MarkShutdown { aircraft_id } => apply_ground_command(
-            arc,
-            actor,
-            &aircraft_id,
-            ground::GroundCommand::MarkShutdown,
-        ),
+        TrainerCommand::MoveGroundAircraft { aircraft_id } => {
+            apply_ground_command(arc, &aircraft_id, ground::GroundCommand::MoveGroundAircraft)
+        }
+        TrainerCommand::StopGroundAircraft { aircraft_id } => {
+            apply_ground_command(arc, &aircraft_id, ground::GroundCommand::StopGroundAircraft)
+        }
+        TrainerCommand::MarkDepReady { aircraft_id } => {
+            apply_ground_command(arc, &aircraft_id, ground::GroundCommand::MarkDepReady)
+        }
+        TrainerCommand::MarkShutdown { aircraft_id } => {
+            apply_ground_command(arc, &aircraft_id, ground::GroundCommand::MarkShutdown)
+        }
         TrainerCommand::Takeoff { aircraft_id } => {
             let (emit, runway) = {
                 let mut rec = lock_session(arc)?;
@@ -249,7 +236,10 @@ fn handle_trainer_command(
                     runway,
                 )
             };
-            emit.finish(actor, "takeoff", format_args!("runway {runway}"));
+            emit.finish(
+                LogActor::Instructor,
+                format_args!("Cleared for takeoff RWY {runway}"),
+            );
             Ok(())
         }
         TrainerCommand::TakeoffIntoPattern {
@@ -269,9 +259,11 @@ fn handle_trainer_command(
                 )
             };
             emit.finish(
-                actor,
-                "takeoff_into_pattern",
-                format_args!("runway {runway} ({resolved_dir:?})"),
+                LogActor::Instructor,
+                format_args!(
+                    "Cleared for takeoff into {} pattern RWY {runway}",
+                    pattern_direction_word(resolved_dir)
+                ),
             );
             Ok(())
         }
@@ -294,9 +286,11 @@ fn handle_trainer_command(
                 )
             };
             emit.finish(
-                actor,
-                "join_traffic_pattern",
-                format_args!("runway {resolved_rwy} ({resolved_dir:?})"),
+                LogActor::Instructor,
+                format_args!(
+                    "Instructed to join {} pattern RWY {resolved_rwy}",
+                    pattern_direction_word(resolved_dir)
+                ),
             );
             Ok(())
         }
@@ -308,7 +302,7 @@ fn handle_trainer_command(
                 pattern::extend_upwind(&mut rec, idx)?;
                 prepare_aircraft_updated_with_phase(&mut rec, idx, phase_before)
             };
-            emit.finish(actor, "extend_upwind", "extended upwind");
+            emit.finish(LogActor::Instructor, "Instructed to extend upwind");
             Ok(())
         }
         TrainerCommand::ExtendDownwind { aircraft_id } => {
@@ -319,7 +313,7 @@ fn handle_trainer_command(
                 pattern::extend_downwind(&mut rec, idx)?;
                 prepare_aircraft_updated_with_phase(&mut rec, idx, phase_before)
             };
-            emit.finish(actor, "extend_downwind", "extended downwind");
+            emit.finish(LogActor::Instructor, "Instructed to extend downwind");
             Ok(())
         }
         TrainerCommand::OrbitPattern {
@@ -333,7 +327,13 @@ fn handle_trainer_command(
                 pattern::orbit_pattern(&mut rec, idx, direction)?;
                 prepare_aircraft_updated_with_phase(&mut rec, idx, phase_before)
             };
-            emit.finish(actor, "orbit_pattern", format_args!("orbit {direction:?}"));
+            emit.finish(
+                LogActor::Instructor,
+                format_args!(
+                    "Instructed to make {} orbit in pattern",
+                    pattern_direction_word(direction)
+                ),
+            );
             Ok(())
         }
         TrainerCommand::ResumePattern { aircraft_id } => {
@@ -347,7 +347,10 @@ fn handle_trainer_command(
                     leg,
                 )
             };
-            emit.finish(actor, "resume_pattern", format_args!("leg {}", leg.label()));
+            emit.finish(
+                LogActor::Instructor,
+                format_args!("Instructed to resume traffic pattern ({})", leg.label()),
+            );
             Ok(())
         }
         TrainerCommand::DepartTrafficPattern {
@@ -364,7 +367,10 @@ fn handle_trainer_command(
                     detail,
                 )
             };
-            emit.finish(actor, "depart_traffic_pattern", detail);
+            emit.finish(
+                LogActor::Instructor,
+                format_args!("Instructed to depart traffic pattern ({detail})"),
+            );
             Ok(())
         }
         TrainerCommand::Land {
@@ -382,7 +388,13 @@ fn handle_trainer_command(
                     runway,
                 )
             };
-            emit.finish(actor, "land", format_args!("runway {runway} {option:?}"));
+            emit.finish(
+                LogActor::Instructor,
+                format_args!(
+                    "Cleared to land RWY {runway} ({})",
+                    landing_option_label(option)
+                ),
+            );
             Ok(())
         }
         TrainerCommand::TriggerGoAround { aircraft_id } => {
@@ -393,7 +405,7 @@ fn handle_trainer_command(
                 runway::trigger_go_around(&mut rec, idx)?;
                 prepare_aircraft_updated_with_phase(&mut rec, idx, phase_before)
             };
-            emit.finish(actor, "trigger_go_around", "climb out");
+            emit.finish(LogActor::Instructor, "Instructed to go around");
             Ok(())
         }
         TrainerCommand::TriggerRejectedTakeoff { aircraft_id } => {
@@ -429,7 +441,7 @@ fn handle_trainer_command(
                 }
                 prepare_aircraft_updated_with_phase(&mut rec, idx, phase_before)
             };
-            emit.finish(actor, "trigger_rejected_takeoff", "rejected");
+            emit.finish(LogActor::Instructor, "Triggered rejected takeoff");
             Ok(())
         }
         TrainerCommand::AssignHeading {
@@ -448,11 +460,26 @@ fn handle_trainer_command(
                     assigned,
                 )
             };
-            emit.finish(
-                actor,
-                "assign_heading",
-                format_args!("{assigned:03}° ({turn_direction:?})"),
-            );
+            match turn_direction {
+                TurnDirection::Shortest => {
+                    emit.finish(
+                        LogActor::Instructor,
+                        format_args!("Assigned heading {assigned:03}°"),
+                    );
+                }
+                TurnDirection::Left => {
+                    emit.finish(
+                        LogActor::Instructor,
+                        format_args!("Assigned heading {assigned:03}° (Left)"),
+                    );
+                }
+                TurnDirection::Right => {
+                    emit.finish(
+                        LogActor::Instructor,
+                        format_args!("Assigned heading {assigned:03}° (Right)"),
+                    );
+                }
+            }
             Ok(())
         }
         TrainerCommand::AssignAltitude {
@@ -465,7 +492,10 @@ fn handle_trainer_command(
                 let assigned = airborne::assign_altitude(&mut rec, idx, altitude_ft)?;
                 (prepare_aircraft_updated(&mut rec, idx), assigned)
             };
-            emit.finish(actor, "assign_altitude", format_args!("{assigned} ft"));
+            emit.finish(
+                LogActor::Instructor,
+                format_args!("Assigned altitude {assigned} ft"),
+            );
             Ok(())
         }
         TrainerCommand::AssignSpeed {
@@ -479,8 +509,10 @@ fn handle_trainer_command(
                 (prepare_aircraft_updated(&mut rec, idx), assigned)
             };
             match assigned {
-                Some(spd) => emit.finish(actor, "assign_speed", format_args!("{spd} kt")),
-                None => emit.finish(actor, "assign_speed", "normal phase speed"),
+                Some(spd) => {
+                    emit.finish(LogActor::Instructor, format_args!("Assigned speed {spd} kt"));
+                }
+                None => emit.finish(LogActor::Instructor, "Resumed normal phase speed"),
             }
             Ok(())
         }
@@ -490,7 +522,7 @@ fn handle_trainer_command(
                 rec.queue_session_update(Some(SessionStatus::Paused), None);
                 Arc::clone(&rec.log)
             };
-            log.write(actor, None, "pause_session", "paused");
+            log.write_command(LogActor::Instructor, None, "Paused training session");
             Ok(())
         }
         TrainerCommand::ResumeSession => {
@@ -499,7 +531,7 @@ fn handle_trainer_command(
                 rec.queue_session_update(Some(SessionStatus::Running), None);
                 Arc::clone(&rec.log)
             };
-            log.write(actor, None, "resume_session", "running");
+            log.write_command(LogActor::Instructor, None, "Resumed training session");
             Ok(())
         }
         TrainerCommand::SetEmulatedNeighbors { positions } => {
@@ -508,11 +540,10 @@ fn handle_trainer_command(
                 let count = transfers::set_emulated_neighbors(&mut rec, &positions)?;
                 (Arc::clone(&rec.log), count)
             };
-            log.write(
-                actor,
+            log.write_command(
+                LogActor::Instructor,
                 None,
-                "set_emulated_neighbors",
-                format_args!("{count} online"),
+                format_args!("Updated emulated neighbors ({count} online)"),
             );
             Ok(())
         }
@@ -528,9 +559,8 @@ fn handle_trainer_command(
                 (prepare_aircraft_updated(&mut rec, idx), from)
             };
             emit.finish(
-                actor,
-                "initiate_inbound_transfer",
-                format_args!("from {from}"),
+                LogActor::Instructor,
+                format_args!("Offered inbound transfer from {from}"),
             );
             Ok(())
         }
@@ -541,7 +571,10 @@ fn handle_trainer_command(
                 let result = transfers::cancel_inbound_transfer(&mut rec, idx)?;
                 (prepare_aircraft_updated(&mut rec, idx), result)
             };
-            emit.finish(actor, "cancel_inbound_transfer", result);
+            emit.finish(
+                LogActor::Instructor,
+                format_args!("Cancelled inbound transfer ({result})"),
+            );
             Ok(())
         }
         TrainerCommand::AcceptOutboundTransfer { aircraft_id } => {
@@ -552,9 +585,8 @@ fn handle_trainer_command(
                 (prepare_aircraft_updated(&mut rec, idx), target)
             };
             emit.finish(
-                actor,
-                "accept_outbound_transfer",
-                format_args!("transferred to {target}"),
+                LogActor::Instructor,
+                format_args!("Accepted outbound transfer to {target}"),
             );
             Ok(())
         }
@@ -565,63 +597,80 @@ fn handle_trainer_command(
                 let result = transfers::reject_outbound_transfer(&mut rec, idx)?;
                 (prepare_aircraft_updated(&mut rec, idx), result)
             };
-            emit.finish(actor, "reject_outbound_transfer", result);
+            emit.finish(
+                LogActor::Instructor,
+                format_args!("Rejected outbound transfer ({result})"),
+            );
             Ok(())
         }
     }?;
     publish_session_events(arc)
 }
 
-fn apply_ground_command(
-    arc: &Arc<Mutex<SessionRecord>>,
-    actor: &str,
-    aircraft_id: &AircraftId,
-    command: ground::GroundCommand<'_>,
-) -> Result<(), AppError> {
-    let detail = match &command {
+fn describe_ground_command(command: &ground::GroundCommand<'_>) -> String {
+    match command {
+        ground::GroundCommand::MarkClearanceReceived => "Marked clearance received".into(),
         ground::GroundCommand::StartPushback {
             anchor_id,
             facing_deg,
             with_startup,
-        } => Some(format!(
-            "anchor {} facing {:03}° startup={}",
-            anchor_id.as_str(),
-            facing_deg % 360,
-            with_startup
-        )),
+        } => {
+            if *with_startup {
+                format!(
+                    "Started pushback & startup to {} facing {:03}°",
+                    anchor_id.as_str(),
+                    facing_deg % 360
+                )
+            } else {
+                format!(
+                    "Started pushback to {} facing {:03}°",
+                    anchor_id.as_str(),
+                    facing_deg % 360
+                )
+            }
+        }
+        ground::GroundCommand::ApproveStartup => "Approved engine startup".into(),
         ground::GroundCommand::SetGroundRoute { anchor_ids } => {
             if anchor_ids.is_empty() {
-                Some("cleared".into())
+                "Cleared ground route".into()
             } else {
-                let mut summary = String::with_capacity(anchor_ids.len() * 8);
+                let mut summary = String::with_capacity(24 + anchor_ids.len() * 10);
+                summary.push_str("Assigned ground route ");
                 for (idx, id) in anchor_ids.iter().enumerate() {
                     if idx > 0 {
-                        summary.push_str("->");
+                        summary.push_str(" -> ");
                     }
                     summary.push_str(id.as_str());
                 }
-                Some(summary)
+                summary
             }
         }
-        _ => None,
-    };
-    let (emit, action) = {
+        ground::GroundCommand::MoveGroundAircraft => "Started ground movement".into(),
+        ground::GroundCommand::StopGroundAircraft => "Stopped ground movement".into(),
+        ground::GroundCommand::MarkDepReady => "Marked departure ready".into(),
+        ground::GroundCommand::MarkShutdown => "Marked engine shutdown".into(),
+    }
+}
+
+fn apply_ground_command(
+    arc: &Arc<Mutex<SessionRecord>>,
+    aircraft_id: &AircraftId,
+    command: ground::GroundCommand<'_>,
+) -> Result<(), AppError> {
+    let description = describe_ground_command(&command);
+    let emit = {
         let mut rec = lock_session(arc)?;
         let idx = aircraft_index(&rec, aircraft_id)?;
         let phase_before = AircraftPhase::from_physical(&rec.aircraft[idx].physical);
-        let action = ground::apply(&mut rec, idx, command)?;
-        (
-            prepare_aircraft_updated_with_phase(&mut rec, idx, phase_before),
-            action,
-        )
+        let _ = ground::apply(&mut rec, idx, command)?;
+        prepare_aircraft_updated_with_phase(&mut rec, idx, phase_before)
     };
-    emit.finish(actor, action, detail.as_deref().unwrap_or("accepted"));
+    emit.finish(LogActor::Instructor, description);
     Ok(())
 }
 
 fn spawn_aircraft(
     arc: &Arc<Mutex<SessionRecord>>,
-    actor: &str,
     payload: SpawnAircraftPayload,
 ) -> Result<(), AppError> {
     let SpawnAircraftPayload {
@@ -644,7 +693,7 @@ fn spawn_aircraft(
     if let Some(path) = &initial_path {
         validate_path(path)?;
     }
-    let emit = {
+    let (emit, aircraft_type, initial_phase) = {
         let mut rec = lock_session(arc)?;
         let aircraft_id = AircraftId::new(prefixed_id("ac_", 6));
         let mut aircraft = AircraftState {
@@ -698,7 +747,6 @@ fn spawn_aircraft(
             start_flight_path(&mut rec, idx, path);
         }
         let aircraft = rec.aircraft[idx].clone();
-        let aircraft_id = aircraft.aircraft_id.clone();
         let callsign = aircraft.callsign.clone();
         let initial_phase = AircraftPhase::from_physical(&aircraft.physical);
         let aircraft_type = aircraft.aircraft_type.clone();
@@ -710,7 +758,6 @@ fn spawn_aircraft(
         (
             PendingLog {
                 log: Arc::clone(&rec.log),
-                aircraft_id: Some(aircraft_id),
                 callsign: Some(callsign),
                 phase_change: None,
             },
@@ -718,21 +765,11 @@ fn spawn_aircraft(
             initial_phase,
         )
     };
-    emit.0.finish(
-        actor,
-        "spawn_aircraft",
-        format_args!("type={} phase={}", emit.1, emit.2),
+    emit.finish(
+        LogActor::Instructor,
+        format_args!("Spawned {aircraft_type} ({initial_phase})"),
     );
     Ok(())
-}
-
-fn student_actor_label(rec: &SessionRecord) -> &'static str {
-    match rec.student_position.as_ref().map(|p| p.position_type) {
-        Some(StudentPositionType::Del) => "student:position_del",
-        Some(StudentPositionType::Gnd) => "student:position_gnd",
-        Some(StudentPositionType::Twr) => "student:position_twr",
-        None => ACTOR_STUDENT,
-    }
 }
 
 fn handle_student_command(
@@ -741,7 +778,7 @@ fn handle_student_command(
 ) -> Result<(), AppError> {
     match command {
         StudentCommand::SelectPosition { callsign } => {
-            let (actor, log, selected, pos_type, frequency) = {
+            let (log, selected, pos_type, frequency) = {
                 let mut rec = lock_session(arc)?;
                 let selected = transfers::select_position(&mut rec, callsign.as_str())?;
                 let (pos_type, frequency) = rec
@@ -749,54 +786,39 @@ fn handle_student_command(
                     .as_ref()
                     .map(|p| (p.position_type, p.frequency_mhz.clone()))
                     .unwrap_or((StudentPositionType::Gnd, None));
-                (
-                    student_actor_label(&rec),
-                    Arc::clone(&rec.log),
-                    selected,
-                    pos_type,
-                    frequency,
-                )
+                (Arc::clone(&rec.log), selected, pos_type, frequency)
             };
-            log.write(actor, None, "select_position", &selected);
             log.write_position_active(
-                actor,
+                LogActor::Student,
                 pos_type,
                 Some(selected.as_str()),
                 frequency.as_deref(),
-                POSITION_STATUS_ACTIVE,
+                PositionEvent::Activated,
             );
         }
         StudentCommand::AssumeAircraft { aircraft_id } => {
-            let (actor, result, emit) = {
+            let emit = {
                 let mut rec = lock_session(arc)?;
                 let idx = aircraft_index(&rec, &aircraft_id)?;
-                let result = transfers::assume_aircraft(&mut rec, idx)?;
-                (
-                    student_actor_label(&rec),
-                    result,
-                    prepare_aircraft_updated(&mut rec, idx),
-                )
+                let _ = transfers::assume_aircraft(&mut rec, idx)?;
+                prepare_aircraft_updated(&mut rec, idx)
             };
-            emit.finish(actor, "assume_aircraft", result);
+            emit.finish(LogActor::Student, "Assumed aircraft");
         }
         StudentCommand::ReleaseAircraft { aircraft_id } => {
-            let (actor, result, emit) = {
+            let emit = {
                 let mut rec = lock_session(arc)?;
                 let idx = aircraft_index(&rec, &aircraft_id)?;
-                let result = transfers::release_aircraft(&mut rec, idx)?;
-                (
-                    student_actor_label(&rec),
-                    result,
-                    prepare_aircraft_updated(&mut rec, idx),
-                )
+                let _ = transfers::release_aircraft(&mut rec, idx)?;
+                prepare_aircraft_updated(&mut rec, idx)
             };
-            emit.finish(actor, "release_aircraft", result);
+            emit.finish(LogActor::Student, "Released aircraft");
         }
         StudentCommand::UpdateAircraft {
             aircraft_id,
             changes,
         } => {
-            let (actor, emit) = {
+            let emit = {
                 let mut rec = lock_session(arc)?;
                 let idx = aircraft_index(&rec, &aircraft_id)?;
                 let student = &mut rec.aircraft[idx].student;
@@ -804,15 +826,12 @@ fn handle_student_command(
                     return Err(AppError::Forbidden);
                 }
                 apply_student_changes(student, changes)?;
-                (
-                    student_actor_label(&rec),
-                    prepare_aircraft_updated(&mut rec, idx),
-                )
+                prepare_aircraft_updated(&mut rec, idx)
             };
-            emit.finish(actor, "update_aircraft", "updated");
+            emit.finish(LogActor::Student, "Updated aircraft label marks");
         }
         StudentCommand::HandoffAircraft { aircraft_id } => {
-            let (actor, emit) = {
+            let emit = {
                 let mut rec = lock_session(arc)?;
                 let idx = aircraft_index(&rec, &aircraft_id)?;
                 let student = &mut rec.aircraft[idx].student;
@@ -824,44 +843,33 @@ fn handle_student_command(
                     ));
                 }
                 student.label_control = LabelControlState::Transferred;
-                (
-                    student_actor_label(&rec),
-                    prepare_aircraft_updated(&mut rec, idx),
-                )
+                prepare_aircraft_updated(&mut rec, idx)
             };
-            emit.finish(actor, "handoff_aircraft", "handed off");
+            emit.finish(LogActor::Student, "Handed off aircraft");
         }
         StudentCommand::AcceptTransfer { aircraft_id } => {
-            let (actor, result, emit) = {
+            let emit = {
                 let mut rec = lock_session(arc)?;
                 let idx = aircraft_index(&rec, &aircraft_id)?;
-                let result = transfers::accept_transfer(&mut rec, idx)?;
-                (
-                    student_actor_label(&rec),
-                    result,
-                    prepare_aircraft_updated(&mut rec, idx),
-                )
+                let _ = transfers::accept_transfer(&mut rec, idx)?;
+                prepare_aircraft_updated(&mut rec, idx)
             };
-            emit.finish(actor, "accept_transfer", result);
+            emit.finish(LogActor::Student, "Accepted inbound transfer");
         }
         StudentCommand::RejectTransfer { aircraft_id } => {
-            let (actor, result, emit) = {
+            let emit = {
                 let mut rec = lock_session(arc)?;
                 let idx = aircraft_index(&rec, &aircraft_id)?;
-                let result = transfers::reject_transfer(&mut rec, idx)?;
-                (
-                    student_actor_label(&rec),
-                    result,
-                    prepare_aircraft_updated(&mut rec, idx),
-                )
+                let _ = transfers::reject_transfer(&mut rec, idx)?;
+                prepare_aircraft_updated(&mut rec, idx)
             };
-            emit.finish(actor, "reject_transfer", result);
+            emit.finish(LogActor::Student, "Rejected inbound transfer");
         }
         StudentCommand::InitiateTransfer {
             aircraft_id,
             target_position,
         } => {
-            let (actor, target, emit) = {
+            let (target, emit) = {
                 let mut rec = lock_session(arc)?;
                 let idx = aircraft_index(&rec, &aircraft_id)?;
                 let target = transfers::initiate_outbound_transfer(
@@ -869,26 +877,21 @@ fn handle_student_command(
                     idx,
                     target_position.as_str(),
                 )?;
-                (
-                    student_actor_label(&rec),
-                    target,
-                    prepare_aircraft_updated(&mut rec, idx),
-                )
+                (target, prepare_aircraft_updated(&mut rec, idx))
             };
-            emit.finish(actor, "initiate_transfer", format_args!("to {target}"));
+            emit.finish(
+                LogActor::Student,
+                format_args!("Offered outbound transfer to {target}"),
+            );
         }
         StudentCommand::CancelTransfer { aircraft_id } => {
-            let (actor, result, emit) = {
+            let emit = {
                 let mut rec = lock_session(arc)?;
                 let idx = aircraft_index(&rec, &aircraft_id)?;
-                let result = transfers::cancel_outbound_transfer(&mut rec, idx)?;
-                (
-                    student_actor_label(&rec),
-                    result,
-                    prepare_aircraft_updated(&mut rec, idx),
-                )
+                let _ = transfers::cancel_outbound_transfer(&mut rec, idx)?;
+                prepare_aircraft_updated(&mut rec, idx)
             };
-            emit.finish(actor, "cancel_transfer", result);
+            emit.finish(LogActor::Student, "Cancelled outbound transfer");
         }
     }
     publish_session_events(arc)
@@ -982,10 +985,9 @@ pub(super) fn queue_aircraft_updated(rec: &mut SessionRecord, idx: usize) -> Air
 
 fn prepare_aircraft_updated(rec: &mut SessionRecord, idx: usize) -> PendingLog {
     let callsign = rec.aircraft[idx].callsign.clone();
-    let aircraft_id = queue_aircraft_updated(rec, idx);
+    let _ = queue_aircraft_updated(rec, idx);
     PendingLog {
         log: Arc::clone(&rec.log),
-        aircraft_id: Some(aircraft_id),
         callsign: Some(callsign),
         phase_change: None,
     }
@@ -1001,7 +1003,7 @@ fn prepare_aircraft_updated_with_phase(
     let telemetry = AircraftTelemetry::from(&rec.aircraft[idx].physical);
     let aircraft_id = queue_aircraft_updated(rec, idx);
     let phase_change = (phase_before != phase_after).then(|| PhaseChangeRecord {
-        aircraft_id: aircraft_id.clone(),
+        aircraft_id,
         callsign: callsign.clone(),
         from: phase_before,
         to: phase_after,
@@ -1009,7 +1011,6 @@ fn prepare_aircraft_updated_with_phase(
     });
     PendingLog {
         log: Arc::clone(&rec.log),
-        aircraft_id: Some(aircraft_id),
         callsign: Some(callsign),
         phase_change,
     }
@@ -1133,7 +1134,7 @@ mod tests {
             },
         )
         .unwrap();
-        update.finish("trainer", "set_speed", "accepted");
+        update.finish(LogActor::Instructor, "Set speed");
 
         assert!(matches!(
             &*receiver.try_recv().unwrap(),

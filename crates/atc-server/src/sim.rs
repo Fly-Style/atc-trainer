@@ -22,8 +22,7 @@ pub use pattern::{DirectToPoint, TrafficPatternMotion};
 use runway::{Approach, Rollout, RunwayNext, TakeoffRoll};
 
 use crate::logging::{
-    AircraftPhase, AircraftTelemetry, PhaseChangeRecord, PositionTrackSample, SessionLog,
-    ACTOR_SIM,
+    AircraftPhase, AircraftTelemetry, LogActor, PhaseChangeRecord, PositionTrackSample, SessionLog,
 };
 use crate::sessions::{lock_session, publish_session_events, SessionRecord};
 
@@ -34,6 +33,7 @@ const ACTION_LEFT_TOWER_VIEW: &str = "left_tower_view";
 const ACTION_SIM_TICK: &str = "sim_tick";
 const RESULT_REMOVED: &str = "removed";
 const RESULT_STATE_UPDATED: &str = "state updated";
+const DESC_LEFT_TOWER_VIEW: &str = "Left tower airspace (removed)";
 
 const METRES_PER_DEGREE: f64 = 6_371_000.0 * std::f64::consts::PI / 180.0;
 const METRES_PER_SECOND_PER_KNOT: f64 = 1852.0 / 3600.0;
@@ -105,16 +105,10 @@ impl PendingSimLogs {
 
     fn flush_to(&mut self, log: &SessionLog) {
         for change in self.phase_changes.drain(..) {
-            log.write_phase_change(ACTOR_SIM, &change);
+            log.write_phase_change(LogActor::Sim, &change);
         }
-        for (aircraft_id, callsign) in self.removals.drain(..) {
-            log.write_aircraft(
-                ACTOR_SIM,
-                &aircraft_id,
-                &callsign,
-                ACTION_LEFT_TOWER_VIEW,
-                RESULT_REMOVED,
-            );
+        for (_, callsign) in self.removals.drain(..) {
+            log.write_command(LogActor::Sim, Some(&callsign), DESC_LEFT_TOWER_VIEW);
         }
         for sample in self.position_tracks.drain(..) {
             log.write_position_track(&sample);

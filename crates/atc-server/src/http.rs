@@ -19,8 +19,10 @@ use axum::Json;
 use crate::app::AppState;
 use crate::auth::{BearerToken, TokenSubject};
 use crate::error::AppError;
-use crate::logging::{ACTOR_STUDENT, POSITION_STATUS_JOINED, POSITION_STATUS_OPEN};
+use crate::logging::{LogActor, PositionEvent};
 use crate::sessions::{lock_session, prefixed_id, SessionSeed};
+
+const POSITION_OPEN_RESPONSE: &str = "open";
 
 pub async fn trainer_login(
     State(state): State<AppState>,
@@ -104,7 +106,7 @@ pub async fn create_student_position(
     Path(session_id): Path<String>,
     Json(req): Json<CreateStudentPositionRequest>,
 ) -> Result<Json<CreateStudentPositionResponse>, AppError> {
-    let trainer_id = require_trainer(&state, &token)?;
+    let _trainer_id = require_trainer(&state, &token)?;
     let arc = state
         .registry
         .get(session_id.as_str())
@@ -132,16 +134,16 @@ pub async fn create_student_position(
         (position_id, Arc::clone(&rec.log))
     };
     log.write_position_active(
-        trainer_id.as_str(),
+        LogActor::Instructor,
         req.position_type,
         None,
         None,
-        POSITION_STATUS_OPEN,
+        PositionEvent::Opened,
     );
     Ok(Json(CreateStudentPositionResponse {
         position_id,
         position_type: req.position_type,
-        status: POSITION_STATUS_OPEN.into(),
+        status: POSITION_OPEN_RESPONSE.into(),
     }))
 }
 
@@ -194,11 +196,11 @@ pub async fn join_student(
         )
     };
     log.write_position_active(
-        ACTOR_STUDENT,
+        LogActor::Student,
         position_type,
         position_callsign.as_deref(),
         frequency_mhz.as_deref(),
-        POSITION_STATUS_JOINED,
+        PositionEvent::Joined,
     );
     let student_token = state
         .tokens
@@ -220,7 +222,7 @@ pub async fn start_session(
     Path(session_id): Path<String>,
     Json(_req): Json<StartSessionRequest>,
 ) -> Result<Json<StartSessionResponse>, AppError> {
-    let trainer_id = require_trainer(&state, &token)?;
+    let _trainer_id = require_trainer(&state, &token)?;
     let arc = state
         .registry
         .get(session_id.as_str())
@@ -235,7 +237,7 @@ pub async fn start_session(
         rec.revision = rec.revision.saturating_add(1);
         (rec.status, Arc::clone(&rec.log), rec.session_start_log())
     };
-    log.write_session_started(trainer_id.as_str(), &start_log);
+    log.write_session_started(&start_log);
     Ok(Json(StartSessionResponse { status }))
 }
 

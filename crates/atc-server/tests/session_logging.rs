@@ -1,6 +1,7 @@
 use std::path::Path;
 use std::time::Duration;
 
+use atc_server::logging::SESSION_LOG_HEADER;
 use atc_server::sim::{step_session, SIM_TICK_SECS};
 use atc_shared::aircraft::{
     AircraftOrigin, AircraftState, FlightPlan, FlightRuleType, MovementMode, PhysicalAircraftState,
@@ -34,8 +35,8 @@ const AC_PARKED_ID: &str = "ac_parked";
 const CALLSIGN_DEP: &str = "AUI101";
 const CALLSIGN_PARKED: &str = "WZZ202";
 const ACTION_SIM_TICK: &str = "sim_tick";
-const LOG_ACTION_SIM_TICK: &str = "action=sim_tick";
-const LOG_EVENT_POSITION_TRACK: &str = "event=position_track";
+const LOG_TRACK_MARKER: &str = "TRACK  ";
+const LOG_STATE_CHANGED: &str = "Aircraft state changed:";
 const SAMPLE_SENT_AT: &str = "2026-12-12T12:00:00Z";
 const TYPE_TRAINER_COMMAND: &str = "trainer_command";
 const TYPE_STUDENT_COMMAND: &str = "student_command";
@@ -356,16 +357,16 @@ async fn session_log_records_start_active_position_commands_phase_changes_and_10
     }
 
     let after_9s = wait_for_log_content(&log_path, |c| {
-        c.contains("action=takeoff") && c.contains("callsign=AUI101")
+        c.contains("[ I ] CMD    AUI101   Cleared for takeoff RWY 36R")
     })
     .await;
     assert!(
-        !after_9s.contains(LOG_ACTION_SIM_TICK),
+        !after_9s.contains(ACTION_SIM_TICK),
         "per-second sim_tick lines should not spam the session log"
     );
     assert!(
-        !after_9s.contains(LOG_EVENT_POSITION_TRACK),
-        "position_track must not fire before 10 seconds have elapsed"
+        !after_9s.contains(LOG_TRACK_MARKER),
+        "position reports must not fire before 10 seconds have elapsed"
     );
 
     // Tick 10 triggers the first 10-second position snapshot for EVERY aircraft (moving + parked).
@@ -376,13 +377,13 @@ async fn session_log_records_start_active_position_commands_phase_changes_and_10
 
     let after_10s = wait_for_log_content(&log_path, |c| {
         c.lines()
-            .filter(|line| line.contains(LOG_EVENT_POSITION_TRACK))
+            .filter(|line| line.contains(LOG_TRACK_MARKER))
             .count()
             == 2
     })
     .await;
-    assert!(after_10s.contains("callsign=AUI101 event=position_track"));
-    assert!(after_10s.contains("callsign=WZZ202 event=position_track phase=cleared/parked"));
+    assert!(after_10s.contains("[SIM] TRACK  AUI101   Position report:"));
+    assert!(after_10s.contains("[SIM] TRACK  WZZ202   Position report: Cleared (Parked)"));
 
     // Continue stepping until AUI101 lifts off into airborne flight (phase transitions logged)
     // and passes multiple 10-second boundaries.
@@ -432,50 +433,50 @@ async fn session_log_records_start_active_position_commands_phase_changes_and_10
         }
     }
 
-    let final_log = wait_for_log_content(&log_path, |c| {
-        c.contains("tgt_hdg=270") && c.contains("tgt_alt=5000")
-    })
-    .await;
+    let final_log =
+        wait_for_log_content(&log_path, |c| c.contains("Targets: HDG 270°, ALT 5000 ft")).await;
 
-    // 1. Session start + active position
+    // 1. Session header + active position
     assert!(
-        final_log.contains("event=session_started name=\"UKBB Tower Log Test\" airport=UKBB"),
-        "missing session_started:\n{final_log}"
+        final_log.contains(SESSION_LOG_HEADER)
+            && final_log.contains("\"UKBB Tower Log Test\"")
+            && final_log.contains("Airport:  UKBB"),
+        "missing session header:\n{final_log}"
     );
     assert!(
-        final_log.contains(
-            "event=position_active position_type=twr position_callsign=UKBB_TWR frequency=119.300 status=active"
-        ),
+        final_log.contains("[ S ] POS    Active position set to UKBB_TWR (119.300 MHz, TWR)"),
         "missing active position selection:\n{final_log}"
     );
 
     // 2. Instructor commands
-    assert!(final_log.contains("action=set_active_runway result=\"36L\""));
-    assert!(final_log.contains("callsign=WZZ202 action=mark_clearance_received"));
-    assert!(final_log.contains("callsign=AUI101 action=takeoff result=\"runway 36R\""));
-    assert!(final_log.contains("callsign=AUI101 action=assign_heading result=\"270° (Left)\""));
-    assert!(final_log.contains("callsign=AUI101 action=assign_altitude result=\"5000 ft\""));
+    assert!(final_log.contains("[ I ] CMD    Active runway changed to 36L"));
+    assert!(final_log.contains("[ I ] CMD    WZZ202   Marked clearance received"));
+    assert!(final_log.contains("[ I ] CMD    AUI101   Cleared for takeoff RWY 36R"));
+    assert!(final_log.contains("[ I ] CMD    AUI101   Assigned heading 270° (Left)"));
+    assert!(final_log.contains("[ I ] CMD    AUI101   Assigned altitude 5000 ft"));
 
     // 3. Flight phase changes (command-driven + 1 Hz sim-driven takeoff roll -> airborne)
     assert!(
-        final_log.contains("callsign=WZZ202 event=phase_change from=new/parked to=cleared/parked"),
+        final_log.contains(
+            "[ I ] STATE  WZZ202   Aircraft state changed: New (Parked) -> Cleared (Parked)"
+        ),
         "missing command phase change:\n{final_log}"
     );
     assert!(
-        final_log.contains("callsign=AUI101 event=phase_change")
-            && final_log.contains("to=dep_ready/takeoff_roll(takeoff)")
-            && final_log.contains("to=flight/airborne(takeoff)"),
+        final_log.contains(LOG_STATE_CHANGED)
+            && final_log.contains("-> Takeoff Roll")
+            && final_log.contains("-> Airborne (Takeoff)"),
         "missing takeoff roll / airborne phase transitions:\n{final_log}"
     );
 
     // 4. Periodic 10-second position tracks (multiple intervals, all aircraft, no sim_tick spam)
     let track_lines = final_log
         .lines()
-        .filter(|line| line.contains(LOG_EVENT_POSITION_TRACK))
+        .filter(|line| line.contains(LOG_TRACK_MARKER))
         .count();
     assert!(
         track_lines >= 12,
-        "expected >= 12 position_track lines across 65s for 2 aircraft, got {track_lines}:\n{final_log}"
+        "expected >= 12 TRACK lines across 65s for 2 aircraft, got {track_lines}:\n{final_log}"
     );
-    assert!(!final_log.contains(LOG_ACTION_SIM_TICK));
+    assert!(!final_log.contains(ACTION_SIM_TICK));
 }

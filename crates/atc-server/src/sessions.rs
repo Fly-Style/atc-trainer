@@ -29,7 +29,7 @@ use tokio::task::JoinHandle;
 
 use crate::config::ServerConfig;
 use crate::error::AppError;
-use crate::logging::{SessionLog, SessionStartLog, NONE_VALUE};
+use crate::logging::{SessionLog, SessionStartLog};
 use crate::scenario::resolve_standalone_scenario;
 use crate::sim::{spawn_session_loop, AircraftMotion};
 
@@ -365,7 +365,6 @@ impl SessionRegistry {
             ),
         };
 
-        let actor_label = lead_trainer_id.as_str().to_owned();
         let record = SessionRecord {
             anchors,
             traffic_patterns,
@@ -391,24 +390,11 @@ impl SessionRegistry {
             transition_altitude_ft,
             revision: 1,
             broadcaster,
-            log: Arc::clone(&log),
+            log,
             sim_task: None,
             events: SessionEvents::default(),
             position_track_elapsed_secs: 0.0,
         };
-        log.write(
-            &actor_label,
-            None,
-            "session_created",
-            format_args!(
-                "name={} airport={} sector={} active_runway={} aircraft_count={}",
-                record.name,
-                record.airport_icao.as_deref().unwrap_or(NONE_VALUE),
-                record.sector_name,
-                record.active_runway,
-                record.aircraft.len(),
-            ),
-        );
         let arc = Arc::new(Mutex::new(record));
         lock_session(&arc)?.ensure_sim_task(&arc);
         let mut inner = self
