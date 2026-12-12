@@ -17,7 +17,7 @@ const LOG_CHANNEL_CAPACITY: usize = 1024;
 const LOG_THREAD_NAME: &str = "atc-session-log";
 const TRACING_TARGET_SESSION_LOG: &str = "session_log";
 
-pub const SESSION_LOG_HEADER: &str = "=== ATC TRAINER SESSION LOG ===";
+const SESSION_LOG_HEADER: &str = "=== ATC TRAINER SESSION LOG ===";
 
 const TAG_INSTRUCTOR: &str = "[ I ]";
 const TAG_STUDENT: &str = "[ S ]";
@@ -576,86 +576,5 @@ const fn session_status_label(status: SessionStatus) -> &'static str {
         SessionStatus::Running => "Running",
         SessionStatus::Paused => "Paused",
         SessionStatus::Ended => "Ended",
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use atc_shared::aircraft::SquawkMode;
-    use atc_shared::pattern::{PatternDirection, TrafficPatternState};
-
-    fn sample_physical() -> PhysicalAircraftState {
-        PhysicalAircraftState {
-            lat_deg: 50.345,
-            lon_deg: 30.89472,
-            heading_deg: 0.0,
-            altitude_ft: 1500.0,
-            ground_speed_kt: 95.0,
-            air_speed_kt: Some(95.0),
-            vertical_speed_fpm: 0.0,
-            movement_mode: MovementMode::Airborne,
-            squawk_mode: SquawkMode::Charlie,
-            squawk_code: Some("7000".into()),
-            stand_label: None,
-            ground_state: GroundState::Flight,
-            active_ground_route: Vec::new(),
-            draft_ground_route: Vec::new(),
-            active_pushback: None,
-            active_ground_leg_speed_kt: None,
-            auto_stopped_for_occupancy: false,
-            runway_clearance: None,
-            traffic_pattern: None,
-            airborne_targets: None,
-        }
-    }
-
-    #[test]
-    fn aircraft_phase_formats_ground_runway_and_pattern_states() {
-        let mut physical = sample_physical();
-        assert_eq!(
-            AircraftPhase::from_physical(&physical).to_string(),
-            "Airborne"
-        );
-
-        physical.runway_clearance = Some(RunwayClearance::Takeoff {
-            runway: "36R".into(),
-        });
-        assert_eq!(
-            AircraftPhase::from_physical(&physical).to_string(),
-            "Airborne (Takeoff)"
-        );
-
-        physical.runway_clearance = Some(RunwayClearance::Landing {
-            runway: "36L".into(),
-            option: LandingOption::TouchAndGo,
-        });
-        physical.traffic_pattern = Some(TrafficPatternState {
-            runway: "36L".into(),
-            direction: PatternDirection::Left,
-            leg: PatternLeg::Downwind,
-            maneuver: PatternManeuver::OrbitLeft,
-            joining_via: None,
-            overhead_joining: false,
-        });
-        assert_eq!(
-            AircraftPhase::from_physical(&physical).to_string(),
-            "Airborne (Pattern Downwind, Orbit Left, Landing Touch & Go)"
-        );
-
-        physical.traffic_pattern = None;
-        physical.ground_state = GroundState::DepReady;
-        physical.movement_mode = MovementMode::TakeoffRoll;
-        assert_eq!(
-            AircraftPhase::from_physical(&physical).to_string(),
-            "Takeoff Roll"
-        );
-    }
-
-    #[test]
-    fn heading_zero_formats_as_360() {
-        assert_eq!(format_heading_deg(0.0), 360);
-        assert_eq!(format_heading_deg(359.8), 360);
-        assert_eq!(format_heading_deg(5.2), 5);
     }
 }

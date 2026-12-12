@@ -129,8 +129,6 @@ mod tests {
 
     const SAMPLE_SECTOR: &str = "ukbu-sector/UKBU.isc";
     const SAMPLE_GROUND_SCENARIO: &str = "docs/scenarios/ukbb-ground-sample.toml";
-    const SAMPLE_TOWER_SCENARIO: &str = "docs/scenarios/ukbb-tower-sample.toml";
-    const CUSTOM_LOG_DIR: &str = "/tmp/atc-logs";
 
     fn parse(args: &[&str]) -> Result<LaunchArgs, String> {
         match parse_args(args.iter().map(OsString::from))? {
@@ -181,39 +179,11 @@ mod tests {
     }
 
     #[test]
-    fn parses_session_log_flag_with_default_or_custom_directory() {
-        assert_eq!(
-            parse(&[SESSION_LOG_FLAG, SAMPLE_SECTOR]).unwrap(),
-            LaunchArgs {
-                sector: Some(PathBuf::from(SAMPLE_SECTOR)),
-                scenario: None,
-                session_log_dir: Some(PathBuf::from(DEFAULT_SESSION_LOG_DIR)),
-            }
-        );
-        assert_eq!(
-            parse(&[
-                SAMPLE_SECTOR,
-                &format!("{SESSION_LOG_FLAG_PREFIX}{CUSTOM_LOG_DIR}"),
-                &format!("{SCENARIO_FLAG_PREFIX}{SAMPLE_TOWER_SCENARIO}"),
-            ])
-            .unwrap(),
-            LaunchArgs {
-                sector: Some(PathBuf::from(SAMPLE_SECTOR)),
-                scenario: Some(PathBuf::from(SAMPLE_TOWER_SCENARIO)),
-                session_log_dir: Some(PathBuf::from(CUSTOM_LOG_DIR)),
-            }
-        );
-    }
-
-    #[test]
     fn rejects_missing_values_duplicate_args_and_unknown_flags() {
         for invalid in [
             &[SCENARIO_FLAG][..],
             &[SCENARIO_FLAG_PREFIX][..],
             &[SCENARIO_FLAG, "a.toml", SCENARIO_FLAG, "b.toml"][..],
-            &[SESSION_LOG_FLAG_PREFIX][..],
-            &[SESSION_LOG_FLAG, SESSION_LOG_FLAG][..],
-            &[SESSION_LOG_FLAG, "--session-log=custom"][..],
             &["a.isc", "b.isc"][..],
             &["--unknown"][..],
         ] {

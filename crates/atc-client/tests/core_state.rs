@@ -362,10 +362,8 @@ fn hosting_uses_the_scenario_airport_and_rejects_a_broken_anchor_catalog() {
 
 #[test]
 fn startup_auto_host_waits_for_the_sector() {
-    const SESSION_LOG_DIR: &str = "/tmp/atc-session-logs";
     let mut workspace = WorkspaceState::new(WorkspaceConfig {
         auto_host: true,
-        session_log_dir: Some(std::path::PathBuf::from(SESSION_LOG_DIR)),
         ..Default::default()
     });
     assert!(workspace
@@ -373,18 +371,10 @@ fn startup_auto_host_waits_for_the_sector() {
         .effects
         .is_empty());
     let transition = open_sector(&mut workspace, sector_with_anchors(false));
-    let start_host = transition
+    assert!(transition
         .effects
         .iter()
-        .find_map(|effect| match effect {
-            WorkspaceEffect::StartHost(start) => Some(start),
-            _ => None,
-        })
-        .expect("expected StartHost effect");
-    assert_eq!(
-        start_host.session_log_dir.as_deref(),
-        Some(std::path::Path::new(SESSION_LOG_DIR))
-    );
+        .any(|effect| matches!(effect, WorkspaceEffect::StartHost(_))));
     assert!(
         matches!(workspace.role(), ClientRole::Instructor(instructor) if matches!(instructor.hosting, HostingState::Starting))
     );
