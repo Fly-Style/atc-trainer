@@ -270,9 +270,6 @@ impl TrafficPatternGeometry {
         let direction = direction_override
             .or_else(|| published_def.map(|def| def.direction))
             .unwrap_or(PatternDirection::Left);
-        let pattern_height_ft = published_def
-            .map_or(DEFAULT_PATTERN_HEIGHT_FT, |def| def.pattern_altitude_ft)
-            .max(500.0);
         let downwind_offset_nm = published_def
             .map_or(DEFAULT_DOWNWIND_OFFSET_NM, |def| def.downwind_offset_nm)
             .max(0.5);
@@ -319,7 +316,7 @@ impl TrafficPatternGeometry {
             upwind_turn_along_m,
             base_turn_along_m,
             downwind_offset_m,
-            pattern_height_ft,
+            pattern_height_ft: DEFAULT_PATTERN_HEIGHT_FT,
             upwind_turn_point: (0.0, 0.0),
             downwind_entry_point: (0.0, 0.0),
             base_turn_point: (0.0, 0.0),

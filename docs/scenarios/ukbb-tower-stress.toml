@@ -1,0 +1,256 @@
+# UKBB Tower stress scenario: edge cases for the 36L VFR traffic pattern and 36R IFR traffic.
+# Use it to check the pattern joins, the base turn point, the landing options and the go-around.
+# The published 36L pattern is left-hand and lies west of the runway (docs/anchors/UKBB.toml).
+#
+# PAT1  waits at RWY-36L-TORA. Use "Takeoff & TP" for a full circuit from the ground.
+# PAT2  flies abeam the 36L midfield on the downwind side. Use "Join DOWNWIND" as the baseline join.
+# EAST1 flies 2 NM east of 36R, on the wrong side. Use "Join DOWNWIND": the aircraft must cross both runways.
+# FIN1  flies 4 NM south on the 36L extended centreline, past the base turn point. Use "Join DOWNWIND".
+# NTH1  flies 2 NM north of the 18R threshold, inbound. Use "Join BASE-TO-FINAL" ahead of the TDZ.
+# OVH1  flies 3 NM east at 2,000 ft. Use "Overhead join".
+# KILO1 flies near VFR point KILO. Use "Join via KILO" to DOWNWIND.
+# AUI101 waits at RWY-36R-TORA. WZZ915 flies 6 NM south of 36R at 2,500 ft.
+scenario_id = "ukbb_twr_stress"
+name = "UKBB Tower Stress"
+sector = "UKBU"
+airport = "UKBB"
+student_position_type = "twr"
+initial_active_runway = "36R"
+metar = "UKBB 121200Z 36008KT CAVOK 05/01 Q1018"
+
+[[aircraft]]
+aircraft_id = "ac_pat1"
+callsign = "PAT1"
+aircraft_type = "C172"
+wake_turbulence = "L"
+
+[aircraft.flight_plan]
+flight_rules = "vfr"
+departure_airfield = "UKBB"
+destination_airfield = "UKBB"
+cruise_altitude_ft = 1500
+route = "LOCAL CIRCUITS RWY 36L"
+
+[aircraft.physical]
+ground_state = "dep_ready"
+anchor = "RWY-36L-TORA"
+heading_deg = 3.0
+movement_mode = "holding"
+squawk_mode = "charlie"
+squawk_code = "7001"
+
+[aircraft.student]
+label_control = "assumed"
+
+[[aircraft]]
+aircraft_id = "ac_pat2"
+callsign = "PAT2"
+aircraft_type = "C172"
+wake_turbulence = "L"
+
+[aircraft.flight_plan]
+flight_rules = "vfr"
+departure_airfield = "UKBB"
+destination_airfield = "UKBB"
+cruise_altitude_ft = 1500
+
+[aircraft.physical]
+ground_state = "flight"
+lat = 50.3360
+lon = 30.8460
+heading_deg = 183.0
+altitude_ft = 1500.0
+ground_speed_kt = 90.0
+air_speed_kt = 90.0
+movement_mode = "airborne"
+squawk_mode = "charlie"
+squawk_code = "7002"
+
+[aircraft.student]
+label_control = "assumed"
+
+[[aircraft]]
+aircraft_id = "ac_east1"
+callsign = "EAST1"
+aircraft_type = "C172"
+wake_turbulence = "L"
+
+[aircraft.flight_plan]
+flight_rules = "vfr"
+departure_airfield = "UKKK"
+destination_airfield = "UKBB"
+cruise_altitude_ft = 1500
+
+[aircraft.physical]
+ground_state = "flight"
+lat = 50.3360
+lon = 30.9550
+heading_deg = 270.0
+altitude_ft = 1500.0
+ground_speed_kt = 90.0
+air_speed_kt = 90.0
+movement_mode = "airborne"
+squawk_mode = "charlie"
+squawk_code = "7003"
+
+[aircraft.student]
+label_control = "free"
+
+[[aircraft]]
+aircraft_id = "ac_fin1"
+callsign = "FIN1"
+aircraft_type = "C172"
+wake_turbulence = "L"
+
+[aircraft.flight_plan]
+flight_rules = "vfr"
+departure_airfield = "UKKV"
+destination_airfield = "UKBB"
+cruise_altitude_ft = 1500
+
+[aircraft.physical]
+ground_state = "flight"
+lat = 50.2580
+lon = 30.8750
+heading_deg = 3.0
+altitude_ft = 1500.0
+ground_speed_kt = 90.0
+air_speed_kt = 90.0
+movement_mode = "airborne"
+squawk_mode = "charlie"
+squawk_code = "7004"
+
+[aircraft.student]
+label_control = "free"
+
+[[aircraft]]
+aircraft_id = "ac_nth1"
+callsign = "NTH1"
+aircraft_type = "C172"
+wake_turbulence = "L"
+
+[aircraft.flight_plan]
+flight_rules = "vfr"
+departure_airfield = "UKKM"
+destination_airfield = "UKBB"
+cruise_altitude_ft = 1500
+
+[aircraft.physical]
+ground_state = "flight"
+lat = 50.3850
+lon = 30.8830
+heading_deg = 183.0
+altitude_ft = 1500.0
+ground_speed_kt = 90.0
+air_speed_kt = 90.0
+movement_mode = "airborne"
+squawk_mode = "charlie"
+squawk_code = "7005"
+
+[aircraft.student]
+label_control = "free"
+
+[[aircraft]]
+aircraft_id = "ac_ovh1"
+callsign = "OVH1"
+aircraft_type = "C172"
+wake_turbulence = "L"
+
+[aircraft.flight_plan]
+flight_rules = "vfr"
+departure_airfield = "UKKJ"
+destination_airfield = "UKBB"
+cruise_altitude_ft = 2000
+
+[aircraft.physical]
+ground_state = "flight"
+lat = 50.3350
+lon = 30.9600
+heading_deg = 270.0
+altitude_ft = 2000.0
+ground_speed_kt = 90.0
+air_speed_kt = 90.0
+movement_mode = "airborne"
+squawk_mode = "charlie"
+squawk_code = "7006"
+
+[aircraft.student]
+label_control = "free"
+
+[[aircraft]]
+aircraft_id = "ac_kilo1"
+callsign = "KILO1"
+aircraft_type = "C172"
+wake_turbulence = "L"
+
+[aircraft.flight_plan]
+flight_rules = "vfr"
+departure_airfield = "UKKT"
+destination_airfield = "UKBB"
+cruise_altitude_ft = 2000
+
+[aircraft.physical]
+ground_state = "flight"
+lat = 50.3000
+lon = 30.6900
+heading_deg = 45.0
+altitude_ft = 2000.0
+ground_speed_kt = 90.0
+air_speed_kt = 90.0
+movement_mode = "airborne"
+squawk_mode = "charlie"
+squawk_code = "7007"
+
+[aircraft.student]
+label_control = "free"
+
+[[aircraft]]
+aircraft_id = "ac_dep"
+callsign = "AUI101"
+aircraft_type = "A320"
+wake_turbulence = "M"
+
+[aircraft.flight_plan]
+flight_rules = "ifr"
+departure_airfield = "UKBB"
+destination_airfield = "EPWA"
+cruise_altitude_ft = 34000
+route = "KEDUB L984 SUI"
+
+[aircraft.physical]
+ground_state = "dep_ready"
+anchor = "RWY-36R-TORA"
+heading_deg = 300.0
+movement_mode = "holding"
+squawk_mode = "charlie"
+squawk_code = "4201"
+
+[aircraft.student]
+label_control = "assumed"
+assigned_sid = "KEDUB1D"
+
+[[aircraft]]
+aircraft_id = "ac_arr"
+callsign = "WZZ915"
+aircraft_type = "B738"
+wake_turbulence = "M"
+
+[aircraft.flight_plan]
+flight_rules = "ifr"
+departure_airfield = "LHBP"
+destination_airfield = "UKBB"
+
+[aircraft.physical]
+ground_state = "flight"
+lat = 50.2290
+lon = 30.9000
+heading_deg = 3.0
+altitude_ft = 2500.0
+ground_speed_kt = 160.0
+air_speed_kt = 160.0
+movement_mode = "airborne"
+squawk_mode = "charlie"
+squawk_code = "4202"
+
+[aircraft.student]
+label_control = "assumed"

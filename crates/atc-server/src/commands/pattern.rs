@@ -352,6 +352,8 @@ mod tests {
     use crate::sim::runway::distance_m;
     use crate::sim::{step_session, SIM_TICK_SECS};
 
+    const RWY_36L: &str = "36L";
+    const TDZ_36L_ID: &str = "RWY-36L-TDZ";
     const TORA_36L: (f64, f64) = (50.321_247_5, 30.879_337_5);
     const TDZ_36L: (f64, f64) = (50.324_584_2, 30.879_592_4);
     const TDZ_18R: (f64, f64) = (50.348_259_5, 30.881_309_3);
@@ -385,14 +387,14 @@ mod tests {
             let mut rec = arc.lock().unwrap();
             rec.anchors = vec![
                 anchor("RWY-36L-TORA", TORA_36L, &[Taxi, Tora]),
-                anchor("RWY-36L-TDZ", TDZ_36L, &[Tdz]),
+                anchor(TDZ_36L_ID, TDZ_36L, &[Tdz]),
                 anchor("RWY-18R-TDZ", TDZ_18R, &[Tdz]),
                 anchor("RWY-18R-TORA", TORA_18R, &[Taxi, Tora]),
                 anchor("EXIT-W", (50.335, 30.885), &[Taxi]),
             ];
             rec.traffic_patterns = vec![
                 TrafficPatternDefinition {
-                    runway: "36L".into(),
+                    runway: RWY_36L.into(),
                     direction: PatternDirection::Left,
                     pattern_altitude_ft: DEFAULT_PATTERN_HEIGHT_FT,
                     downwind_offset_nm: DEFAULT_DOWNWIND_OFFSET_NM,
@@ -480,7 +482,7 @@ mod tests {
     #[test]
     fn c172_flies_repeatable_left_and_right_ukbb_circuits_with_landing_gate_and_auto_go_around() {
         for (tora, runway, heading, expected_dir) in [
-            (TORA_36L, "36L", 3.0_f32, PatternDirection::Left),
+            (TORA_36L, RWY_36L, 3.0_f32, PatternDirection::Left),
             (TORA_18R, "18R", 183.0_f32, PatternDirection::Right),
         ] {
             let arc = ukbb_c172_session(tora, heading, GroundState::DepReady, 0.0);
@@ -607,7 +609,7 @@ mod tests {
             &arc,
             TrainerCommand::JoinTrafficPattern {
                 aircraft_id: id(),
-                runway: "36L".into(),
+                runway: RWY_36L.into(),
                 direction: None,
                 join: PatternJoinMode::Direct {
                     leg: PatternLeg::Downwind,
@@ -632,7 +634,7 @@ mod tests {
             &arc,
             TrainerCommand::Land {
                 aircraft_id: id(),
-                anchor_id: "RWY-36L-TDZ".into(),
+                anchor_id: TDZ_36L_ID.into(),
                 option: LandingOption::TouchAndGo,
             },
         )
@@ -665,7 +667,7 @@ mod tests {
             &arc_fs,
             TrainerCommand::JoinTrafficPattern {
                 aircraft_id: id(),
-                runway: "36L".into(),
+                runway: RWY_36L.into(),
                 direction: None,
                 join: PatternJoinMode::Direct {
                     leg: PatternLeg::Downwind,
@@ -678,7 +680,7 @@ mod tests {
             &arc_fs,
             TrainerCommand::Land {
                 aircraft_id: id(),
-                anchor_id: "RWY-36L-TDZ".into(),
+                anchor_id: TDZ_36L_ID.into(),
                 option: LandingOption::FullStop,
             },
         )
@@ -703,7 +705,7 @@ mod tests {
             &arc_lp,
             TrainerCommand::JoinTrafficPattern {
                 aircraft_id: id(),
-                runway: "36L".into(),
+                runway: RWY_36L.into(),
                 direction: None,
                 join: PatternJoinMode::Direct {
                     leg: PatternLeg::Downwind,
@@ -716,7 +718,7 @@ mod tests {
             &arc_lp,
             TrainerCommand::Land {
                 aircraft_id: id(),
-                anchor_id: "RWY-36L-TDZ".into(),
+                anchor_id: TDZ_36L_ID.into(),
                 option: LandingOption::LowPass,
             },
         )
@@ -754,7 +756,7 @@ mod tests {
         let arc = ukbb_c172_session(TORA_36L, 3.0, GroundState::DepReady, 0.0);
         let geom = {
             let rec = arc.lock().unwrap();
-            TrafficPatternGeometry::resolve(&rec.anchors, &rec.traffic_patterns, "36L", None)
+            TrafficPatternGeometry::resolve(&rec.anchors, &rec.traffic_patterns, RWY_36L, None)
                 .unwrap()
         };
         send(
@@ -858,7 +860,7 @@ mod tests {
             &arc,
             TrainerCommand::Land {
                 aircraft_id: id(),
-                anchor_id: "RWY-36L-TDZ".into(),
+                anchor_id: TDZ_36L_ID.into(),
                 option: LandingOption::FullStop,
             },
         )
@@ -877,7 +879,7 @@ mod tests {
                 &arc,
                 TrainerCommand::Land {
                     aircraft_id: id(),
-                    anchor_id: "RWY-36L-TDZ".into(),
+                    anchor_id: TDZ_36L_ID.into(),
                     option: LandingOption::FullStop,
                 }
             ),
@@ -893,7 +895,7 @@ mod tests {
             &arc,
             TrainerCommand::JoinTrafficPattern {
                 aircraft_id: id(),
-                runway: "36L".into(),
+                runway: RWY_36L.into(),
                 direction: None,
                 join: PatternJoinMode::ViaVfrPoint {
                     point_name: "bravo".into(),
@@ -942,7 +944,7 @@ mod tests {
             &arc_oh,
             TrainerCommand::JoinTrafficPattern {
                 aircraft_id: id(),
-                runway: "36L".into(),
+                runway: RWY_36L.into(),
                 direction: None,
                 join: PatternJoinMode::Overhead,
             },
@@ -1005,7 +1007,7 @@ mod tests {
             },
             TrainerCommand::JoinTrafficPattern {
                 aircraft_id: id(),
-                runway: "36L".into(),
+                runway: RWY_36L.into(),
                 direction: None,
                 join: PatternJoinMode::ViaVfrPoint {
                     point_name: "MISSING".into(),
@@ -1026,6 +1028,136 @@ mod tests {
             let rec = arc.lock().unwrap();
             assert_eq!(rec.aircraft, before, "{cmd:?}");
             assert_eq!(rec.revision, revision);
+        }
+    }
+
+    fn geometry_36l(arc: &Arc<Mutex<SessionRecord>>) -> TrafficPatternGeometry {
+        let rec = arc.lock().unwrap();
+        TrafficPatternGeometry::resolve(&rec.anchors, &rec.traffic_patterns, RWY_36L, None).unwrap()
+    }
+
+    fn heading_error_deg(heading_deg: f32, course_deg: f64) -> f64 {
+        ((f64::from(heading_deg) - course_deg + 540.0).rem_euclid(360.0) - 180.0).abs()
+    }
+
+    fn join_36l(arc: &Arc<Mutex<SessionRecord>>, leg: PatternLeg) {
+        send(
+            arc,
+            TrainerCommand::JoinTrafficPattern {
+                aircraft_id: id(),
+                runway: RWY_36L.into(),
+                direction: None,
+                join: PatternJoinMode::Direct { leg },
+            },
+        )
+        .unwrap();
+    }
+
+    fn land_36l(arc: &Arc<Mutex<SessionRecord>>, option: LandingOption) {
+        send(
+            arc,
+            TrainerCommand::Land {
+                aircraft_id: id(),
+                anchor_id: TDZ_36L_ID.into(),
+                option,
+            },
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn published_ukbb_pattern_altitude_flies_1000_ft_height_and_touch_and_go_touches_down() {
+        let arc = ukbb_c172_session(TORA_36L, 3.0, GroundState::DepReady, 0.0);
+        for definition in &mut arc.lock().unwrap().traffic_patterns {
+            definition.pattern_altitude_ft = 1_500.0;
+        }
+        send(
+            &arc,
+            TrainerCommand::TakeoffIntoPattern {
+                aircraft_id: id(),
+                direction: None,
+            },
+        )
+        .unwrap();
+        advance_until_leg(&arc, PatternLeg::Downwind, 400);
+        for _ in 0..40 {
+            tick(&arc);
+        }
+        let downwind_ft = physical(&arc).altitude_ft;
+        assert!(
+            (downwind_ft - DEFAULT_PATTERN_HEIGHT_FT).abs() < 25.0,
+            "downwind at {downwind_ft} ft"
+        );
+
+        advance_until_leg(&arc, PatternLeg::BaseToFinal, 400);
+        land_36l(&arc, LandingOption::TouchAndGo);
+        let touched_down = (0..400).any(|_| {
+            tick(&arc);
+            physical(&arc).ground_state != GroundState::Flight
+        });
+        assert!(
+            touched_down,
+            "touch-and-go went around instead of touching down"
+        );
+    }
+
+    #[test]
+    fn cleared_base_to_final_join_ahead_of_tdz_stays_above_floor_until_established_on_final() {
+        let arc = ukbb_c172_session((50.385, 30.883), 183.0, GroundState::Flight, 1_000.0);
+        let geom = geometry_36l(&arc);
+        join_36l(&arc, PatternLeg::BaseToFinal);
+        land_36l(&arc, LandingOption::FullStop);
+
+        for _ in 0..900 {
+            tick(&arc);
+            let p = physical(&arc);
+            if p.ground_state != GroundState::Flight {
+                break;
+            }
+            let (along_m, side_m) = geom.to_local(p.lat_deg, p.lon_deg);
+            if p.altitude_ft < 200.0 {
+                assert!(
+                    along_m < 0.0
+                        && side_m.abs() <= 150.0
+                        && heading_error_deg(p.heading_deg, geom.course_deg) <= 15.0,
+                    "{} ft off final at along {along_m:.0} m, side {side_m:.0} m, heading {}",
+                    p.altitude_ft,
+                    p.heading_deg
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn downwind_join_from_final_far_side_or_far_west_flies_downwind_abeam_threshold_before_base() {
+        for (position, heading_deg) in [
+            ((50.258, 30.875), 3.0),
+            ((50.336, 30.955), 270.0),
+            ((50.300, 30.690), 45.0),
+        ] {
+            let arc = ukbb_c172_session(position, heading_deg, GroundState::Flight, 1_000.0);
+            let geom = geometry_36l(&arc);
+            join_36l(&arc, PatternLeg::Downwind);
+
+            let mut flew_downwind_abeam_threshold = false;
+            let mut turned_base = false;
+            for _ in 0..1_200 {
+                tick(&arc);
+                let p = physical(&arc);
+                if p.traffic_pattern.as_ref().unwrap().leg == PatternLeg::BaseToFinal {
+                    turned_base = true;
+                    break;
+                }
+                let (along_m, side_m) = geom.to_local(p.lat_deg, p.lon_deg);
+                flew_downwind_abeam_threshold |= along_m >= geom.threshold_along_m
+                    && (side_m - geom.downwind_offset_m).abs() <= 300.0
+                    && heading_error_deg(p.heading_deg, geom.downwind_course_deg) <= 15.0;
+            }
+            assert!(
+                turned_base && flew_downwind_abeam_threshold,
+                "join from {position:?}: turned base {turned_base}, \
+                 flew downwind abeam threshold {flew_downwind_abeam_threshold}"
+            );
         }
     }
 }
