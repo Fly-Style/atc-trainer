@@ -29,7 +29,7 @@ use tokio::task::JoinHandle;
 
 use crate::config::ServerConfig;
 use crate::error::AppError;
-use crate::logging::SessionLog;
+use crate::logging::{SessionLog, SessionStartLog};
 use crate::scenario::resolve_standalone_scenario;
 use crate::sim::{spawn_session_loop, AircraftMotion};
 
@@ -61,6 +61,7 @@ pub struct SessionRecord {
     pub log: Arc<SessionLog>,
     pub(crate) sim_task: Option<JoinHandle<()>>,
     pub(crate) events: SessionEvents,
+    pub(crate) position_track_elapsed_secs: f64,
 }
 
 #[derive(Default)]
@@ -89,6 +90,25 @@ impl SessionRecord {
     #[must_use]
     pub fn take_sim_task(&mut self) -> Option<JoinHandle<()>> {
         self.sim_task.take()
+    }
+
+    /// Snapshot of session metadata for `event=session_started` log lines.
+    #[must_use]
+    pub fn session_start_log(&self) -> SessionStartLog {
+        SessionStartLog {
+            name: self.name.clone(),
+            airport_icao: self.airport_icao.clone(),
+            sector_name: self.sector_name.clone(),
+            active_runway: self.active_runway.clone(),
+            position_type: self.student_position.as_ref().map(|p| p.position_type),
+            position_callsign: self
+                .student_position
+                .as_ref()
+                .and_then(|p| p.position_callsign.as_ref())
+                .map(|c| c.as_str().to_owned()),
+            aircraft_count: self.aircraft.len(),
+            status: self.status,
+        }
     }
 
     #[must_use]
@@ -332,8 +352,10 @@ impl SessionRegistry {
         let session_hash = SessionHash::new(prefixed_upper_id("join-", 6));
 
         let (broadcaster, _) = broadcast::channel(BROADCAST_CAPACITY);
-        let log = SessionLog::new(session_id.clone(), cfg.log_dir.as_deref())
-            .map_err(|e| AppError::Internal(format!("log init: {e}")))?;
+        let log = Arc::new(
+            SessionLog::new(session_id.clone(), cfg.log_dir.as_deref())
+                .map_err(|e| AppError::Internal(format!("log init: {e}")))?,
+        );
 
         let (sector_id, sector_name) = match sector {
             Some(identity) => (identity.sector_id, identity.name),
@@ -343,6 +365,7 @@ impl SessionRegistry {
             ),
         };
 
+        let actor_label = lead_trainer_id.as_str().to_owned();
         let record = SessionRecord {
             anchors,
             traffic_patterns,
@@ -368,10 +391,24 @@ impl SessionRegistry {
             transition_altitude_ft,
             revision: 1,
             broadcaster,
-            log: Arc::new(log),
+            log: Arc::clone(&log),
             sim_task: None,
             events: SessionEvents::default(),
+            position_track_elapsed_secs: 0.0,
         };
+        log.write(
+            &actor_label,
+            None,
+            "session_created",
+            format_args!(
+                "name={} airport={} sector={} active_runway={} aircraft_count={}",
+                record.name,
+                record.airport_icao.as_deref().unwrap_or("none"),
+                record.sector_name,
+                record.active_runway,
+                record.aircraft.len(),
+            ),
+        );
         let arc = Arc::new(Mutex::new(record));
         lock_session(&arc)?.ensure_sim_task(&arc);
         let mut inner = self

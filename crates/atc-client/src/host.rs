@@ -2,6 +2,7 @@
 //! a dedicated thread inside the desktop process, no separate server binary.
 
 use std::net::TcpListener;
+use std::path::{Path, PathBuf};
 use std::{fmt, io};
 
 use atc_server::error::AppError;
@@ -22,6 +23,7 @@ pub struct HostInfo {
     pub join_string: String,
     pub session_id: SessionId,
     pub trainer_token: TrainerToken,
+    pub log_path: Option<PathBuf>,
 }
 
 impl fmt::Debug for HostInfo {
@@ -29,6 +31,7 @@ impl fmt::Debug for HostInfo {
         f.debug_struct("HostInfo")
             .field("address", &self.address)
             .field("session_id", &self.session_id)
+            .field("log_path", &self.log_path)
             .finish_non_exhaustive()
     }
 }
@@ -66,6 +69,22 @@ pub fn prepare(
     scenario: Option<ResolvedScenario>,
     catalog: SessionCatalog,
 ) -> Result<HostStartup, HostError> {
+    prepare_with_log_dir(bind_address, identity, scenario, catalog, None)
+}
+
+/// Bind the listener and create the session in-process, writing per-session logs to
+/// `log_dir` when provided.
+///
+/// # Errors
+///
+/// Returns an error if binding, listener setup, or initial session creation fails.
+pub fn prepare_with_log_dir(
+    bind_address: &str,
+    identity: &SectorIdentity,
+    scenario: Option<ResolvedScenario>,
+    catalog: SessionCatalog,
+    log_dir: Option<PathBuf>,
+) -> Result<HostStartup, HostError> {
     let listener = TcpListener::bind(bind_address).map_err(|source| HostError::Bind {
         address: bind_address.to_owned(),
         source,
@@ -78,7 +97,7 @@ pub fn prepare(
     let config = ServerConfig {
         bind_address: addr.to_string(),
         trainer_hashes: Vec::new(),
-        log_dir: None,
+        log_dir,
         builtin_scenario_toml: None,
     };
     let (router, state) = build_router(config);
@@ -91,12 +110,12 @@ pub fn prepare(
     let session = state.registry.create_with_scenario(
         &state.config,
         name,
-        trainer_id,
+        trainer_id.clone(),
         identity.clone(),
         scenario,
         catalog,
     )?;
-    let (session_id, join_string) = {
+    let (session_id, join_string, log_path, log, start_log) = {
         let mut record = session
             .lock()
             .map_err(|_| AppError::Internal("session state poisoned".into()))?;
@@ -114,14 +133,20 @@ pub fn prepare(
         (
             record.session_id.clone(),
             record.session_hash.as_str().to_owned(),
+            record.log.file_path().map(Path::to_path_buf),
+            std::sync::Arc::clone(&record.log),
+            record.session_start_log(),
         )
     };
+    log.write_session_started(trainer_id.as_str(), &start_log);
+    log.write_position_active(trainer_id.as_str(), position_type, None, None, "open");
     Ok(HostStartup {
         info: HostInfo {
             address: format!("http://{addr}"),
             join_string,
             session_id,
             trainer_token,
+            log_path,
         },
         listener,
         router,
@@ -139,6 +164,21 @@ pub fn spawn(
     scenario: Option<ResolvedScenario>,
     catalog: SessionCatalog,
 ) -> Result<oneshot::Receiver<Result<HostInfo, HostError>>, HostError> {
+    spawn_with_log_dir(identity, scenario, catalog, None)
+}
+
+/// Serve for the process lifetime on a thread owning its runtime, writing per-session
+/// logs into `log_dir` when provided.
+///
+/// # Errors
+///
+/// Returns an error if the host thread cannot start. Startup errors are sent through the receiver.
+pub fn spawn_with_log_dir(
+    identity: SectorIdentity,
+    scenario: Option<ResolvedScenario>,
+    catalog: SessionCatalog,
+    log_dir: Option<PathBuf>,
+) -> Result<oneshot::Receiver<Result<HostInfo, HostError>>, HostError> {
     let (ready, receiver) = oneshot::channel();
     std::thread::Builder::new()
         .name("atc-host".into())
@@ -155,7 +195,13 @@ pub fn spawn(
                 }
             };
             runtime.block_on(async move {
-                let startup = match prepare("127.0.0.1:0", &identity, scenario, catalog) {
+                let startup = match prepare_with_log_dir(
+                    "127.0.0.1:0",
+                    &identity,
+                    scenario,
+                    catalog,
+                    log_dir,
+                ) {
                     Ok(startup) => startup,
                     Err(error) => {
                         let _ = ready.send(Err(error));
@@ -357,5 +403,54 @@ mod tests {
             .unwrap();
         assert_eq!(state.sector_id, identity().sector_id);
         assert_eq!(state.sector_name, "UKBU");
+    }
+
+    #[test]
+    fn hosted_session_writes_session_log_only_when_log_dir_is_configured() {
+        let without_log =
+            prepare("127.0.0.1:0", &identity(), None, SessionCatalog::default()).unwrap();
+        assert!(without_log.info.log_path.is_none());
+
+        let log_dir = std::env::temp_dir().join(format!(
+            "atc-trainer-host-log-test-{}",
+            prefixed_id("run_", 8)
+        ));
+        let startup = prepare_with_log_dir(
+            "127.0.0.1:0",
+            &identity(),
+            None,
+            SessionCatalog::default(),
+            Some(log_dir.clone()),
+        )
+        .unwrap();
+        let log_path = startup
+            .info
+            .log_path
+            .clone()
+            .expect("log path should be set when log_dir is provided");
+        assert!(log_path.starts_with(&log_dir), "{}", log_path.display());
+
+        // Drop startup so the background writer flushes and exits cleanly.
+        drop(startup);
+        let mut content = String::new();
+        for _ in 0..50 {
+            if let Ok(text) = std::fs::read_to_string(&log_path) {
+                if text.contains("event=session_started") && text.contains("event=position_active")
+                {
+                    content = text;
+                    break;
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(
+            content.contains("event=session_started"),
+            "missing session_started in {content}"
+        );
+        assert!(
+            content.contains("event=position_active position_type=gnd"),
+            "missing position_active in {content}"
+        );
+        let _ = std::fs::remove_dir_all(&log_dir);
     }
 }

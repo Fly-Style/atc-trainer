@@ -69,7 +69,7 @@ struct ConnectionGuard {
 
 impl Drop for ConnectionGuard {
     fn drop(&mut self) {
-        if let Ok(mut rec) = lock_session(&self.arc) {
+        let disconnect_log = if let Ok(mut rec) = lock_session(&self.arc) {
             match &self.subject {
                 TokenSubject::Trainer { trainer_id } => {
                     if let Some(trainer) = rec
@@ -79,13 +79,35 @@ impl Drop for ConnectionGuard {
                     {
                         trainer.connected = false;
                     }
+                    None
                 }
                 TokenSubject::Student { .. } => {
-                    if let Some(position) = rec.student_position.as_mut() {
+                    let log = Arc::clone(&rec.log);
+                    rec.student_position.as_mut().map(|position| {
                         position.connection_state = ConnectionState::Disconnected;
-                    }
+                        (
+                            log,
+                            position.position_type,
+                            position
+                                .position_callsign
+                                .as_ref()
+                                .map(|c| c.as_str().to_owned()),
+                            position.frequency_mhz.clone(),
+                        )
+                    })
                 }
             }
+        } else {
+            None
+        };
+        if let Some((log, position_type, callsign, frequency)) = disconnect_log {
+            log.write_position_active(
+                "student",
+                position_type,
+                callsign.as_deref(),
+                frequency.as_deref(),
+                "disconnected",
+            );
         }
     }
 }
@@ -113,12 +135,12 @@ async fn handle_socket(
     }
 
     // Mark connected and send full session snapshot. Guard guarantees disconnect cleanup.
-    let snapshot = {
+    let (snapshot, connect_log) = {
         let Ok(mut rec) = lock_session(&arc) else {
             return;
         };
         rec.ensure_sim_task(&arc);
-        match &subject {
+        let connect_log = match &subject {
             TokenSubject::Trainer { trainer_id } => {
                 if let Some(trainer) = rec
                     .trainers
@@ -127,15 +149,35 @@ async fn handle_socket(
                 {
                     trainer.connected = true;
                 }
+                None
             }
             TokenSubject::Student { .. } => {
-                if let Some(position) = rec.student_position.as_mut() {
+                let log = Arc::clone(&rec.log);
+                rec.student_position.as_mut().map(|position| {
                     position.connection_state = ConnectionState::Connected;
-                }
+                    (
+                        log,
+                        position.position_type,
+                        position
+                            .position_callsign
+                            .as_ref()
+                            .map(|c| c.as_str().to_owned()),
+                        position.frequency_mhz.clone(),
+                    )
+                })
             }
-        }
-        rec.to_state()
+        };
+        (rec.to_state(), connect_log)
     };
+    if let Some((log, position_type, callsign, frequency)) = connect_log {
+        log.write_position_active(
+            "student",
+            position_type,
+            callsign.as_deref(),
+            frequency.as_deref(),
+            "connected",
+        );
+    }
     let snapshot_revision = snapshot.revision;
     let snapshot = ServerEvent::SessionState(Box::new(snapshot));
     let guard = ConnectionGuard { arc, subject };

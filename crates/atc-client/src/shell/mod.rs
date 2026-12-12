@@ -21,7 +21,11 @@ actions!(
     ]
 );
 
-pub fn run(path: Option<PathBuf>, scenario_path: Option<PathBuf>) {
+pub fn run(
+    path: Option<PathBuf>,
+    scenario_path: Option<PathBuf>,
+    session_log_dir: Option<PathBuf>,
+) {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .enable_all()
@@ -33,6 +37,7 @@ pub fn run(path: Option<PathBuf>, scenario_path: Option<PathBuf>) {
 
     let config = WorkspaceConfig {
         pending_scenario: scenario_path,
+        session_log_dir,
         auto_host: std::env::var_os("ATC_AUTO_HOST").is_some_and(|value| value == "1"),
     };
     Application::new().run(move |cx: &mut App| {

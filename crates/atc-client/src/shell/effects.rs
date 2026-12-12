@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use atc_shared::{
@@ -105,8 +106,9 @@ impl WorkspaceController {
                     identity,
                     scenario,
                     catalog,
+                    session_log_dir,
                 } = *start;
-                Self::start_host(identity, scenario, catalog, cx);
+                Self::start_host(identity, scenario, catalog, session_log_dir, cx);
             }
             Effect::JoinStudent {
                 address,
@@ -191,21 +193,32 @@ impl WorkspaceController {
         identity: SectorIdentity,
         scenario: Option<Arc<ResolvedScenario>>,
         catalog: SessionCatalog,
+        session_log_dir: Option<PathBuf>,
         cx: &mut Context<Self>,
     ) {
         use WorkspaceIntent as Intent;
         let start = cx.background_executor().spawn(async move {
-            host::spawn(identity, scenario.as_deref().cloned(), catalog)
+            host::spawn_with_log_dir(
+                identity,
+                scenario.as_deref().cloned(),
+                catalog,
+                session_log_dir,
+            )
         });
         cx.spawn(async move |this, cx| {
             let result = match start.await {
                 Ok(ready) => match ready.await {
-                    Ok(Ok(info)) => Ok(Box::new(HostStartedPayload {
-                        address: info.address,
-                        join_string: info.join_string,
-                        session_id: info.session_id,
-                        trainer_token: info.trainer_token.as_str().to_owned(),
-                    })),
+                    Ok(Ok(info)) => {
+                        if let Some(path) = &info.log_path {
+                            eprintln!("Session log: {}", path.display());
+                        }
+                        Ok(Box::new(HostStartedPayload {
+                            address: info.address,
+                            join_string: info.join_string,
+                            session_id: info.session_id,
+                            trainer_token: info.trainer_token.as_str().to_owned(),
+                        }))
+                    }
                     Ok(Err(error)) => Err(format!("Could not start the session server. {error}")),
                     Err(_) => {
                         Err("The session server stopped before reporting its address.".into())

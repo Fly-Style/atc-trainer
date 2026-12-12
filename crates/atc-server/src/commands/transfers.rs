@@ -437,6 +437,7 @@ mod tests {
             log: Arc::new(SessionLog::new(SessionId::new("sess_trf"), None).unwrap()),
             sim_task: None,
             events: Default::default(),
+            position_track_elapsed_secs: 0.0,
         }))
     }
 
