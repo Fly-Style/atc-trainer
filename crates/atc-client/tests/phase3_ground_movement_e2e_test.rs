@@ -75,6 +75,7 @@ fn aircraft(
             auto_stopped_for_occupancy: false,
             runway_clearance: None,
             traffic_pattern: None,
+            airborne_targets: None,
         },
         student: student_marks(),
         draft_path: None,

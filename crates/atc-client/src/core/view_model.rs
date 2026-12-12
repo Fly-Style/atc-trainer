@@ -40,6 +40,7 @@ use super::{
         position_login_props, transfers_button_props, transfers_hud_props, AtcNeighborsButtonProps,
         AtcNeighborsPopoverProps, PositionLoginProps, TransfersButtonProps, TransfersHudProps,
     },
+    vectoring::{compute_cursor_vector, vectoring_prompt, VectorOverlayModel},
     visibility::AircraftVisibilityPolicy,
     workspace::WorkspaceState,
 };
@@ -119,6 +120,7 @@ pub(crate) struct MapChromeProps<'a> {
     pub allow_aircraft_menu: bool,
     pub picking_pushback: bool,
     pub picking_landing: bool,
+    pub vectoring_heading: bool,
 }
 
 pub(crate) struct SidebarProps<'a> {
@@ -151,6 +153,7 @@ pub(crate) struct MapWorkspaceViewModel<'a> {
     pub visibility: AircraftVisibilityPolicy,
     pub selected_aircraft: Option<&'a AircraftId>,
     pub selected_route: Option<RouteOverlayModel>,
+    pub vector_overlay: Option<VectorOverlayModel>,
     pub control_panel: Option<ControlPanelProps>,
     pub traffic_lists: Option<TrafficListsOverlayProps>,
     pub transfers_hud: Option<TransfersHudProps>,
@@ -204,6 +207,8 @@ impl<'a> WorkspaceViewModel<'a> {
             interaction.is_some_and(|interaction| interaction.pushback_selection().is_some());
         let picking_landing = interaction.is_some_and(super::role::InstructorInteraction::picking_landing);
         let picking_route = interaction.is_some_and(super::role::InstructorInteraction::picking_route);
+        let vectoring_heading =
+            interaction.is_some_and(|interaction| interaction.vector_trigger().is_some());
         let target =
             interaction.and_then(super::role::InstructorInteraction::pushback_target_index);
         let selected_aircraft_state = selected_aircraft.and_then(|id| {
@@ -214,6 +219,14 @@ impl<'a> WorkspaceViewModel<'a> {
         });
         let session = state.session.as_deref();
         let in_session = session.is_some();
+        let transition_altitude_ft = session
+            .map(|session| session.state.transition_altitude_ft)
+            .or_else(|| {
+                instructor
+                    .and_then(|role| role.scenario.as_ref())
+                    .map(|scenario| scenario.transition_altitude_ft)
+            })
+            .unwrap_or(atc_shared::session::DEFAULT_TRANSITION_ALTITUDE_FT);
         let emulated_neighbors =
             session.map_or(&[][..], |session| session.state.emulated_neighbors.as_slice());
         let atc_positions =
@@ -270,6 +283,7 @@ impl<'a> WorkspaceViewModel<'a> {
                     in_session,
                     emulated_neighbors,
                     atc_positions,
+                    transition_altitude_ft,
                     map,
                 )
                 .map(AircraftMenuProps::Instructor)
@@ -312,7 +326,20 @@ impl<'a> WorkspaceViewModel<'a> {
             map,
             in_session,
             emulated_neighbors,
+            transition_altitude_ft,
         );
+        let vector_overlay = interaction.and_then(|interaction| {
+            interaction.vector_trigger()?;
+            compute_cursor_vector(
+                selected_aircraft_state?,
+                airport?,
+                state.camera,
+                state.airport_bounds?,
+                map,
+                interaction.vector_cursor?,
+                interaction.vector_turn_direction,
+            )
+        });
         let (atc_neighbors_button, atc_neighbors_popover, transfers_button, transfers_hud) =
             if let (Some(instructor_role), Some(session)) = (instructor, session) {
                 let button = atc_neighbors_button_props(
@@ -541,6 +568,7 @@ impl<'a> WorkspaceViewModel<'a> {
                         || (admitted_student.is_some() && state.session.is_some()),
                     picking_pushback,
                     picking_landing,
+                    vectoring_heading,
                 },
                 sector: state.sector.as_ref().map(|(_, sector)| sector),
                 selected: state.selected,
@@ -566,6 +594,7 @@ impl<'a> WorkspaceViewModel<'a> {
                 visibility,
                 selected_aircraft,
                 selected_route,
+                vector_overlay,
                 has_overlay: control_panel.is_some()
                     || interaction.is_some_and(|interaction| {
                         interaction.menu_anchor.is_some() || target.is_some()
@@ -770,6 +799,10 @@ const fn picking_prompt(
         InteractionMode::PickLanding { option } => {
             Some(landing_picking_prompt(*option, has_tdz_anchors))
         }
+        InteractionMode::VectorHeading { trigger } => Some(vectoring_prompt(
+            *trigger,
+            instructor.interaction.vector_turn_direction,
+        )),
     }
 }
 
@@ -1110,6 +1143,7 @@ mod tests {
                 auto_stopped_for_occupancy: false,
                 runway_clearance: None,
                 traffic_pattern: None,
+                airborne_targets: None,
             },
             student: StudentAircraftState {
                 label_control: LabelControlState::Assumed,
@@ -1348,6 +1382,7 @@ mod tests {
                 auto_stopped_for_occupancy: false,
                 runway_clearance: None,
                 traffic_pattern: None,
+                airborne_targets: None,
             },
             student: StudentAircraftState {
                 label_control: LabelControlState::Free,
@@ -1628,6 +1663,7 @@ mod tests {
                 auto_stopped_for_occupancy: false,
                 runway_clearance: None,
                 traffic_pattern: None,
+                airborne_targets: None,
             },
             student: StudentAircraftState {
                 label_control: if matches!(pending, Some(PendingTransfer::Outbound { .. })) {
@@ -2116,6 +2152,7 @@ mod tests {
                 auto_stopped_for_occupancy: false,
                 runway_clearance: None,
                 traffic_pattern: None,
+                airborne_targets: None,
             },
             student: StudentAircraftState::default(),
             draft_path: None,

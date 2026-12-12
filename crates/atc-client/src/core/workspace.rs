@@ -1,8 +1,9 @@
 use std::{path::PathBuf, sync::Arc};
 
 use atc_shared::{
-    aircraft::{AircraftState, FlightRuleType, LabelControlState, StudentStatus},
+    aircraft::{AircraftState, FlightRuleType, LabelControlState, StudentStatus, TurnDirection},
     ids::{AircraftId, AtcCallsign, SessionId},
+    performance::AircraftPerformance,
     protocol::{JoinStudentResponse, ServerEvent, StudentCommand, TrainerCommand},
     scenario::ResolvedScenario,
     sector::SectorIdentity,
@@ -24,7 +25,7 @@ use super::{
     pushback::OutsideClickButton,
     role::{
         ClientRole, HostedInvitation, HostingState, InstructorInteraction, InstructorRoleState,
-        PendingOp, StudentRoleState,
+        InteractionMode, PendingOp, StudentRoleState,
     },
     runways::{ActiveRunways, RunwayUse},
     session::{matches_sector, CachedSession, StreamState},
@@ -34,6 +35,11 @@ use super::{
         atc_neighbors_filter_placeholder, command_for_transfer_hud_action,
         effective_atc_positions, preselect_login_position, toggle_emulated_neighbor,
         TransferHudAction,
+    },
+    vectoring::{
+        build_assign_altitude_command, build_assign_heading_command, build_assign_speed_command,
+        compute_cursor_vector, current_heading_u16, is_vectorable_ifr, parse_altitude_input,
+        parse_heading_input, parse_speed_input, AirborneEditField, VectorTrigger,
     },
     visibility::AircraftVisibilityPolicy,
 };
@@ -78,6 +84,7 @@ pub enum KeyCommand {
     Escape,
     Pan([f64; 2]),
     Zoom(f64),
+    VectorTurn(TurnDirection),
 }
 
 #[derive(Debug)]
@@ -170,6 +177,19 @@ pub enum WorkspaceIntent {
         hit_tdz_anchor: Option<usize>,
     },
     CancelLanding,
+    ControlKeyChanged {
+        pressed: bool,
+        cursor: Option<Point<Pixels>>,
+    },
+    UpdateVectorCursor {
+        cursor: Option<Point<Pixels>>,
+    },
+    ClickVectorMap {
+        cursor: Point<Pixels>,
+        map_bounds: Bounds<Pixels>,
+    },
+    CancelVectoring,
+    SubmitAirborneInput(String),
     ToggleRoutePicking,
     UndoRouteAnchor,
     ClearRoute,
@@ -255,6 +275,12 @@ pub enum WorkspaceEffect {
         placeholder: SharedString,
     },
     CloseAtcNeighborsFilter,
+    OpenAirborneInput {
+        initial_value: String,
+        placeholder: &'static str,
+    },
+    SubmitAirborneInput,
+    CloseAirborneInput,
     FocusWorkspace,
 }
 
@@ -295,6 +321,35 @@ impl WorkspaceState {
     #[must_use]
     pub const fn lists(&self) -> &TrafficListsState {
         &self.lists
+    }
+
+    #[must_use]
+    pub(crate) fn is_vectoring(&self) -> bool {
+        self.role
+            .instructor()
+            .is_some_and(|role| role.interaction.vector_trigger().is_some())
+    }
+
+    #[must_use]
+    pub(crate) fn is_ctrl_hold_vectoring(&self) -> bool {
+        self.role
+            .instructor()
+            .is_some_and(|role| role.interaction.vector_trigger() == Some(VectorTrigger::ControlHold))
+    }
+
+    #[must_use]
+    pub(crate) fn has_vectorable_selection(&self) -> bool {
+        let Some(selected_id) = self
+            .role
+            .instructor()
+            .and_then(|role| role.interaction.selected_aircraft.as_ref())
+        else {
+            return false;
+        };
+        self.aircraft()
+            .iter()
+            .find(|aircraft| &aircraft.aircraft_id == selected_id)
+            .is_some_and(is_vectorable_ifr)
     }
 
     #[must_use]
@@ -1449,7 +1504,9 @@ impl WorkspaceState {
                 let active_runway = snapshot.active_runway.clone();
                 if let Some(instructor) = self.role.instructor_mut() {
                     instructor.interaction.clear_pending_route();
-                    instructor.interaction.retain_selection(&snapshot.aircraft);
+                    if instructor.interaction.retain_selection(&snapshot.aircraft) {
+                        transition.push(WorkspaceEffect::CloseAirborneInput);
+                    }
                 } else if let Some(student) = self.role.student_interaction_any_mut() {
                     if student.retain_selection(&snapshot.aircraft) {
                         transition.push(WorkspaceEffect::CloseListCellInput);
@@ -1535,9 +1592,12 @@ impl WorkspaceState {
                         ServerEvent::AircraftUpdated(payload) => {
                             if let Some(instructor) = self.role.instructor_mut() {
                                 instructor.interaction.reconcile_pending_route(&payload.aircraft);
-                                instructor
+                                if instructor
                                     .interaction
-                                    .retain_selection(&session.state.aircraft);
+                                    .retain_selection(&session.state.aircraft)
+                                {
+                                    transition.push(WorkspaceEffect::CloseAirborneInput);
+                                }
                             } else if let Some(student) = self.role.student_interaction_any_mut() {
                                 if student.retain_selection(&session.state.aircraft) {
                                     transition.push(WorkspaceEffect::CloseListCellInput);
@@ -1546,9 +1606,12 @@ impl WorkspaceState {
                         }
                         ServerEvent::AircraftRemoved(_) => {
                             if let Some(instructor) = self.role.instructor_mut() {
-                                instructor
+                                if instructor
                                     .interaction
-                                    .retain_selection(&session.state.aircraft);
+                                    .retain_selection(&session.state.aircraft)
+                                {
+                                    transition.push(WorkspaceEffect::CloseAirborneInput);
+                                }
                             } else if let Some(student) = self.role.student_interaction_any_mut() {
                                 if student.retain_selection(&session.state.aircraft) {
                                     transition.push(WorkspaceEffect::CloseListCellInput);
@@ -2033,20 +2096,40 @@ impl WorkspaceState {
             .and_then(find);
         let anchors = airport_anchors(airport);
         let interaction = &mut instructor.interaction;
+        let camera = self.camera;
+        let airport_bounds = self.airport_bounds;
         match intent {
             Intent::SelectAircraft(id) if id.as_ref().is_none_or(|id| find(id).is_some()) => {
+                let had_editor = interaction.airborne_editor.is_some();
+                let selecting = id.is_some();
                 transition.changed = interaction.select(id);
+                if had_editor && interaction.airborne_editor.is_none() {
+                    transition.push(WorkspaceEffect::CloseAirborneInput);
+                }
+                if selecting {
+                    transition.push(WorkspaceEffect::FocusWorkspace);
+                }
             }
             Intent::OpenAircraftMenu {
                 aircraft_id,
                 anchor,
             } => {
+                if interaction.vector_trigger().is_some() {
+                    interaction.mode = InteractionMode::Idle;
+                    transition.changed = true;
+                    return;
+                }
                 transition.changed = interaction.cancel_pushback() || interaction.cancel_landing();
                 if let Some(id) = aircraft_id.filter(|id| find(id).is_some()) {
+                    let had_editor = interaction.airborne_editor.is_some();
                     interaction.select(Some(id));
+                    if had_editor && interaction.airborne_editor.is_none() {
+                        transition.push(WorkspaceEffect::CloseAirborneInput);
+                    }
                     interaction.menu_anchor = Some(anchor);
                     interaction.transfer_submenu_open = false;
                     interaction.pattern_submenu_open = false;
+                    interaction.airborne_submenu = None;
                     transition.push(WorkspaceEffect::FocusWorkspace);
                     transition.push(WorkspaceEffect::CancelPointerGesture);
                 }
@@ -2070,14 +2153,205 @@ impl WorkspaceState {
                     ContextMenuOutcome::OpenFlightPlan => {
                         self.flight_plan_open = true;
                     }
+                    ContextMenuOutcome::ModeChanged => {
+                        transition.push(WorkspaceEffect::FocusWorkspace);
+                    }
                     ContextMenuOutcome::Ignored
                     | ContextMenuOutcome::Dismissed
-                    | ContextMenuOutcome::SubmenuToggled
-                    | ContextMenuOutcome::ModeChanged => {}
+                    | ContextMenuOutcome::SubmenuToggled => {}
                 }
             }
             Intent::ControlPanelAction(ControlPanelAction::PickLanding(option)) => {
                 transition.changed = interaction.toggle_landing_pick(selected, anchors, option);
+            }
+            Intent::ControlPanelAction(ControlPanelAction::ToggleVectorHeading) => {
+                if interaction.vector_trigger().is_some() {
+                    interaction.mode = InteractionMode::Idle;
+                    transition.changed = true;
+                } else if selected.is_some_and(is_vectorable_ifr) {
+                    if interaction.airborne_editor.take().is_some() {
+                        interaction.airborne_edit_hint = None;
+                        transition.push(WorkspaceEffect::CloseAirborneInput);
+                    }
+                    interaction.dismiss_menu();
+                    interaction.mode = InteractionMode::VectorHeading {
+                        trigger: VectorTrigger::Manual,
+                    };
+                    transition.push(WorkspaceEffect::FocusWorkspace);
+                }
+            }
+            Intent::ControlPanelAction(ControlPanelAction::SetVectorTurnDirection(direction)) => {
+                if interaction.vector_turn_direction != direction {
+                    interaction.vector_turn_direction = direction;
+                    transition.changed = true;
+                }
+            }
+            Intent::ControlPanelAction(ControlPanelAction::OpenAirborneEditor(field)) => {
+                if let Some(aircraft) = selected.filter(|ac| is_vectorable_ifr(ac)) {
+                    if interaction.vector_trigger().is_some() {
+                        interaction.mode = InteractionMode::Idle;
+                    }
+                    interaction.airborne_editor = Some(field);
+                    interaction.airborne_edit_hint = None;
+                    let targets = aircraft.physical.airborne_targets;
+                    let (initial_value, placeholder) = match field {
+                        AirborneEditField::Heading => {
+                            let hdg = targets
+                                .and_then(|t| t.heading_deg)
+                                .unwrap_or_else(|| current_heading_u16(aircraft));
+                            (format!("{hdg:03}"), "001–360")
+                        }
+                        AirborneEditField::Altitude => {
+                            #[expect(
+                                clippy::cast_possible_truncation,
+                                reason = "sanitized finite altitude_ft fits in i32"
+                            )]
+                            let alt = targets.and_then(|t| t.altitude_ft).unwrap_or_else(|| {
+                                if aircraft.physical.altitude_ft.is_finite() {
+                                    (aircraft.physical.altitude_ft.max(0.0) / 100.0).round() as i32
+                                        * 100
+                                } else {
+                                    0
+                                }
+                            });
+                            (alt.to_string(), "ft or FL050")
+                        }
+                        AirborneEditField::Speed => {
+                            #[expect(
+                                clippy::cast_possible_truncation,
+                                clippy::cast_sign_loss,
+                                reason = "sanitized ground_speed_kt fits in u16"
+                            )]
+                            let spd = targets.and_then(|t| t.speed_kt).unwrap_or_else(|| {
+                                if aircraft.physical.ground_speed_kt.is_finite() {
+                                    aircraft.physical.ground_speed_kt.max(0.0).round() as u16
+                                } else {
+                                    0
+                                }
+                            });
+                            (spd.to_string(), "kt TAS")
+                        }
+                    };
+                    transition.push(WorkspaceEffect::OpenAirborneInput {
+                        initial_value,
+                        placeholder,
+                    });
+                }
+            }
+            Intent::ControlPanelAction(ControlPanelAction::DismissAirborneEditor) => {
+                if interaction.airborne_editor.take().is_some()
+                    || interaction.airborne_edit_hint.take().is_some()
+                {
+                    transition.push(WorkspaceEffect::CloseAirborneInput);
+                    transition.push(WorkspaceEffect::FocusWorkspace);
+                }
+            }
+            Intent::SubmitAirborneInput(raw) => {
+                if let (Some(field), Some(aircraft)) = (
+                    interaction.airborne_editor,
+                    selected.filter(|ac| is_vectorable_ifr(ac)),
+                ) {
+                    let perf = AircraftPerformance::for_model(aircraft.model());
+                    let result = match field {
+                        AirborneEditField::Heading => parse_heading_input(&raw)
+                            .map_err(str::to_owned)
+                            .and_then(|hdg| {
+                                build_assign_heading_command(
+                                    aircraft,
+                                    hdg,
+                                    interaction.vector_turn_direction,
+                                )
+                                .ok_or_else(|| "Heading out of range".to_owned())
+                            }),
+                        AirborneEditField::Altitude => {
+                            parse_altitude_input(&raw, perf.max_altitude_i32()).and_then(|alt| {
+                                build_assign_altitude_command(aircraft, alt)
+                                    .ok_or_else(|| "Altitude out of range".to_owned())
+                            })
+                        }
+                        AirborneEditField::Speed => {
+                            parse_speed_input(&raw, perf).and_then(|spd| {
+                                build_assign_speed_command(aircraft, Some(spd))
+                                    .ok_or_else(|| "Speed out of range".to_owned())
+                            })
+                        }
+                    };
+                    match result {
+                        Ok(command) => {
+                            interaction.airborne_editor = None;
+                            interaction.airborne_edit_hint = None;
+                            transition.push(WorkspaceEffect::CloseAirborneInput);
+                            transition.push(WorkspaceEffect::FocusWorkspace);
+                            transition.push(WorkspaceEffect::SendTrainerCommand(Box::new(command)));
+                        }
+                        Err(hint) => {
+                            interaction.airborne_edit_hint = Some(hint.into());
+                            transition.changed = true;
+                        }
+                    }
+                }
+            }
+            Intent::ControlKeyChanged { pressed, cursor } => {
+                if let Some(pos) = cursor {
+                    interaction.vector_cursor = Some(pos);
+                }
+                if pressed {
+                    if interaction.mode == InteractionMode::Idle
+                        && interaction.menu_anchor.is_none()
+                        && interaction.airborne_editor.is_none()
+                        && selected.is_some_and(is_vectorable_ifr)
+                    {
+                        interaction.mode = InteractionMode::VectorHeading {
+                            trigger: VectorTrigger::ControlHold,
+                        };
+                        transition.changed = true;
+                    }
+                } else if interaction.vector_trigger() == Some(VectorTrigger::ControlHold) {
+                    interaction.mode = InteractionMode::Idle;
+                    transition.changed = true;
+                }
+            }
+            Intent::UpdateVectorCursor { cursor } => {
+                if interaction.vector_cursor != cursor {
+                    interaction.vector_cursor = cursor;
+                    if interaction.vector_trigger().is_some() {
+                        transition.changed = true;
+                    }
+                }
+            }
+            Intent::ClickVectorMap { cursor, map_bounds }
+                if interaction.vector_trigger().is_some() =>
+            {
+                interaction.vector_cursor = Some(cursor);
+                transition.stop_propagation = true;
+                if let (Some(aircraft), Some(airport), Some(airport_bounds)) =
+                    (selected, airport, airport_bounds)
+                {
+                    if let Some(overlay) = compute_cursor_vector(
+                        aircraft,
+                        airport,
+                        camera,
+                        airport_bounds,
+                        map_bounds,
+                        cursor,
+                        interaction.vector_turn_direction,
+                    ) {
+                        if let Some(command) = build_assign_heading_command(
+                            aircraft,
+                            overlay.target_heading_deg,
+                            interaction.vector_turn_direction,
+                        ) {
+                            interaction.mode = InteractionMode::Idle;
+                            transition.push(WorkspaceEffect::SendTrainerCommand(Box::new(command)));
+                        }
+                    }
+                }
+            }
+            Intent::CancelVectoring => {
+                if interaction.vector_trigger().is_some() {
+                    interaction.mode = InteractionMode::Idle;
+                    transition.changed = true;
+                }
             }
             Intent::ControlPanelAction(ControlPanelAction::SelectPatternJoinRunway(runway)) => {
                 let changed = interaction.pattern_join_runway.as_deref() != Some(runway.as_str())
@@ -2205,6 +2479,13 @@ impl WorkspaceState {
                 ClientRole::Student(StudentRoleState::SelectPosition { .. })
             ) {
                 self.confirm_position_login(&mut transition);
+            } else if self
+                .role
+                .instructor()
+                .is_some_and(|role| role.interaction.airborne_editor.is_some())
+            {
+                transition.stop_propagation = true;
+                transition.effects.push(WorkspaceEffect::SubmitAirborneInput);
             } else if self.joined_student().is_some() {
                 let is_text_editor = self
                     .role
@@ -2239,6 +2520,17 @@ impl WorkspaceState {
                     .effects
                     .push(WorkspaceEffect::CancelPointerGesture);
                 let interaction = &mut instructor.interaction;
+                if interaction.airborne_editor.take().is_some() {
+                    interaction.airborne_edit_hint = None;
+                    transition.push(WorkspaceEffect::CloseAirborneInput);
+                    transition.push(WorkspaceEffect::FocusWorkspace);
+                    return transition;
+                }
+                if interaction.vector_trigger().is_some() {
+                    interaction.mode = InteractionMode::Idle;
+                    transition.changed = true;
+                    return transition;
+                }
                 transition.changed = interaction.dismiss_pushback_target()
                     || interaction.cancel_pushback()
                     || interaction.cancel_landing()
@@ -2277,6 +2569,17 @@ impl WorkspaceState {
                 cursor: viewport(map).map(|axis| axis / 2.0),
                 map_bounds: map,
             }),
+            KeyCommand::VectorTurn(direction) => {
+                if let Some(instructor) = self.role.instructor_mut() {
+                    if instructor.interaction.vector_trigger().is_some()
+                        && instructor.interaction.vector_turn_direction != direction
+                    {
+                        instructor.interaction.vector_turn_direction = direction;
+                        transition.changed = true;
+                    }
+                }
+                transition
+            }
             KeyCommand::Enter | KeyCommand::Escape => transition,
         }
     }

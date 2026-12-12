@@ -19,6 +19,7 @@ pub mod runway_ops;
 pub mod runways;
 pub mod student_menu;
 pub mod transfers;
+pub mod vectoring;
 pub mod workspace;
 
 pub(crate) mod view_model;

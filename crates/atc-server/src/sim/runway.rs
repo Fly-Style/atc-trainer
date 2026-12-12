@@ -3,7 +3,9 @@
 //! The runway geometry comes from the `RWY-<designator>-TORA` and `RWY-<designator>-TDZ`
 //! anchors of the session catalog. The airborne parts use [`step_airborne`].
 
-use atc_shared::aircraft::{LandingOption, MovementMode, PhysicalAircraftState, RunwayClearance};
+use atc_shared::aircraft::{
+    AirborneTargets, LandingOption, MovementMode, PhysicalAircraftState, RunwayClearance,
+};
 use atc_shared::ground::{GroundAnchor, GroundState};
 use atc_shared::performance::AircraftPerformance;
 
@@ -224,14 +226,17 @@ impl TakeoffRoll {
         aircraft.ground_state = GroundState::Flight;
         aircraft.movement_mode = MovementMode::Airborne;
         aircraft.air_speed_kt = Some(aircraft.ground_speed_kt);
-        RunwayNext::Airborne(AirborneMotion::new(
+        aircraft.airborne_targets = Some(AirborneTargets {
+            heading_deg: Some(aviation_heading_u16(self.course_deg)),
+            turn_direction: TurnDirection::Shortest,
+            altitude_ft: Some(self.climb_altitude_ft.round() as i32),
+            speed_kt: None,
+        });
+        RunwayNext::Airborne(AirborneMotion::with_normal_speed(
             self.performance,
-            AirborneTarget {
-                speed_kt: self.performance.initial_climb_kt,
-                altitude_ft: self.climb_altitude_ft,
-                heading_deg: self.course_deg,
-                turn_direction: TurnDirection::Shortest,
-            },
+            self.course_deg,
+            TurnDirection::Shortest,
+            self.climb_altitude_ft,
         ))
     }
 }
@@ -251,6 +256,8 @@ pub struct Approach {
     lookahead_m: f64,
     on_final: bool,
     established: bool,
+    altitude_override_ft: Option<f64>,
+    speed_override_kt: Option<f64>,
 }
 
 impl Approach {
@@ -276,7 +283,27 @@ impl Approach {
             lookahead_m: 2.0 * turn_radius_m,
             on_final: false,
             established: false,
+            altitude_override_ft: None,
+            speed_override_kt: None,
         }
+    }
+
+    pub fn set_altitude_override(&mut self, altitude_ft: Option<f64>) {
+        self.altitude_override_ft = altitude_ft;
+    }
+
+    pub fn set_speed_override(&mut self, speed_kt: Option<f64>) {
+        self.speed_override_kt = speed_kt;
+    }
+
+    #[must_use]
+    pub const fn speed_override_kt(&self) -> Option<f64> {
+        self.speed_override_kt
+    }
+
+    #[must_use]
+    pub const fn altitude_override_ft(&self) -> Option<f64> {
+        self.altitude_override_ft
     }
 
     /// Position on the `TDZ` plane, distance before the `TDZ` along the course and distance
@@ -333,16 +360,17 @@ impl Approach {
         let current_ft = f64::from(aircraft.altitude_ft);
         let tas = sanitize_speed(aircraft.air_speed_kt.unwrap_or(aircraft.ground_speed_kt));
         let next_along_m = along_m - tas * 1_852.0 / 3_600.0 * dt_secs;
+        let base_alt_ft = self.altitude_override_ft.unwrap_or(current_ft);
         let altitude_ft = if self.on_final {
-            glidepath_ft(next_along_m).min(current_ft)
+            glidepath_ft(next_along_m).min(base_alt_ft)
         } else {
-            current_ft
+            base_alt_ft
         };
-        let speed_kt = if self.established {
+        let speed_kt = self.speed_override_kt.unwrap_or(if self.established {
             self.performance.final_kt
         } else {
             self.performance.approach_kt
-        };
+        });
         step_airborne(
             aircraft,
             self.performance,
@@ -377,6 +405,7 @@ impl Approach {
         aircraft.altitude_ft = 0.0;
         aircraft.vertical_speed_fpm = 0.0;
         aircraft.air_speed_kt = None;
+        aircraft.airborne_targets = None;
         aircraft.heading_deg = normalize_heading_f32(self.course_deg);
         aircraft.ground_state = end_state;
         aircraft.movement_mode = MovementMode::LandingRoll;
@@ -445,15 +474,33 @@ pub fn go_around(
     course_deg: f64,
 ) -> AirborneMotion {
     aircraft.runway_clearance = None;
-    AirborneMotion::new(
+    let climb_ft = f64::from(aircraft.altitude_ft.max(0.0)) + GO_AROUND_CLIMB_FT;
+    aircraft.airborne_targets = Some(AirborneTargets {
+        heading_deg: Some(aviation_heading_u16(course_deg)),
+        turn_direction: TurnDirection::Shortest,
+        altitude_ft: Some(climb_ft.round() as i32),
+        speed_kt: None,
+    });
+    AirborneMotion::with_normal_speed(
         performance,
-        AirborneTarget {
-            speed_kt: performance.initial_climb_kt,
-            altitude_ft: f64::from(aircraft.altitude_ft.max(0.0)) + GO_AROUND_CLIMB_FT,
-            heading_deg: course_deg,
-            turn_direction: TurnDirection::Shortest,
-        },
+        course_deg,
+        TurnDirection::Shortest,
+        climb_ft,
     )
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "rem_euclid(360.0).round() is bounded in 0..=360"
+)]
+fn aviation_heading_u16(deg: f64) -> u16 {
+    let rounded = (deg.rem_euclid(360.0).round() as u16) % 360;
+    if rounded == 0 {
+        360
+    } else {
+        rounded
+    }
 }
 
 fn glidepath_ft(distance_m: f64) -> f64 {

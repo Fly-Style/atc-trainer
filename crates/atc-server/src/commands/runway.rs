@@ -82,6 +82,7 @@ pub(super) fn takeoff(rec: &mut SessionRecord, idx: usize) -> Result<String, App
         runway: runway.clone(),
     });
     p.traffic_pattern = None;
+    p.airborne_targets = None;
     aircraft.draft_path = None;
     aircraft.active_path = None;
     rec.motions
@@ -144,6 +145,7 @@ pub(super) fn land(
         runway: runway.clone(),
         option,
     });
+    aircraft.physical.airborne_targets = None;
     aircraft.draft_path = None;
     aircraft.active_path = None;
     rec.motions
