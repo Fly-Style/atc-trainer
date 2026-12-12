@@ -92,6 +92,7 @@ fn sample_aircraft(id: &str, lon: f64, lat: f64) -> AircraftState {
             auto_stopped_for_occupancy: false,
             runway_clearance: None,
             traffic_pattern: None,
+            airborne_targets: None,
             ground_speed_kt: 0.0,
             air_speed_kt: None,
             vertical_speed_fpm: 0.0,

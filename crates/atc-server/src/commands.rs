@@ -1,3 +1,4 @@
+pub(crate) mod airborne;
 pub(crate) mod ground;
 pub(crate) mod pattern;
 pub(crate) mod runway;
@@ -383,6 +384,53 @@ fn handle_trainer_command(
             emit.finish(actor, "trigger_rejected_takeoff", "rejected");
             Ok(())
         }
+        TrainerCommand::AssignHeading {
+            aircraft_id,
+            heading_deg,
+            turn_direction,
+        } => {
+            let (emit, assigned) = {
+                let mut rec = lock_session(arc)?;
+                let idx = flight_aircraft_index(&rec, &aircraft_id)?;
+                let assigned = airborne::assign_heading(&mut rec, idx, heading_deg, turn_direction)?;
+                (prepare_aircraft_updated(&mut rec, idx), assigned)
+            };
+            emit.finish(
+                actor,
+                "assign_heading",
+                format_args!("{assigned:03}° ({turn_direction:?})"),
+            );
+            Ok(())
+        }
+        TrainerCommand::AssignAltitude {
+            aircraft_id,
+            altitude_ft,
+        } => {
+            let (emit, assigned) = {
+                let mut rec = lock_session(arc)?;
+                let idx = flight_aircraft_index(&rec, &aircraft_id)?;
+                let assigned = airborne::assign_altitude(&mut rec, idx, altitude_ft)?;
+                (prepare_aircraft_updated(&mut rec, idx), assigned)
+            };
+            emit.finish(actor, "assign_altitude", format_args!("{assigned} ft"));
+            Ok(())
+        }
+        TrainerCommand::AssignSpeed {
+            aircraft_id,
+            speed_kt,
+        } => {
+            let (emit, assigned) = {
+                let mut rec = lock_session(arc)?;
+                let idx = flight_aircraft_index(&rec, &aircraft_id)?;
+                let assigned = airborne::assign_speed(&mut rec, idx, speed_kt)?;
+                (prepare_aircraft_updated(&mut rec, idx), assigned)
+            };
+            match assigned {
+                Some(spd) => emit.finish(actor, "assign_speed", format_args!("{spd} kt")),
+                None => emit.finish(actor, "assign_speed", "normal phase speed"),
+            }
+            Ok(())
+        }
         TrainerCommand::PauseSession => {
             let log = {
                 let mut rec = lock_session(arc)?;
@@ -546,6 +594,7 @@ fn spawn_aircraft(
                 auto_stopped_for_occupancy: false,
                 runway_clearance: None,
                 traffic_pattern: None,
+                airborne_targets: None,
             },
             student: StudentAircraftState::default(),
             draft_path: initial_path,

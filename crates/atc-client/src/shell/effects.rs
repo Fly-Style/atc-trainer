@@ -167,6 +167,18 @@ impl WorkspaceController {
                 self.atc_filter_input = Some((input, subscription));
             }
             Effect::CloseAtcNeighborsFilter => self.atc_filter_input = None,
+            Effect::OpenAirborneInput {
+                initial_value,
+                placeholder,
+            } => {
+                let input = cx.new(|cx| TextInput::with_value(placeholder, initial_value, cx));
+                if let Some(window) = window {
+                    input.read(cx).focus_handle(cx).focus(window);
+                }
+                self.airborne_input = Some(input);
+            }
+            Effect::SubmitAirborneInput => self.submit_airborne_input(window, cx),
+            Effect::CloseAirborneInput => self.airborne_input = None,
             Effect::FocusWorkspace => {
                 if let Some(window) = window {
                     self.focus.focus(window);

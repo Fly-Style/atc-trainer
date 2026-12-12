@@ -7,7 +7,7 @@ use crate::ui::{
     text_input::TextInput,
     theme::{
         AIRCRAFT_SELECTED, ANCHOR_MAIN, BORDER, LIST_ROW_HOVER, MUTED, PANEL, ROUTE_AMBER,
-        SELECTED, TEXT,
+        SELECTED, TEXT, VECTOR_ORANGE,
     },
     UiDispatcher, UiEvent,
 };
@@ -77,6 +77,7 @@ fn render_instructor_menu(
                 InstructorMenuRowTone::Normal => TEXT,
                 InstructorMenuRowTone::AccentGreen => AIRCRAFT_SELECTED,
                 InstructorMenuRowTone::AccentAmber => ROUTE_AMBER,
+                InstructorMenuRowTone::AccentOrange => VECTOR_ORANGE,
                 InstructorMenuRowTone::AccentCyan => ANCHOR_MAIN,
                 InstructorMenuRowTone::Muted => MUTED,
             };

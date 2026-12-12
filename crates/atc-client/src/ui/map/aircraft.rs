@@ -13,6 +13,7 @@ use gpui::{
 struct PreparedAircraft<'a> {
     item: traffic::TrafficRenderItem<'a>,
     center: Point<Pixels>,
+    velocity_end: Option<Point<Pixels>>,
     vertices: [Point<Pixels>; silhouettes::SILHOUETTE_VERTEX_COUNT],
     vertex_count: usize,
     silhouette_bounds: Bounds<Pixels>,
@@ -109,6 +110,9 @@ fn prepare_aircraft<'a>(
                 return None;
             }
             let center = project_map_point(transform, bounds.origin, item.position_m);
+            let velocity_end = item
+                .one_minute_vector_end_m()
+                .map(|end| project_map_point(transform, bounds.origin, end));
             let color = rgb(item.accent_rgb);
             let (collapsed, dimensions) = style(item.label(false, transition_altitude_ft), color);
             let (style, painted_dimensions) = if hovered == Some(item.aircraft_id()) {
@@ -119,6 +123,7 @@ fn prepare_aircraft<'a>(
             Some(PreparedAircraft {
                 item,
                 center,
+                velocity_end,
                 vertices,
                 vertex_count,
                 silhouette_bounds,
@@ -262,6 +267,27 @@ fn paint_markers(
     if has_leaders {
         if let Ok(path) = leaders.build() {
             window.paint_path(path, gpui::rgba(0xa3ad_aac8));
+        }
+    }
+
+    // 1b. Paint 1-minute predicted movement vectors for airborne aircraft.
+    for entry in prepared {
+        let Some(end) = entry.velocity_end else {
+            continue;
+        };
+        let delta = end - entry.center;
+        if f32::from(delta.x).hypot(f32::from(delta.y)) < 2.0 {
+            continue;
+        }
+        let mut vector = PathBuilder::stroke(px(1.5));
+        vector.move_to(entry.center);
+        vector.line_to(end);
+        if let Ok(path) = vector.build() {
+            let color = gpui::Rgba {
+                a: 0.85,
+                ..entry.color
+            };
+            window.paint_path(path, color);
         }
     }
 

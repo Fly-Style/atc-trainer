@@ -51,10 +51,12 @@ pub(crate) enum UiEvent {
     MapMouseDown {
         position: Point<Pixels>,
         button: MouseButton,
+        control_pressed: bool,
     },
     MapMouseMove {
         position: Point<Pixels>,
         dragging: bool,
+        control_pressed: bool,
     },
     MapMouseUp {
         position: Point<Pixels>,
@@ -69,6 +71,8 @@ pub(crate) enum UiEvent {
     },
     CancelPushback,
     CancelLanding,
+    CancelVectoring,
+    SubmitAirborneInput,
     ToggleRoutePicking,
     UndoRouteAnchor,
     ClearRoute,
@@ -160,6 +164,7 @@ pub(crate) struct WorkspaceWidgets<'a> {
     pub join_inputs: Option<&'a JoinFormInputs>,
     pub list_cell_input: Option<&'a Entity<text_input::TextInput>>,
     pub atc_filter_input: Option<&'a Entity<text_input::TextInput>>,
+    pub airborne_input: Option<&'a Entity<text_input::TextInput>>,
     pub canvas_bounds: Rc<Cell<Bounds<Pixels>>>,
     pub traffic_layout: Rc<RefCell<TrafficLayout>>,
     pub owner: EntityId,

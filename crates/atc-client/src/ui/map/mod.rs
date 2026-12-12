@@ -5,10 +5,11 @@ mod anchors;
 mod approach_gate;
 mod pattern;
 mod route;
+mod vector;
 
 use std::sync::Arc;
 
-use gpui::{canvas, div, prelude::*, px, rgb, MouseButton};
+use gpui::{canvas, div, prelude::*, px, rgb, FontWeight, MouseButton};
 
 use crate::core::{
     anchors::{airport_anchors, AnchorPaintMode},
@@ -28,7 +29,7 @@ use super::{
         traffic_lists::{render_arrivals_overlay, render_departures_overlay},
         transfers_hud::render_transfers_hud,
     },
-    theme::MUTED,
+    theme::{MUTED, PANEL, VECTOR_ORANGE},
     UiDispatcher, UiEvent, WorkspaceWidgets,
 };
 
@@ -38,6 +39,16 @@ pub(super) fn render_map_area(
     dispatch: &UiDispatcher,
 ) -> impl IntoElement {
     let list_cell_input = widgets.list_cell_input;
+    let airborne_input = widgets.airborne_input;
+    let map_bounds = widgets.canvas_bounds.get();
+    let vector_badge = props.vector_overlay.as_ref().map(|overlay| {
+        let local_x = f32::from(overlay.cursor.x - map_bounds.origin.x);
+        let local_y = f32::from(overlay.cursor.y - map_bounds.origin.y);
+        let max_x = (f32::from(map_bounds.size.width) - 136.0).max(4.0);
+        let left = (local_x - 62.0).clamp(4.0, max_x);
+        let top = (local_y - 36.0).max(4.0);
+        (px(left), px(top), overlay.badge_text.clone())
+    });
     let canvas = map_canvas(&mut props, widgets);
 
     div()
@@ -54,6 +65,7 @@ pub(super) fn render_map_area(
                     UiEvent::MapMouseDown {
                         position: event.position,
                         button: event.button,
+                        control_pressed: event.modifiers.control,
                     },
                     window,
                     cx,
@@ -67,6 +79,7 @@ pub(super) fn render_map_area(
                     UiEvent::MapMouseDown {
                         position: event.position,
                         button: event.button,
+                        control_pressed: event.modifiers.control,
                     },
                     window,
                     cx,
@@ -83,6 +96,12 @@ pub(super) fn render_map_area(
             let dispatch = dispatch.clone();
             map.on_mouse_down_out(move |_, window, cx| {
                 dispatch.emit(UiEvent::CancelLanding, window, cx);
+            })
+        })
+        .when(props.chrome.vectoring_heading, |map| {
+            let dispatch = dispatch.clone();
+            map.on_mouse_down_out(move |_, window, cx| {
+                dispatch.emit(UiEvent::CancelVectoring, window, cx);
             })
         })
         .on_mouse_up(MouseButton::Left, {
@@ -108,6 +127,7 @@ pub(super) fn render_map_area(
                     UiEvent::MapMouseMove {
                         position: event.position,
                         dragging: event.dragging(),
+                        control_pressed: event.modifiers.control,
                     },
                     window,
                     cx,
@@ -199,11 +219,27 @@ pub(super) fn render_map_area(
                 .as_ref()
                 .map(|hud| render_transfers_hud(hud, dispatch)),
         )
+        .children(vector_badge.map(|(left, top, text)| {
+            div()
+                .absolute()
+                .left(left)
+                .top(top)
+                .px_2()
+                .py(px(3.0))
+                .rounded_sm()
+                .border_1()
+                .border_color(rgb(VECTOR_ORANGE))
+                .bg(rgb(PANEL))
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(VECTOR_ORANGE))
+                .child(text)
+        }))
         .children(
             props
                 .control_panel
                 .as_ref()
-                .map(|panel| render_control_panel(panel, dispatch)),
+                .map(|panel| render_control_panel(panel, airborne_input, dispatch)),
         )
         .children(
             props
@@ -233,6 +269,7 @@ fn map_canvas(
     let anchor_paint = props.anchor_paint;
     let selected_aircraft = props.selected_aircraft.cloned();
     let selected_route = props.selected_route.take();
+    let vector_overlay = props.vector_overlay.take();
     let traffic_source = props.traffic.take();
     let visibility = props.visibility;
     let has_overlay = props.has_overlay;
@@ -300,6 +337,9 @@ fn map_canvas(
                     window,
                     cx,
                 );
+            }
+            if let Some(overlay) = &vector_overlay {
+                vector::paint_heading_vector(overlay, bounds, window);
             }
         },
     )

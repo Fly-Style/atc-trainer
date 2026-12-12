@@ -279,6 +279,54 @@ pub struct PhysicalAircraftState {
     /// Active VFR aerodrome traffic pattern state tracked by the server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub traffic_pattern: Option<TrafficPatternState>,
+    /// Active instructor airborne vectoring targets for IFR traffic.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub airborne_targets: Option<AirborneTargets>,
+}
+
+/// Turn direction preference when maneuvering toward a target heading.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnDirection {
+    /// Turn along the shortest angular arc (`(-180°, 180°]`).
+    #[default]
+    Shortest,
+    /// Force a counter-clockwise (left) turn toward the target heading.
+    Left,
+    /// Force a clockwise (right) turn toward the target heading.
+    Right,
+}
+
+/// Active instructor airborne vectoring targets on an IFR aircraft.
+///
+/// Owned exclusively by authoritative server/instructor state and kept independent of student marks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct AirborneTargets {
+    /// Commanded heading in degrees (`1..=360`, where `360` is north), if vectored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heading_deg: Option<u16>,
+    /// Turn direction preference for `heading_deg`.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub turn_direction: TurnDirection,
+    /// Commanded MSL altitude in feet, if assigned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub altitude_ft: Option<i32>,
+    /// Commanded True Airspeed in knots, or `None` when flying normal phase speed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed_kt: Option<u16>,
+}
+
+/// Normalizes an aviation heading (`0..=360`) into `1..=360` (mapping `0` to `360`).
+/// Returns `None` for values greater than `360`.
+#[must_use]
+pub const fn normalize_aviation_heading(heading_deg: u16) -> Option<u16> {
+    if heading_deg > 360 {
+        None
+    } else if heading_deg == 0 {
+        Some(360)
+    } else {
+        Some(heading_deg)
+    }
 }
 
 /// Action that an aircraft on approach does at the `TDZ` anchor.
@@ -529,5 +577,32 @@ mod tests {
             let decoded: StudentStatus = serde_json::from_value(wire).unwrap();
             assert_eq!(decoded, status);
         }
+    }
+
+    #[test]
+    fn airborne_targets_and_heading_normalization_roundtrip_cleanly() {
+        assert_eq!(normalize_aviation_heading(0), Some(360));
+        assert_eq!(normalize_aviation_heading(1), Some(1));
+        assert_eq!(normalize_aviation_heading(275), Some(275));
+        assert_eq!(normalize_aviation_heading(360), Some(360));
+        assert_eq!(normalize_aviation_heading(361), None);
+
+        let default_targets: AirborneTargets = serde_json::from_str("{}").unwrap();
+        assert_eq!(default_targets, AirborneTargets::default());
+        assert_eq!(serde_json::to_string(&default_targets).unwrap(), "{}");
+
+        let targets = AirborneTargets {
+            heading_deg: Some(275),
+            turn_direction: TurnDirection::Left,
+            altitude_ft: Some(3_000),
+            speed_kt: Some(180),
+        };
+        let wire = serde_json::to_value(targets).unwrap();
+        assert_eq!(wire["heading_deg"], 275);
+        assert_eq!(wire["turn_direction"], "left");
+        assert_eq!(wire["altitude_ft"], 3_000);
+        assert_eq!(wire["speed_kt"], 180);
+        let decoded: AirborneTargets = serde_json::from_value(wire).unwrap();
+        assert_eq!(decoded, targets);
     }
 }
