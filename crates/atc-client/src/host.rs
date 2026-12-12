@@ -6,8 +6,11 @@ use std::path::{Path, PathBuf};
 use std::{fmt, io};
 
 use atc_server::error::AppError;
+use atc_server::logging::POSITION_STATUS_OPEN;
 use atc_server::sessions::prefixed_id;
 use atc_server::{build_router, ServerConfig};
+
+const LOOPBACK_EPHEMERAL_ADDR: &str = "127.0.0.1:0";
 use atc_shared::ids::{PositionId, SessionId, TrainerId, TrainerToken};
 use atc_shared::role::StudentPositionType;
 use atc_shared::scenario::ResolvedScenario;
@@ -139,7 +142,13 @@ pub fn prepare_with_log_dir(
         )
     };
     log.write_session_started(trainer_id.as_str(), &start_log);
-    log.write_position_active(trainer_id.as_str(), position_type, None, None, "open");
+    log.write_position_active(
+        trainer_id.as_str(),
+        position_type,
+        None,
+        None,
+        POSITION_STATUS_OPEN,
+    );
     Ok(HostStartup {
         info: HostInfo {
             address: format!("http://{addr}"),
@@ -196,7 +205,7 @@ pub fn spawn_with_log_dir(
             };
             runtime.block_on(async move {
                 let startup = match prepare_with_log_dir(
-                    "127.0.0.1:0",
+                    LOOPBACK_EPHEMERAL_ADDR,
                     &identity,
                     scenario,
                     catalog,
@@ -407,8 +416,16 @@ mod tests {
 
     #[test]
     fn hosted_session_writes_session_log_only_when_log_dir_is_configured() {
-        let without_log =
-            prepare("127.0.0.1:0", &identity(), None, SessionCatalog::default()).unwrap();
+        const EVENT_SESSION_STARTED: &str = "event=session_started";
+        const EVENT_POSITION_ACTIVE: &str = "event=position_active";
+
+        let without_log = prepare(
+            LOOPBACK_EPHEMERAL_ADDR,
+            &identity(),
+            None,
+            SessionCatalog::default(),
+        )
+        .unwrap();
         assert!(without_log.info.log_path.is_none());
 
         let log_dir = std::env::temp_dir().join(format!(
@@ -416,7 +433,7 @@ mod tests {
             prefixed_id("run_", 8)
         ));
         let startup = prepare_with_log_dir(
-            "127.0.0.1:0",
+            LOOPBACK_EPHEMERAL_ADDR,
             &identity(),
             None,
             SessionCatalog::default(),
@@ -435,8 +452,7 @@ mod tests {
         let mut content = String::new();
         for _ in 0..50 {
             if let Ok(text) = std::fs::read_to_string(&log_path) {
-                if text.contains("event=session_started") && text.contains("event=position_active")
-                {
+                if text.contains(EVENT_SESSION_STARTED) && text.contains(EVENT_POSITION_ACTIVE) {
                     content = text;
                     break;
                 }
@@ -444,7 +460,7 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         assert!(
-            content.contains("event=session_started"),
+            content.contains(EVENT_SESSION_STARTED),
             "missing session_started in {content}"
         );
         assert!(

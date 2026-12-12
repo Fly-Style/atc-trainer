@@ -19,6 +19,7 @@ use axum::Json;
 use crate::app::AppState;
 use crate::auth::{BearerToken, TokenSubject};
 use crate::error::AppError;
+use crate::logging::{ACTOR_STUDENT, POSITION_STATUS_JOINED, POSITION_STATUS_OPEN};
 use crate::sessions::{lock_session, prefixed_id, SessionSeed};
 
 pub async fn trainer_login(
@@ -130,11 +131,17 @@ pub async fn create_student_position(
         rec.revision = rec.revision.saturating_add(1);
         (position_id, Arc::clone(&rec.log))
     };
-    log.write_position_active(trainer_id.as_str(), req.position_type, None, None, "open");
+    log.write_position_active(
+        trainer_id.as_str(),
+        req.position_type,
+        None,
+        None,
+        POSITION_STATUS_OPEN,
+    );
     Ok(Json(CreateStudentPositionResponse {
         position_id,
         position_type: req.position_type,
-        status: "open".into(),
+        status: POSITION_STATUS_OPEN.into(),
     }))
 }
 
@@ -187,11 +194,11 @@ pub async fn join_student(
         )
     };
     log.write_position_active(
-        "student",
+        ACTOR_STUDENT,
         position_type,
         position_callsign.as_deref(),
         frequency_mhz.as_deref(),
-        "joined",
+        POSITION_STATUS_JOINED,
     );
     let student_token = state
         .tokens

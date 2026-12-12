@@ -27,7 +27,10 @@ use atc_shared::validation::{
 use crate::app::AppState;
 use crate::auth::TokenSubject;
 use crate::error::AppError;
-use crate::logging::{AircraftPhase, AircraftTelemetry, PhaseChangeRecord, SessionLog};
+use crate::logging::{
+    AircraftPhase, AircraftTelemetry, PhaseChangeRecord, SessionLog, ACTOR_STUDENT,
+    POSITION_STATUS_ACTIVE,
+};
 use crate::sessions::{
     lock_session, prefixed_id, publish_session_events, update_session, SessionRecord,
 };
@@ -728,7 +731,7 @@ fn student_actor_label(rec: &SessionRecord) -> &'static str {
         Some(StudentPositionType::Del) => "student:position_del",
         Some(StudentPositionType::Gnd) => "student:position_gnd",
         Some(StudentPositionType::Twr) => "student:position_twr",
-        None => "student",
+        None => ACTOR_STUDENT,
     }
 }
 
@@ -760,7 +763,7 @@ fn handle_student_command(
                 pos_type,
                 Some(selected.as_str()),
                 frequency.as_deref(),
-                "active",
+                POSITION_STATUS_ACTIVE,
             );
         }
         StudentCommand::AssumeAircraft { aircraft_id } => {

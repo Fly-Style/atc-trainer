@@ -16,6 +16,20 @@ use time::OffsetDateTime;
 
 const LOG_CHANNEL_CAPACITY: usize = 1024;
 
+pub const ACTOR_SIM: &str = "system:sim";
+pub const ACTOR_STUDENT: &str = "student";
+
+pub const POSITION_STATUS_OPEN: &str = "open";
+pub const POSITION_STATUS_JOINED: &str = "joined";
+pub const POSITION_STATUS_ACTIVE: &str = "active";
+pub const POSITION_STATUS_CONNECTED: &str = "connected";
+pub const POSITION_STATUS_DISCONNECTED: &str = "disconnected";
+
+pub(crate) const NONE_VALUE: &str = "none";
+const UNASSIGNED_VALUE: &str = "unassigned";
+const LOG_THREAD_NAME: &str = "atc-session-log";
+const TRACING_TARGET_SESSION_LOG: &str = "session_log";
+
 /// Compact, copyable runway clearance summary tracked as part of [`AircraftPhase`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunwayPhaseKind {
@@ -167,7 +181,7 @@ impl SessionLog {
                 .open(&path)?;
             let (tx, rx) = mpsc::sync_channel::<String>(LOG_CHANNEL_CAPACITY);
             std::thread::Builder::new()
-                .name("atc-session-log".into())
+                .name(LOG_THREAD_NAME.into())
                 .spawn(move || {
                     let mut out = BufWriter::new(file);
                     while let Ok(line) = rx.recv() {
@@ -238,12 +252,12 @@ impl SessionLog {
         let _ = writeln!(
             line,
             "\" airport={} sector={} active_runway={} position_type={} position_callsign={} aircraft_count={} status={}",
-            info.airport_icao.as_deref().unwrap_or("none"),
+            info.airport_icao.as_deref().unwrap_or(NONE_VALUE),
             info.sector_name,
             info.active_runway,
             info.position_type
-                .map_or("unassigned", position_type_label),
-            info.position_callsign.as_deref().unwrap_or("unassigned"),
+                .map_or(UNASSIGNED_VALUE, position_type_label),
+            info.position_callsign.as_deref().unwrap_or(UNASSIGNED_VALUE),
             info.aircraft_count,
             session_status_label(info.status),
         );
@@ -263,7 +277,7 @@ impl SessionLog {
             line,
             " event=position_active position_type={} position_callsign={}",
             position_type_label(position_type),
-            position_callsign.unwrap_or("unassigned"),
+            position_callsign.unwrap_or(UNASSIGNED_VALUE),
         );
         if let Some(freq) = frequency_mhz {
             let _ = write!(line, " frequency={freq}");
@@ -291,7 +305,7 @@ impl SessionLog {
     }
 
     pub fn write_position_track(&self, sample: &PositionTrackSample) {
-        let mut line = self.line_prefix("system:sim");
+        let mut line = self.line_prefix(ACTOR_SIM);
         let t = &sample.telemetry;
         let _ = write!(
             line,
@@ -331,7 +345,7 @@ impl SessionLog {
     }
 
     fn emit_line(&self, line: String) {
-        tracing::info!(target: "session_log", "{}", line.trim_end());
+        tracing::info!(target: TRACING_TARGET_SESSION_LOG, "{}", line.trim_end());
         if let Some(tx) = &self.writer {
             if tx.try_send(line).is_err() {
                 tracing::warn!(

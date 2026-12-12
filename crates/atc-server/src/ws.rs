@@ -17,6 +17,7 @@ use tokio::sync::broadcast;
 
 use crate::app::AppState;
 use crate::auth::TokenSubject;
+use crate::logging::{ACTOR_STUDENT, POSITION_STATUS_CONNECTED, POSITION_STATUS_DISCONNECTED};
 use crate::sessions::{lock_session, prefixed_id, SessionRecord};
 
 #[derive(Debug, Deserialize)]
@@ -102,11 +103,11 @@ impl Drop for ConnectionGuard {
         };
         if let Some((log, position_type, callsign, frequency)) = disconnect_log {
             log.write_position_active(
-                "student",
+                ACTOR_STUDENT,
                 position_type,
                 callsign.as_deref(),
                 frequency.as_deref(),
-                "disconnected",
+                POSITION_STATUS_DISCONNECTED,
             );
         }
     }
@@ -171,11 +172,11 @@ async fn handle_socket(
     };
     if let Some((log, position_type, callsign, frequency)) = connect_log {
         log.write_position_active(
-            "student",
+            ACTOR_STUDENT,
             position_type,
             callsign.as_deref(),
             frequency.as_deref(),
-            "connected",
+            POSITION_STATUS_CONNECTED,
         );
     }
     let snapshot_revision = snapshot.revision;

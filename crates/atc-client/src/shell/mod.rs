@@ -10,6 +10,9 @@ use controller::WorkspaceController;
 mod controller;
 mod effects;
 
+const AUTO_HOST_ENV: &str = "ATC_AUTO_HOST";
+const AUTO_HOST_ENABLED: &str = "1";
+
 actions!(
     workspace,
     [
@@ -38,7 +41,8 @@ pub fn run(
     let config = WorkspaceConfig {
         pending_scenario: scenario_path,
         session_log_dir,
-        auto_host: std::env::var_os("ATC_AUTO_HOST").is_some_and(|value| value == "1"),
+        auto_host: std::env::var_os(AUTO_HOST_ENV)
+            .is_some_and(|value| value == AUTO_HOST_ENABLED),
     };
     Application::new().run(move |cx: &mut App| {
         cx.bind_keys([

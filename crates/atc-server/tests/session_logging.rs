@@ -25,6 +25,21 @@ const TORA_36R: (f64, f64) = (50.323_0, 30.906_0);
 const TDZ_36R: (f64, f64) = (50.326_0, 30.906_0);
 const TDZ_18L: (f64, f64) = (50.356_8, 30.906_0);
 
+const AIRPORT_UKBB: &str = "UKBB";
+const POSITION_UKBB_TWR: &str = "UKBB_TWR";
+const RUNWAY_36R: &str = "36R";
+const RUNWAY_36L: &str = "36L";
+const AC_DEP_ID: &str = "ac_dep";
+const AC_PARKED_ID: &str = "ac_parked";
+const CALLSIGN_DEP: &str = "AUI101";
+const CALLSIGN_PARKED: &str = "WZZ202";
+const ACTION_SIM_TICK: &str = "sim_tick";
+const LOG_ACTION_SIM_TICK: &str = "action=sim_tick";
+const LOG_EVENT_POSITION_TRACK: &str = "event=position_track";
+const SAMPLE_SENT_AT: &str = "2026-12-12T12:00:00Z";
+const TYPE_TRAINER_COMMAND: &str = "trainer_command";
+const TYPE_STUDENT_COMMAND: &str = "student_command";
+
 fn anchor(id: &str, (lat_deg, lon_deg): (f64, f64), caps: Vec<AnchorCapability>) -> GroundAnchor {
     GroundAnchor {
         id: GroundAnchorId::new(id),
@@ -52,7 +67,7 @@ fn departure_aircraft(id: &str, callsign: &str, ground_state: GroundState) -> Ai
         wake_turbulence: WakeTurbulenceCategory::Medium,
         flight_plan: FlightPlan {
             flight_rules: FlightRuleType::Ifr,
-            departure_airfield: "UKBB".into(),
+            departure_airfield: AIRPORT_UKBB.into(),
             destination_airfield: "UKLL".into(),
             alternate_airfield: None,
             cruise_altitude_ft: Some(12_000),
@@ -94,12 +109,12 @@ fn departure_aircraft(id: &str, callsign: &str, ground_state: GroundState) -> Ai
 
 async fn send_trainer_cmd(ws: &mut WsStream, session_id: &str, corr: &str, cmd: TrainerCommand) {
     let envelope = json!({
-        "type": "trainer_command",
+        "type": TYPE_TRAINER_COMMAND,
         "message_id": format!("msg_{corr}"),
         "session_id": session_id,
-        "sent_at": "2026-12-12T12:00:00Z",
+        "sent_at": SAMPLE_SENT_AT,
         "payload": {
-            "type": "trainer_command",
+            "type": TYPE_TRAINER_COMMAND,
             "correlation_id": corr,
             "command": cmd,
         }
@@ -111,12 +126,12 @@ async fn send_trainer_cmd(ws: &mut WsStream, session_id: &str, corr: &str, cmd: 
 
 async fn send_student_cmd(ws: &mut WsStream, session_id: &str, corr: &str, cmd: StudentCommand) {
     let envelope = json!({
-        "type": "student_command",
+        "type": TYPE_STUDENT_COMMAND,
         "message_id": format!("msg_{corr}"),
         "session_id": session_id,
-        "sent_at": "2026-12-12T12:00:00Z",
+        "sent_at": SAMPLE_SENT_AT,
         "payload": {
-            "type": "student_command",
+            "type": TYPE_STUDENT_COMMAND,
             "correlation_id": corr,
             "command": cmd,
         }
@@ -195,19 +210,19 @@ async fn session_log_records_start_active_position_commands_phase_changes_and_10
         name: "UKBB Tower Log Test".into(),
         sector_id: None,
         sector_name: None,
-        airport_icao: Some("UKBB".into()),
-        active_runway: Some("36R".into()),
+        airport_icao: Some(AIRPORT_UKBB.into()),
+        active_runway: Some(RUNWAY_36R.into()),
         metar: None,
         ground_anchors: ukbb_runway_anchors(),
         atc_positions: vec![AtcPosition {
-            callsign: AtcCallsign::new("UKBB_TWR"),
+            callsign: AtcCallsign::new(POSITION_UKBB_TWR),
             frequency_mhz: "119.300".into(),
         }],
         traffic_patterns: Vec::new(),
         vfr_points: Vec::new(),
         initial_aircraft: vec![
-            departure_aircraft("ac_dep", "AUI101", GroundState::DepReady),
-            departure_aircraft("ac_parked", "WZZ202", GroundState::New),
+            departure_aircraft(AC_DEP_ID, CALLSIGN_DEP, GroundState::DepReady),
+            departure_aircraft(AC_PARKED_ID, CALLSIGN_PARKED, GroundState::New),
         ],
     };
     let created: CreateSessionResponse = trainer_client
@@ -274,7 +289,7 @@ async fn session_log_records_start_active_position_commands_phase_changes_and_10
         &session_id,
         "c_pos",
         StudentCommand::SelectPosition {
-            callsign: AtcCallsign::new("UKBB_TWR"),
+            callsign: AtcCallsign::new(POSITION_UKBB_TWR),
         },
     )
     .await;
@@ -289,7 +304,7 @@ async fn session_log_records_start_active_position_commands_phase_changes_and_10
         &session_id,
         "c_rwy",
         TrainerCommand::SetActiveRunway {
-            runway: "36L".into(),
+            runway: RUNWAY_36L.into(),
         },
     )
     .await;
@@ -303,12 +318,12 @@ async fn session_log_records_start_active_position_commands_phase_changes_and_10
         &session_id,
         "c_clr",
         TrainerCommand::MarkClearanceReceived {
-            aircraft_id: AircraftId::new("ac_parked"),
+            aircraft_id: AircraftId::new(AC_PARKED_ID),
         },
     )
     .await;
     let _ = recv_until_event(&mut trainer_ws, |ev| {
-        matches!(ev, ServerEvent::AircraftUpdated(ac) if ac.aircraft.aircraft_id.as_str() == "ac_parked")
+        matches!(ev, ServerEvent::AircraftUpdated(ac) if ac.aircraft.aircraft_id.as_str() == AC_PARKED_ID)
     })
     .await;
 
@@ -317,12 +332,12 @@ async fn session_log_records_start_active_position_commands_phase_changes_and_10
         &session_id,
         "c_tkof",
         TrainerCommand::Takeoff {
-            aircraft_id: AircraftId::new("ac_dep"),
+            aircraft_id: AircraftId::new(AC_DEP_ID),
         },
     )
     .await;
     let _ = recv_until_event(&mut trainer_ws, |ev| {
-        matches!(ev, ServerEvent::AircraftUpdated(ac) if ac.aircraft.aircraft_id.as_str() == "ac_dep")
+        matches!(ev, ServerEvent::AircraftUpdated(ac) if ac.aircraft.aircraft_id.as_str() == AC_DEP_ID)
     })
     .await;
 
@@ -334,7 +349,7 @@ async fn session_log_records_start_active_position_commands_phase_changes_and_10
             assert!(
                 emits
                     .iter()
-                    .any(|e| e.aircraft_id.as_str() == "ac_dep" && e.action == "sim_tick"),
+                    .any(|e| e.aircraft_id.as_str() == AC_DEP_ID && e.action == ACTION_SIM_TICK),
                 "1 Hz simulation must continue emitting aircraft updates every second"
             );
         }
@@ -345,11 +360,11 @@ async fn session_log_records_start_active_position_commands_phase_changes_and_10
     })
     .await;
     assert!(
-        !after_9s.contains("action=sim_tick"),
+        !after_9s.contains(LOG_ACTION_SIM_TICK),
         "per-second sim_tick lines should not spam the session log"
     );
     assert!(
-        !after_9s.contains("event=position_track"),
+        !after_9s.contains(LOG_EVENT_POSITION_TRACK),
         "position_track must not fire before 10 seconds have elapsed"
     );
 
@@ -361,7 +376,7 @@ async fn session_log_records_start_active_position_commands_phase_changes_and_10
 
     let after_10s = wait_for_log_content(&log_path, |c| {
         c.lines()
-            .filter(|line| line.contains("event=position_track"))
+            .filter(|line| line.contains(LOG_EVENT_POSITION_TRACK))
             .count()
             == 2
     })
@@ -384,14 +399,14 @@ async fn session_log_records_start_active_position_commands_phase_changes_and_10
         &session_id,
         "c_hdg",
         TrainerCommand::AssignHeading {
-            aircraft_id: AircraftId::new("ac_dep"),
+            aircraft_id: AircraftId::new(AC_DEP_ID),
             heading_deg: 270,
             turn_direction: TurnDirection::Left,
         },
     )
     .await;
     let _ = recv_until_event(&mut trainer_ws, |ev| {
-        matches!(ev, ServerEvent::AircraftUpdated(ac) if ac.aircraft.aircraft_id.as_str() == "ac_dep")
+        matches!(ev, ServerEvent::AircraftUpdated(ac) if ac.aircraft.aircraft_id.as_str() == AC_DEP_ID)
     })
     .await;
 
@@ -400,13 +415,13 @@ async fn session_log_records_start_active_position_commands_phase_changes_and_10
         &session_id,
         "c_alt",
         TrainerCommand::AssignAltitude {
-            aircraft_id: AircraftId::new("ac_dep"),
+            aircraft_id: AircraftId::new(AC_DEP_ID),
             altitude_ft: 5_000,
         },
     )
     .await;
     let _ = recv_until_event(&mut trainer_ws, |ev| {
-        matches!(ev, ServerEvent::AircraftUpdated(ac) if ac.aircraft.aircraft_id.as_str() == "ac_dep")
+        matches!(ev, ServerEvent::AircraftUpdated(ac) if ac.aircraft.aircraft_id.as_str() == AC_DEP_ID)
     })
     .await;
 
@@ -456,11 +471,11 @@ async fn session_log_records_start_active_position_commands_phase_changes_and_10
     // 4. Periodic 10-second position tracks (multiple intervals, all aircraft, no sim_tick spam)
     let track_lines = final_log
         .lines()
-        .filter(|line| line.contains("event=position_track"))
+        .filter(|line| line.contains(LOG_EVENT_POSITION_TRACK))
         .count();
     assert!(
         track_lines >= 12,
         "expected >= 12 position_track lines across 65s for 2 aircraft, got {track_lines}:\n{final_log}"
     );
-    assert!(!final_log.contains("action=sim_tick"));
+    assert!(!final_log.contains(LOG_ACTION_SIM_TICK));
 }

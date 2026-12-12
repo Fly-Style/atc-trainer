@@ -23,11 +23,17 @@ use runway::{Approach, Rollout, RunwayNext, TakeoffRoll};
 
 use crate::logging::{
     AircraftPhase, AircraftTelemetry, PhaseChangeRecord, PositionTrackSample, SessionLog,
+    ACTOR_SIM,
 };
 use crate::sessions::{lock_session, publish_session_events, SessionRecord};
 
 pub const SIM_TICK_SECS: f64 = 1.0;
 pub const POSITION_TRACK_INTERVAL_SECS: f64 = 10.0;
+
+const ACTION_LEFT_TOWER_VIEW: &str = "left_tower_view";
+const ACTION_SIM_TICK: &str = "sim_tick";
+const RESULT_REMOVED: &str = "removed";
+const RESULT_STATE_UPDATED: &str = "state updated";
 
 const METRES_PER_DEGREE: f64 = 6_371_000.0 * std::f64::consts::PI / 180.0;
 const METRES_PER_SECOND_PER_KNOT: f64 = 1852.0 / 3600.0;
@@ -99,15 +105,15 @@ impl PendingSimLogs {
 
     fn flush_to(&mut self, log: &SessionLog) {
         for change in self.phase_changes.drain(..) {
-            log.write_phase_change("system:sim", &change);
+            log.write_phase_change(ACTOR_SIM, &change);
         }
         for (aircraft_id, callsign) in self.removals.drain(..) {
             log.write_aircraft(
-                "system:sim",
+                ACTOR_SIM,
                 &aircraft_id,
                 &callsign,
-                "left_tower_view",
-                "removed",
+                ACTION_LEFT_TOWER_VIEW,
+                RESULT_REMOVED,
             );
         }
         for sample in self.position_tracks.drain(..) {
@@ -563,8 +569,8 @@ pub fn step_session_into_with_logs(
                         aircraft_id: ac.aircraft_id.clone(),
                         revision: *revision,
                     })),
-                    action: "left_tower_view",
-                    result: "removed",
+                    action: ACTION_LEFT_TOWER_VIEW,
+                    result: RESULT_REMOVED,
                 });
             } else if changed {
                 *revision = revision.saturating_add(1);
@@ -576,8 +582,8 @@ pub fn step_session_into_with_logs(
                             aircraft: ac.clone(),
                         },
                     ))),
-                    action: "sim_tick",
-                    result: "state updated",
+                    action: ACTION_SIM_TICK,
+                    result: RESULT_STATE_UPDATED,
                 });
             }
         }

@@ -29,7 +29,7 @@ use tokio::task::JoinHandle;
 
 use crate::config::ServerConfig;
 use crate::error::AppError;
-use crate::logging::{SessionLog, SessionStartLog};
+use crate::logging::{SessionLog, SessionStartLog, NONE_VALUE};
 use crate::scenario::resolve_standalone_scenario;
 use crate::sim::{spawn_session_loop, AircraftMotion};
 
@@ -403,7 +403,7 @@ impl SessionRegistry {
             format_args!(
                 "name={} airport={} sector={} active_runway={} aircraft_count={}",
                 record.name,
-                record.airport_icao.as_deref().unwrap_or("none"),
+                record.airport_icao.as_deref().unwrap_or(NONE_VALUE),
                 record.sector_name,
                 record.active_runway,
                 record.aircraft.len(),
