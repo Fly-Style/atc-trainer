@@ -1,11 +1,25 @@
 use std::{ffi::OsString, path::PathBuf, process::ExitCode};
 
-const USAGE: &str = "Usage: atc-client [<sector.isc>] [--scenario <scenario.toml>]";
+const USAGE: &str =
+    "Usage: atc-client [<sector.isc>] [--scenario <scenario.toml>] [--session-log[=<dir>]]";
+const POSITIONAL_DELIMITER: &str = "--";
+const SHORT_HELP_FLAG: &str = "-h";
+const LONG_HELP_FLAG: &str = "--help";
+const SCENARIO_FLAG: &str = "--scenario";
+const SCENARIO_FLAG_PREFIX: &str = "--scenario=";
+const SESSION_LOG_FLAG: &str = "--session-log";
+const SESSION_LOG_FLAG_PREFIX: &str = "--session-log=";
+const DEFAULT_SESSION_LOG_DIR: &str = "logs";
+const MISSING_SCENARIO_ERR: &str = "Missing path after --scenario.";
+const DUPLICATE_SCENARIO_ERR: &str = "Specify --scenario at most once.";
+const MISSING_SESSION_LOG_DIR_ERR: &str = "Missing directory after --session-log=.";
+const DUPLICATE_SESSION_LOG_ERR: &str = "Specify --session-log at most once.";
 
 #[derive(Debug, Default, PartialEq, Eq)]
 struct LaunchArgs {
     sector: Option<PathBuf>,
     scenario: Option<PathBuf>,
+    session_log_dir: Option<PathBuf>,
 }
 
 enum ParseOutcome {
@@ -23,31 +37,60 @@ where
 
     while let Some(arg) = iter.next() {
         if !positional_only {
-            if arg == "--" {
+            if arg == POSITIONAL_DELIMITER {
                 positional_only = true;
                 continue;
             }
-            if arg == "-h" || arg == "--help" {
+            if arg == SHORT_HELP_FLAG || arg == LONG_HELP_FLAG {
                 return Ok(ParseOutcome::Help);
             }
-            if arg == "--scenario" {
+            if arg == SCENARIO_FLAG {
                 let value = iter
                     .next()
-                    .ok_or_else(|| "Missing path after --scenario.".to_owned())?;
+                    .ok_or_else(|| MISSING_SCENARIO_ERR.to_owned())?;
                 if value.is_empty() {
-                    return Err("Missing path after --scenario.".to_owned());
+                    return Err(MISSING_SCENARIO_ERR.to_owned());
                 }
                 if parsed.scenario.replace(PathBuf::from(value)).is_some() {
-                    return Err("Specify --scenario at most once.".to_owned());
+                    return Err(DUPLICATE_SCENARIO_ERR.to_owned());
                 }
                 continue;
             }
-            if let Some(value) = arg.to_str().and_then(|s| s.strip_prefix("--scenario=")) {
+            if let Some(value) = arg
+                .to_str()
+                .and_then(|s| s.strip_prefix(SCENARIO_FLAG_PREFIX))
+            {
                 if value.is_empty() {
                     return Err("Missing path after --scenario=.".to_owned());
                 }
                 if parsed.scenario.replace(PathBuf::from(value)).is_some() {
-                    return Err("Specify --scenario at most once.".to_owned());
+                    return Err(DUPLICATE_SCENARIO_ERR.to_owned());
+                }
+                continue;
+            }
+            if arg == SESSION_LOG_FLAG {
+                if parsed
+                    .session_log_dir
+                    .replace(PathBuf::from(DEFAULT_SESSION_LOG_DIR))
+                    .is_some()
+                {
+                    return Err(DUPLICATE_SESSION_LOG_ERR.to_owned());
+                }
+                continue;
+            }
+            if let Some(value) = arg
+                .to_str()
+                .and_then(|s| s.strip_prefix(SESSION_LOG_FLAG_PREFIX))
+            {
+                if value.is_empty() {
+                    return Err(MISSING_SESSION_LOG_DIR_ERR.to_owned());
+                }
+                if parsed
+                    .session_log_dir
+                    .replace(PathBuf::from(value))
+                    .is_some()
+                {
+                    return Err(DUPLICATE_SESSION_LOG_ERR.to_owned());
                 }
                 continue;
             }
@@ -70,7 +113,7 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Ok(ParseOutcome::Run(args)) => {
-            atc_client::shell::run(args.sector, args.scenario);
+            atc_client::shell::run(args.sector, args.scenario, args.session_log_dir);
             ExitCode::SUCCESS
         }
         Err(error) => {
@@ -84,6 +127,9 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
 
+    const SAMPLE_SECTOR: &str = "ukbu-sector/UKBU.isc";
+    const SAMPLE_GROUND_SCENARIO: &str = "docs/scenarios/ukbb-ground-sample.toml";
+
     fn parse(args: &[&str]) -> Result<LaunchArgs, String> {
         match parse_args(args.iter().map(OsString::from))? {
             ParseOutcome::Run(parsed) => Ok(parsed),
@@ -95,40 +141,39 @@ mod tests {
     fn parses_optional_sector_and_scenario_in_either_order() {
         assert_eq!(parse(&[]).unwrap(), LaunchArgs::default());
         assert_eq!(
-            parse(&["ukbu-sector/UKBU.isc"]).unwrap(),
+            parse(&[SAMPLE_SECTOR]).unwrap(),
             LaunchArgs {
-                sector: Some(PathBuf::from("ukbu-sector/UKBU.isc")),
+                sector: Some(PathBuf::from(SAMPLE_SECTOR)),
                 scenario: None,
+                session_log_dir: None,
+            }
+        );
+        assert_eq!(
+            parse(&[SAMPLE_SECTOR, SCENARIO_FLAG, SAMPLE_GROUND_SCENARIO]).unwrap(),
+            LaunchArgs {
+                sector: Some(PathBuf::from(SAMPLE_SECTOR)),
+                scenario: Some(PathBuf::from(SAMPLE_GROUND_SCENARIO)),
+                session_log_dir: None,
             }
         );
         assert_eq!(
             parse(&[
-                "ukbu-sector/UKBU.isc",
-                "--scenario",
-                "docs/scenarios/ukbb-ground-sample.toml",
+                &format!("{SCENARIO_FLAG_PREFIX}{SAMPLE_GROUND_SCENARIO}"),
+                SAMPLE_SECTOR,
             ])
             .unwrap(),
             LaunchArgs {
-                sector: Some(PathBuf::from("ukbu-sector/UKBU.isc")),
-                scenario: Some(PathBuf::from("docs/scenarios/ukbb-ground-sample.toml")),
+                sector: Some(PathBuf::from(SAMPLE_SECTOR)),
+                scenario: Some(PathBuf::from(SAMPLE_GROUND_SCENARIO)),
+                session_log_dir: None,
             }
         );
         assert_eq!(
-            parse(&[
-                "--scenario=docs/scenarios/ukbb-ground-sample.toml",
-                "ukbu-sector/UKBU.isc",
-            ])
-            .unwrap(),
-            LaunchArgs {
-                sector: Some(PathBuf::from("ukbu-sector/UKBU.isc")),
-                scenario: Some(PathBuf::from("docs/scenarios/ukbb-ground-sample.toml")),
-            }
-        );
-        assert_eq!(
-            parse(&["--scenario", "docs/scenarios/ukbb-ground-sample.toml"]).unwrap(),
+            parse(&[SCENARIO_FLAG, SAMPLE_GROUND_SCENARIO]).unwrap(),
             LaunchArgs {
                 sector: None,
-                scenario: Some(PathBuf::from("docs/scenarios/ukbb-ground-sample.toml")),
+                scenario: Some(PathBuf::from(SAMPLE_GROUND_SCENARIO)),
+                session_log_dir: None,
             }
         );
     }
@@ -136,9 +181,9 @@ mod tests {
     #[test]
     fn rejects_missing_values_duplicate_args_and_unknown_flags() {
         for invalid in [
-            &["--scenario"][..],
-            &["--scenario="][..],
-            &["--scenario", "a.toml", "--scenario", "b.toml"][..],
+            &[SCENARIO_FLAG][..],
+            &[SCENARIO_FLAG_PREFIX][..],
+            &[SCENARIO_FLAG, "a.toml", SCENARIO_FLAG, "b.toml"][..],
             &["a.isc", "b.isc"][..],
             &["--unknown"][..],
         ] {
@@ -149,7 +194,7 @@ mod tests {
     #[test]
     fn recognizes_help_flag() {
         assert!(matches!(
-            parse_args([OsString::from("--help")]),
+            parse_args([OsString::from(LONG_HELP_FLAG)]),
             Ok(ParseOutcome::Help)
         ));
     }

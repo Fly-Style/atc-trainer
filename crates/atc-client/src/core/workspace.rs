@@ -48,6 +48,7 @@ use crate::sector::{Airport, Sector, SidProcedure};
 #[derive(Debug, Default)]
 pub struct WorkspaceConfig {
     pub pending_scenario: Option<PathBuf>,
+    pub session_log_dir: Option<PathBuf>,
     pub auto_host: bool,
 }
 
@@ -67,6 +68,7 @@ pub struct WorkspaceState {
     pub(crate) flight_plan_open: bool,
     pub(crate) airspace: AirspaceOverlayState,
     pub(crate) airspace_menu_open: bool,
+    session_log_dir: Option<PathBuf>,
     auto_host: bool,
     // Preserve the local exercise when the student join form is cancelled.
     suspended_scenario: Option<(Option<PathBuf>, Option<Arc<ResolvedScenario>>)>,
@@ -100,6 +102,7 @@ pub struct StartHostEffect {
     pub identity: SectorIdentity,
     pub scenario: Option<Arc<ResolvedScenario>>,
     pub catalog: SessionCatalog,
+    pub session_log_dir: Option<PathBuf>,
 }
 
 #[derive(Debug)]
@@ -307,6 +310,7 @@ impl WorkspaceState {
             error: None,
             session: None,
             stream: StreamState::Disconnected,
+            session_log_dir: config.session_log_dir,
             auto_host: config.auto_host,
             suspended_scenario: None,
             anchor_error: None,
@@ -1182,6 +1186,7 @@ impl WorkspaceState {
                 traffic_patterns,
                 vfr_points,
             },
+            session_log_dir: self.session_log_dir.clone(),
         })));
     }
 

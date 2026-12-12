@@ -38,6 +38,7 @@ Run this review on every branch before creating a PR. Apply every rule to all ch
 - Eliminate `.unwrap()` and `.expect()` in production code (library and binary paths); handle lock poisoning via typed `Result` or `PoisonError::into_inner`.
 - Use typed `thiserror` error enums with `#[from]` in library crates to preserve error chains without eager stringification; reserve plain error formatting/`ExitCode` for binaries.
 - Prefer explicit imports (no wildcard imports), `const fn`, `#[must_use]`, `Copy`/`Eq` on small value types, and `#[expect(clippy::..., reason = "...")]` over `#[allow(...)]`.
+- Avoid raw string comparisons (`==`, `!=`, `eq_ignore_ascii_case`, `starts_with`, `strip_prefix`, `match`, etc.) — put compared string values in named `const` strings. Whenever a raw string literal is used more than once, extract it into a named `const`.
 
 ### 4. Arbitrary-Sector Compatibility
 - Verify `sector.rs`, `core/`, and scenario resolution remain FIR- and ICAO-agnostic (no UKBU-only assumptions).

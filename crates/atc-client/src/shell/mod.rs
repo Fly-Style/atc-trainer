@@ -10,6 +10,9 @@ use controller::WorkspaceController;
 mod controller;
 mod effects;
 
+const AUTO_HOST_ENV: &str = "ATC_AUTO_HOST";
+const AUTO_HOST_ENABLED: &str = "1";
+
 actions!(
     workspace,
     [
@@ -21,7 +24,11 @@ actions!(
     ]
 );
 
-pub fn run(path: Option<PathBuf>, scenario_path: Option<PathBuf>) {
+pub fn run(
+    path: Option<PathBuf>,
+    scenario_path: Option<PathBuf>,
+    session_log_dir: Option<PathBuf>,
+) {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .enable_all()
@@ -33,7 +40,9 @@ pub fn run(path: Option<PathBuf>, scenario_path: Option<PathBuf>) {
 
     let config = WorkspaceConfig {
         pending_scenario: scenario_path,
-        auto_host: std::env::var_os("ATC_AUTO_HOST").is_some_and(|value| value == "1"),
+        session_log_dir,
+        auto_host: std::env::var_os(AUTO_HOST_ENV)
+            .is_some_and(|value| value == AUTO_HOST_ENABLED),
     };
     Application::new().run(move |cx: &mut App| {
         cx.bind_keys([

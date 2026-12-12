@@ -2,11 +2,15 @@
 //! a dedicated thread inside the desktop process, no separate server binary.
 
 use std::net::TcpListener;
+use std::path::{Path, PathBuf};
 use std::{fmt, io};
 
 use atc_server::error::AppError;
+use atc_server::logging::{LogActor, PositionEvent};
 use atc_server::sessions::prefixed_id;
 use atc_server::{build_router, ServerConfig};
+
+const LOOPBACK_EPHEMERAL_ADDR: &str = "127.0.0.1:0";
 use atc_shared::ids::{PositionId, SessionId, TrainerId, TrainerToken};
 use atc_shared::role::StudentPositionType;
 use atc_shared::scenario::ResolvedScenario;
@@ -22,6 +26,7 @@ pub struct HostInfo {
     pub join_string: String,
     pub session_id: SessionId,
     pub trainer_token: TrainerToken,
+    pub log_path: Option<PathBuf>,
 }
 
 impl fmt::Debug for HostInfo {
@@ -29,6 +34,7 @@ impl fmt::Debug for HostInfo {
         f.debug_struct("HostInfo")
             .field("address", &self.address)
             .field("session_id", &self.session_id)
+            .field("log_path", &self.log_path)
             .finish_non_exhaustive()
     }
 }
@@ -66,6 +72,22 @@ pub fn prepare(
     scenario: Option<ResolvedScenario>,
     catalog: SessionCatalog,
 ) -> Result<HostStartup, HostError> {
+    prepare_with_log_dir(bind_address, identity, scenario, catalog, None)
+}
+
+/// Bind the listener and create the session in-process, writing per-session logs to
+/// `log_dir` when provided.
+///
+/// # Errors
+///
+/// Returns an error if binding, listener setup, or initial session creation fails.
+pub fn prepare_with_log_dir(
+    bind_address: &str,
+    identity: &SectorIdentity,
+    scenario: Option<ResolvedScenario>,
+    catalog: SessionCatalog,
+    log_dir: Option<PathBuf>,
+) -> Result<HostStartup, HostError> {
     let listener = TcpListener::bind(bind_address).map_err(|source| HostError::Bind {
         address: bind_address.to_owned(),
         source,
@@ -78,7 +100,7 @@ pub fn prepare(
     let config = ServerConfig {
         bind_address: addr.to_string(),
         trainer_hashes: Vec::new(),
-        log_dir: None,
+        log_dir,
         builtin_scenario_toml: None,
     };
     let (router, state) = build_router(config);
@@ -96,7 +118,7 @@ pub fn prepare(
         scenario,
         catalog,
     )?;
-    let (session_id, join_string) = {
+    let (session_id, join_string, log_path, log, start_log) = {
         let mut record = session
             .lock()
             .map_err(|_| AppError::Internal("session state poisoned".into()))?;
@@ -114,14 +136,26 @@ pub fn prepare(
         (
             record.session_id.clone(),
             record.session_hash.as_str().to_owned(),
+            record.log.file_path().map(Path::to_path_buf),
+            std::sync::Arc::clone(&record.log),
+            record.session_start_log(),
         )
     };
+    log.write_session_started(&start_log);
+    log.write_position_active(
+        LogActor::Instructor,
+        position_type,
+        None,
+        None,
+        PositionEvent::Opened,
+    );
     Ok(HostStartup {
         info: HostInfo {
             address: format!("http://{addr}"),
             join_string,
             session_id,
             trainer_token,
+            log_path,
         },
         listener,
         router,
@@ -139,6 +173,21 @@ pub fn spawn(
     scenario: Option<ResolvedScenario>,
     catalog: SessionCatalog,
 ) -> Result<oneshot::Receiver<Result<HostInfo, HostError>>, HostError> {
+    spawn_with_log_dir(identity, scenario, catalog, None)
+}
+
+/// Serve for the process lifetime on a thread owning its runtime, writing per-session
+/// logs into `log_dir` when provided.
+///
+/// # Errors
+///
+/// Returns an error if the host thread cannot start. Startup errors are sent through the receiver.
+pub fn spawn_with_log_dir(
+    identity: SectorIdentity,
+    scenario: Option<ResolvedScenario>,
+    catalog: SessionCatalog,
+    log_dir: Option<PathBuf>,
+) -> Result<oneshot::Receiver<Result<HostInfo, HostError>>, HostError> {
     let (ready, receiver) = oneshot::channel();
     std::thread::Builder::new()
         .name("atc-host".into())
@@ -155,7 +204,13 @@ pub fn spawn(
                 }
             };
             runtime.block_on(async move {
-                let startup = match prepare("127.0.0.1:0", &identity, scenario, catalog) {
+                let startup = match prepare_with_log_dir(
+                    LOOPBACK_EPHEMERAL_ADDR,
+                    &identity,
+                    scenario,
+                    catalog,
+                    log_dir,
+                ) {
                     Ok(startup) => startup,
                     Err(error) => {
                         let _ = ready.send(Err(error));
