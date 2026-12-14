@@ -745,9 +745,20 @@ impl TrafficPatternMotion {
             && side_m.abs() <= ESTABLISHED_CROSS_TRACK_M
             && heading_error <= ESTABLISHED_HEADING_DEG;
 
+        // Joined from downwind short of the base corner: fly out to it instead of cutting across.
+        let short_of_base = side_m > 0.5 * self.geometry.downwind_offset_m
+            && along_m > self.geometry.base_turn_along_m + app_turn_r;
+
         let heading_deg = if on_final {
             let aim_along = (along_m + final_lookahead_m).min(0.0);
             self.heading_to_local(aircraft, aim_along, 0.0, self.geometry.course_deg)
+        } else if short_of_base {
+            self.heading_to_local(
+                aircraft,
+                along_m - final_lookahead_m,
+                self.geometry.downwind_offset_m,
+                self.geometry.downwind_course_deg,
+            )
         } else if along_m >= -300.0 {
             // If joined onto BASE-TO-FINAL ahead of TDZ, steer back toward the final turn fix.
             self.heading_to_local(

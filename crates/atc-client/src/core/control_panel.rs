@@ -47,6 +47,9 @@ use super::{
 pub(crate) const CONTROL_PANEL_WIDTH: Pixels = px(280.0);
 pub(crate) const CONTROL_PANEL_INSET: Pixels = px(12.0);
 
+const ORBIT_LEFT_LABEL: &str = "Orbit L";
+const ORBIT_RIGHT_LABEL: &str = "Orbit R";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ControlPanelAction {
     Move,
@@ -598,7 +601,7 @@ fn pattern_control_props(
             });
         }
         maneuvers.push(RunwayActionButton {
-            label: SharedString::new_static("Orbit L"),
+            label: SharedString::new_static(ORBIT_LEFT_LABEL),
             action: ControlPanelAction::OrbitPattern(PatternDirection::Left),
             tone: if elig.can_orbit_left {
                 RunwayButtonTone::Normal
@@ -608,7 +611,7 @@ fn pattern_control_props(
             enabled: elig.can_orbit_left,
         });
         maneuvers.push(RunwayActionButton {
-            label: SharedString::new_static("Orbit R"),
+            label: SharedString::new_static(ORBIT_RIGHT_LABEL),
             action: ControlPanelAction::OrbitPattern(PatternDirection::Right),
             tone: if elig.can_orbit_right {
                 RunwayButtonTone::Normal
@@ -1160,8 +1163,8 @@ fn airborne_control_props(
         speed_steps: [make_spd_step("-10", -10), make_spd_step("+10", 10)],
         can_resume_speed: targets.and_then(|t| t.speed_kt).is_some(),
         orbit_buttons: [
-            ("Orbit L", PatternDirection::Left),
-            ("Orbit R", PatternDirection::Right),
+            (ORBIT_LEFT_LABEL, PatternDirection::Left),
+            (ORBIT_RIGHT_LABEL, PatternDirection::Right),
         ]
         .map(|(label, direction)| RunwayActionButton {
             label: SharedString::new_static(label),

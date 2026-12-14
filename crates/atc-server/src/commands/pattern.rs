@@ -376,6 +376,7 @@ mod tests {
     const TORA_18R: (f64, f64) = (50.351_713_9, 30.881_580_6);
     const VFR_BRAVO: (f64, f64) = (50.335, 30.820);
     const VFR_ALPHA: (f64, f64) = (50.390, 30.810);
+    const VFR_BRAVO_NAME: &str = "BRAVO";
 
     fn anchor(
         id: &str,
@@ -428,7 +429,7 @@ mod tests {
             ];
             rec.vfr_points = vec![
                 VfrReportingPoint {
-                    name: "BRAVO".into(),
+                    name: VFR_BRAVO_NAME.into(),
                     lat_deg: VFR_BRAVO.0,
                     lon_deg: VFR_BRAVO.1,
                     altitude_ft: Some(1_000),
@@ -928,7 +929,7 @@ mod tests {
                 .unwrap()
                 .joining_via
                 .as_deref(),
-            Some("BRAVO")
+            Some(VFR_BRAVO_NAME)
         );
         advance_until_leg(&arc, PatternLeg::Downwind, 200);
         assert_eq!(
@@ -1224,7 +1225,7 @@ mod tests {
                 runway: RWY_36L.into(),
                 direction: None,
                 join: PatternJoinMode::ViaVfrPoint {
-                    point_name: "BRAVO".into(),
+                    point_name: VFR_BRAVO_NAME.into(),
                     target_leg: PatternLeg::Downwind,
                 },
             },
@@ -1299,6 +1300,47 @@ mod tests {
             }
             assert_eq!(physical(&arc).ground_state, GroundState::Arrived);
         }
+    }
+
+    #[test]
+    fn base_final_join_from_downwind_flies_to_the_base_corner_before_turning() {
+        let start = (50.29, 30.88);
+        let geometry = geometry_36l(&ukbb_c172_session(
+            start,
+            183.0,
+            GroundState::Flight,
+            1_000.0,
+        ));
+        // On downwind, abeam midfield.
+        let abeam = geometry.from_local(1_000.0, geometry.downwind_offset_m);
+        let arc = ukbb_c172_session(abeam, 183.0, GroundState::Flight, 1_000.0);
+        send(
+            &arc,
+            TrainerCommand::JoinTrafficPattern {
+                aircraft_id: id(),
+                runway: RWY_36L.into(),
+                direction: Some(PatternDirection::Left),
+                join: PatternJoinMode::Direct {
+                    leg: PatternLeg::BaseToFinal,
+                },
+            },
+        )
+        .unwrap();
+
+        let corner_along_m = geometry.base_turn_along_m;
+        for _ in 0..300 {
+            tick(&arc);
+            let p = physical(&arc);
+            let (along_m, side_m) = geometry.to_local(p.lat_deg, p.lon_deg);
+            if along_m <= corner_along_m + 400.0 {
+                return;
+            }
+            assert!(
+                side_m >= 0.8 * geometry.downwind_offset_m,
+                "cut the corner at along {along_m:.0} m, side {side_m:.0} m"
+            );
+        }
+        panic!("never reached the base corner");
     }
 
     #[test]

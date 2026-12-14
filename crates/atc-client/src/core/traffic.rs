@@ -28,6 +28,9 @@ pub const LABEL_DRAG_THRESHOLD_PX: f32 = 4.0;
 pub const LABEL_TREND_THRESHOLD_FPM: f32 = 100.0;
 
 /// Font size and line height of one aircraft label row.
+/// Label warning for an aircraft on `BASE-TO-FINAL` without a landing clearance.
+pub(crate) const NO_LANDING_CLEARANCE_SUFFIX: &str = " · NO LDG CLR";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LabelFont {
     Primary,
@@ -248,7 +251,7 @@ impl TrafficRenderItem<'_> {
             transition_altitude_ft,
         );
         let warning = if self.warn_no_landing_clearance {
-            " · NO LDG CLR"
+            NO_LANDING_CLEARANCE_SUFFIX
         } else {
             ""
         };

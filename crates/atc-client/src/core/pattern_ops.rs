@@ -726,7 +726,7 @@ mod tests {
             },
             role::{ClientRole, InstructorInteraction, InstructorRoleState, StudentRoleState},
             runway_ops::{build_land_command, runway_eligibility},
-            traffic::build_render_items,
+            traffic::{build_render_items, NO_LANDING_CLEARANCE_SUFFIX},
             visibility::AircraftVisibilityPolicy,
         },
         sector::{Airport, Anchor},
@@ -1184,6 +1184,7 @@ mod tests {
 
     #[test]
     fn panel_gates_joins_lists_every_vfr_point_and_warns_about_a_missing_landing_clearance() {
+        const RUNWAY: &str = "36L";
         let anchors = ukbb_anchors();
         let published = ukbb_published();
         let vfr_points: Vec<_> = (0..7)
@@ -1197,7 +1198,7 @@ mod tests {
         let ctx = PatternContext {
             published: &published,
             vfr_points: &vfr_points,
-            active_runway: Some("36L"),
+            active_runway: Some(RUNWAY),
         };
         let map = Bounds::new(point(px(0.0), px(0.0)), size(px(1200.0), px(800.0)));
         let panel = |aircraft: &AircraftState, via_leg: Option<PatternLeg>| {
@@ -1270,7 +1271,7 @@ mod tests {
             assert!(build_join_pattern_command(
                 aircraft,
                 &anchors,
-                "36L",
+                RUNWAY,
                 None,
                 PatternJoinMode::Overhead
             )
@@ -1325,7 +1326,10 @@ mod tests {
                 .next()
                 .unwrap();
             let label = item.label(false, 5_000);
-            assert_eq!(label.rows[1].text.ends_with("NO LDG CLR"), warned);
+            assert_eq!(
+                label.rows[1].text.ends_with(NO_LANDING_CLEARANCE_SUFFIX),
+                warned
+            );
         }
     }
 }
