@@ -150,6 +150,8 @@ pub struct TrafficRenderItem<'a> {
     aircraft: &'a AircraftState,
     pub accent_rgb: u32,
     is_arrival: bool,
+    /// Instructor-only warning; never set on a student scope.
+    warn_no_landing_clearance: bool,
 }
 
 impl TrafficRenderItem<'_> {
@@ -245,6 +247,11 @@ impl TrafficRenderItem<'_> {
             physical.vertical_speed_fpm,
             transition_altitude_ft,
         );
+        let warning = if self.warn_no_landing_clearance {
+            " · NO LDG CLR"
+        } else {
+            ""
+        };
         let rows = if expanded {
             let speed = if physical.ground_speed_kt.is_finite() {
                 physical.ground_speed_kt.max(0.0).round() as u32
@@ -268,6 +275,7 @@ impl TrafficRenderItem<'_> {
                 third.push(arrow);
                 third.push_str(&tag);
             }
+            third.push_str(warning);
             vec![
                 LabelRow::identity(callsign, " ", wake, "", LabelFont::Primary),
                 LabelRow::plain(format!("{route} {speed:03}"), LabelFont::Secondary),
@@ -276,7 +284,10 @@ impl TrafficRenderItem<'_> {
         } else {
             vec![
                 LabelRow::identity(callsign, " ", wake, rules, LabelFont::CompactPrimary),
-                LabelRow::plain(format!("{route} {altitude}"), LabelFont::CompactSecondary),
+                LabelRow::plain(
+                    format!("{route} {altitude}{warning}"),
+                    LabelFont::CompactSecondary,
+                ),
             ]
         };
         AircraftLabel {
@@ -408,6 +419,8 @@ pub fn build_render_items<'a>(
                 classify_list_bucket(aircraft, viewed_airport),
                 ListBucket::Arrival
             ),
+            warn_no_landing_clearance: visibility == AircraftVisibilityPolicy::All
+                && aircraft.physical.awaits_landing_clearance(),
             aircraft,
         })
 }

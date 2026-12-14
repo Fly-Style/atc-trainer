@@ -45,12 +45,23 @@ fn resolve_geometry(
         })
 }
 
+fn ensure_pattern_aircraft(rec: &SessionRecord, idx: usize) -> Result<(), AppError> {
+    if rec.aircraft[idx].can_fly_traffic_pattern() {
+        Ok(())
+    } else {
+        Err(bad_request(
+            "Traffic patterns are only available for light VFR aircraft",
+        ))
+    }
+}
+
 /// Start a line-up and takeoff from `TORA` (or after stop-and-go) directly into the traffic pattern.
 pub(super) fn takeoff_into_pattern(
     rec: &mut SessionRecord,
     idx: usize,
     direction: Option<PatternDirection>,
 ) -> Result<(String, PatternDirection), AppError> {
+    ensure_pattern_aircraft(rec, idx)?;
     let aircraft = &rec.aircraft[idx];
     let p = &aircraft.physical;
     let stationary = p.ground_speed_kt == 0.0
@@ -123,6 +134,7 @@ pub(super) fn join_traffic_pattern(
     direction: Option<PatternDirection>,
     join: PatternJoinMode,
 ) -> Result<(String, PatternDirection), AppError> {
+    ensure_pattern_aircraft(rec, idx)?;
     let geometry = resolve_geometry(rec, runway, direction)?;
     let resolved_runway = geometry.runway.clone();
     let resolved_direction = geometry.direction;
@@ -206,6 +218,9 @@ pub(super) fn orbit_pattern(
     idx: usize,
     direction: PatternDirection,
 ) -> Result<(), AppError> {
+    if rec.aircraft[idx].physical.traffic_pattern.is_none() {
+        return super::airborne::orbit(rec, idx, direction);
+    }
     let aircraft = &mut rec.aircraft[idx];
     let Some(tp) = aircraft.physical.traffic_pattern.as_mut() else {
         return Err(bad_request("Aircraft is not in a traffic pattern"));
@@ -329,7 +344,8 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use atc_shared::aircraft::{
-        LandingOption, MovementMode, PhysicalAircraftState, WakeTurbulenceCategory,
+        FlightRuleType, LandingOption, MovementMode, PhysicalAircraftState, TurnDirection,
+        WakeTurbulenceCategory,
     };
     use atc_shared::pattern::{
         PatternDeparture, PatternDirection, PatternJoinMode, PatternLeg, PatternManeuver,
@@ -427,6 +443,7 @@ mod tests {
             let aircraft = &mut rec.aircraft[0];
             aircraft.aircraft_type = "C172".into();
             aircraft.wake_turbulence = WakeTurbulenceCategory::Light;
+            aircraft.flight_plan.flight_rules = FlightRuleType::Vfr;
             aircraft.student.scratchpad = Some("VFR".into());
             let p = &mut aircraft.physical;
             (p.lat_deg, p.lon_deg) = position;
@@ -988,10 +1005,6 @@ mod tests {
         let invalid_commands = [
             TrainerCommand::ExtendUpwind { aircraft_id: id() },
             TrainerCommand::ExtendDownwind { aircraft_id: id() },
-            TrainerCommand::OrbitPattern {
-                aircraft_id: id(),
-                direction: PatternDirection::Left,
-            },
             TrainerCommand::ResumePattern { aircraft_id: id() },
             TrainerCommand::DepartTrafficPattern {
                 aircraft_id: id(),
@@ -1159,5 +1172,174 @@ mod tests {
                  flew downwind abeam threshold {flew_downwind_abeam_threshold}"
             );
         }
+    }
+
+    #[test]
+    fn pattern_entry_is_rejected_for_jets_and_ifr_flights() {
+        for (model, wake, rules) in [
+            ("B738", WakeTurbulenceCategory::Medium, FlightRuleType::Vfr),
+            ("C172", WakeTurbulenceCategory::Light, FlightRuleType::Ifr),
+        ] {
+            let airborne = ukbb_c172_session((50.335, 30.848), 183.0, GroundState::Flight, 1_000.0);
+            let on_runway = ukbb_c172_session(TORA_36L, 3.0, GroundState::DepReady, 0.0);
+            for arc in [&airborne, &on_runway] {
+                let mut rec = arc.lock().unwrap();
+                rec.aircraft[0].aircraft_type = model.into();
+                rec.aircraft[0].wake_turbulence = wake;
+                rec.aircraft[0].flight_plan.flight_rules = rules;
+            }
+            let join = TrainerCommand::JoinTrafficPattern {
+                aircraft_id: id(),
+                runway: RWY_36L.into(),
+                direction: None,
+                join: PatternJoinMode::Direct {
+                    leg: PatternLeg::Downwind,
+                },
+            };
+            assert!(matches!(
+                send(&airborne, join),
+                Err(AppError::BadRequest(_))
+            ));
+            assert!(matches!(
+                send(
+                    &on_runway,
+                    TrainerCommand::TakeoffIntoPattern {
+                        aircraft_id: id(),
+                        direction: None,
+                    }
+                ),
+                Err(AppError::BadRequest(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn vfr_point_join_does_not_climb_to_the_published_point_altitude() {
+        let arc = ukbb_c172_session((50.335, 30.760), 90.0, GroundState::Flight, 2_000.0);
+        arc.lock().unwrap().vfr_points[0].altitude_ft = Some(3_000);
+        send(
+            &arc,
+            TrainerCommand::JoinTrafficPattern {
+                aircraft_id: id(),
+                runway: RWY_36L.into(),
+                direction: None,
+                join: PatternJoinMode::ViaVfrPoint {
+                    point_name: "BRAVO".into(),
+                    target_leg: PatternLeg::Downwind,
+                },
+            },
+        )
+        .unwrap();
+        for _ in 0..400 {
+            tick(&arc);
+            let altitude_ft = physical(&arc).altitude_ft;
+            assert!(altitude_ft <= 2_005.0, "climbed to {altitude_ft} ft");
+        }
+        assert!(physical(&arc)
+            .traffic_pattern
+            .unwrap()
+            .joining_via
+            .is_none());
+    }
+
+    #[test]
+    fn takeoff_into_pattern_turns_crosswind_at_the_charted_upwind_corner() {
+        let arc = ukbb_c172_session(TORA_36L, 3.0, GroundState::DepReady, 0.0);
+        let geom = {
+            let rec = arc.lock().unwrap();
+            TrafficPatternGeometry::resolve(&rec.anchors, &rec.traffic_patterns, RWY_36L, None)
+                .unwrap()
+        };
+        send(
+            &arc,
+            TrainerCommand::TakeoffIntoPattern {
+                aircraft_id: id(),
+                direction: None,
+            },
+        )
+        .unwrap();
+        let mut farthest_m = 0.0_f64;
+        for _ in 0..300 {
+            tick(&arc);
+            let p = physical(&arc);
+            farthest_m = farthest_m.max(geom.to_local(p.lat_deg, p.lon_deg).0);
+            if p.traffic_pattern.unwrap().leg == PatternLeg::Downwind {
+                break;
+            }
+        }
+        assert!(
+            (farthest_m - geom.upwind_turn_along_m).abs() < 250.0,
+            "crosswind flown at {farthest_m} m, charted at {} m",
+            geom.upwind_turn_along_m
+        );
+    }
+
+    #[test]
+    fn straight_in_landing_cleared_from_the_wrong_side_touches_down() {
+        // North of the 36L TDZ, on and beside the centerline, flying against the landing course.
+        for position in [(50.358, 30.882), (50.358, 30.860), (50.358, 30.905)] {
+            let arc = ukbb_c172_session(position, 183.0, GroundState::Flight, 1_000.0);
+            send(
+                &arc,
+                TrainerCommand::Land {
+                    aircraft_id: id(),
+                    anchor_id: TDZ_36L_ID.into(),
+                    option: LandingOption::FullStop,
+                },
+            )
+            .unwrap();
+            for _ in 0..600 {
+                tick(&arc);
+                let p = physical(&arc);
+                assert!(
+                    p.ground_state != GroundState::Flight || p.runway_clearance.is_some(),
+                    "{position:?}: went around at {} ft",
+                    p.altitude_ft
+                );
+            }
+            assert_eq!(physical(&arc).ground_state, GroundState::Arrived);
+        }
+    }
+
+    #[test]
+    fn vfr_aircraft_outside_the_pattern_takes_vectors_and_orbits_until_a_new_heading() {
+        let arc = ukbb_c172_session((50.29, 30.88), 360.0, GroundState::Flight, 1_500.0);
+        let heading = |heading_deg| TrainerCommand::AssignHeading {
+            aircraft_id: id(),
+            heading_deg,
+            turn_direction: TurnDirection::Shortest,
+        };
+        send(&arc, heading(90)).unwrap();
+        for _ in 0..40 {
+            tick(&arc);
+        }
+        assert!((physical(&arc).heading_deg - 90.0).abs() < 1.0);
+
+        send(
+            &arc,
+            TrainerCommand::OrbitPattern {
+                aircraft_id: id(),
+                direction: PatternDirection::Left,
+            },
+        )
+        .unwrap();
+        let mut previous = physical(&arc).heading_deg;
+        let mut turned_deg = 0.0;
+        for _ in 0..130 {
+            tick(&arc);
+            let current = physical(&arc).heading_deg;
+            let delta = (current - previous + 540.0).rem_euclid(360.0) - 180.0;
+            assert!(delta < 0.0, "left orbit turned {delta} degrees");
+            turned_deg -= delta;
+            previous = current;
+        }
+        assert!(turned_deg > 360.0, "turned only {turned_deg} degrees");
+        assert!((physical(&arc).altitude_ft - 1_500.0).abs() < 5.0);
+
+        send(&arc, heading(180)).unwrap();
+        for _ in 0..80 {
+            tick(&arc);
+        }
+        assert!((physical(&arc).heading_deg - 180.0).abs() < 1.0);
     }
 }

@@ -176,7 +176,12 @@ impl TrafficPatternMotion {
             phase: PatternSimPhase::ViaVfrPoint {
                 target_lat_deg: point.lat_deg,
                 target_lon_deg: point.lon_deg,
-                target_alt_ft: point.altitude_ft.map_or(pattern_alt_ft, f64::from),
+                // The point altitude is a ceiling: descend to it, never climb above pattern height.
+                target_alt_ft: point
+                    .altitude_ft
+                    .map_or(pattern_alt_ft, f64::from)
+                    .min(f64::from(aircraft.altitude_ft))
+                    .max(pattern_alt_ft),
                 target_leg,
             },
         }
@@ -524,7 +529,11 @@ impl TrafficPatternMotion {
                 };
                 if maneuver == PatternManeuver::Normal
                     && aircraft.altitude_ft >= UPWIND_TURN_MIN_HEIGHT_FT
-                    && along_m >= self.geometry.departure_end_along_m
+                    && along_m
+                        >= self
+                            .geometry
+                            .departure_end_along_m
+                            .max(self.geometry.upwind_turn_along_m - circuit_turn_r)
                 {
                     leg = PatternLeg::Crosswind;
                     set_leg(aircraft, leg);

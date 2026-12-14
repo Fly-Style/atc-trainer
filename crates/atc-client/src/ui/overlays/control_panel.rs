@@ -257,7 +257,7 @@ fn render_airborne_section(
                 .items_center()
                 .justify_between()
                 .gap_2()
-                .child(div().text_xs().text_color(rgb(MUTED)).child("AIRBORNE · IFR"))
+                .child(div().text_xs().text_color(rgb(MUTED)).child("AIRBORNE"))
                 .child(
                     div()
                         .text_xs()
@@ -344,14 +344,27 @@ fn render_airborne_section(
                         .text_color(rgb(text))
                         .cursor_pointer()
                         .hover(|el| el.bg(rgb(BUTTON_HOVER)))
-                        .on_click(dispatch.callback(UiEvent::ControlPanelAction(
-                            pill.action.clone(),
-                        )))
+                        .on_click(
+                            dispatch.callback(UiEvent::ControlPanelAction(pill.action.clone())),
+                        )
                         .child(pill.label.clone())
                 }))
-                .children(airborne.heading_steps.iter().enumerate().map(|(index, btn)| {
-                    render_compact_airborne_button(index, btn, dispatch)
-                })),
+                .children(
+                    airborne
+                        .heading_steps
+                        .iter()
+                        .enumerate()
+                        .map(|(index, btn)| render_compact_airborne_button(index, btn, dispatch)),
+                ),
+        )
+        .child(
+            div().flex().gap_1().children(
+                airborne
+                    .orbit_buttons
+                    .iter()
+                    .enumerate()
+                    .map(|(index, btn)| render_compact_airborne_button(30 + index, btn, dispatch)),
+            ),
         )
         // Altitude header + step buttons
         .child(
@@ -772,6 +785,8 @@ fn render_pattern_section(
             runways,
             directions,
             leg_buttons,
+            cue,
+            via_legs,
             vfr_buttons,
         } => {
             let leg_rows = leg_buttons.chunks(2).enumerate().map(|(row_idx, chunk)| {
@@ -801,6 +816,9 @@ fn render_pattern_section(
                         )),
                 )
                 .children(leg_rows)
+                .when_some(*cue, |el, cue| {
+                    el.child(div().text_xs().text_color(rgb(MUTED)).child(cue))
+                })
                 .when(!vfr_buttons.is_empty(), |el| {
                     el.child(
                         div()
@@ -810,9 +828,15 @@ fn render_pattern_section(
                             .pt_1()
                             .child(
                                 div()
-                                    .text_xs()
-                                    .text_color(rgb(MUTED))
-                                    .child("JOIN VIA VFR → DOWNWIND"),
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        div().text_xs().text_color(rgb(MUTED)).child("VIA VFR →"),
+                                    )
+                                    .children(via_legs.iter().enumerate().map(|(idx, pill)| {
+                                        render_pattern_pill(("pat-via", idx), pill, dispatch)
+                                    })),
                             )
                             .child(div().flex().flex_wrap().gap_1().children(
                                 vfr_buttons.iter().enumerate().map(|(idx, button)| {

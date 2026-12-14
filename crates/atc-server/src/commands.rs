@@ -330,7 +330,7 @@ fn handle_trainer_command(
             emit.finish(
                 LogActor::Instructor,
                 format_args!(
-                    "Instructed to make {} orbit in pattern",
+                    "Instructed to make {} orbit",
                     pattern_direction_word(direction)
                 ),
             );

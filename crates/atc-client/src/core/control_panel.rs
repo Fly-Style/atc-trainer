@@ -6,7 +6,10 @@ use atc_shared::{
         PendingTransfer, PhysicalAircraftState, StudentAircraftState, TurnDirection,
     },
     ids::AtcCallsign,
-    pattern::{PatternDeparture, PatternDirection, PatternJoinMode, PatternLeg},
+    pattern::{
+        PatternDeparture, PatternDirection, PatternJoinMode, PatternLeg, DEFAULT_PATTERN_HEIGHT_FT,
+        OVERHEAD_JOIN_HEIGHT_FT,
+    },
     performance::AircraftPerformance,
     protocol::TrainerCommand,
     GroundState,
@@ -22,9 +25,10 @@ use super::{
         available_pattern_runways, build_depart_pattern_command, build_extend_downwind_command,
         build_extend_upwind_command, build_join_pattern_command, build_orbit_pattern_command,
         build_pattern_land_command, build_resume_pattern_command,
-        build_takeoff_into_pattern_command, pattern_leg_short_label, pattern_maneuver_badge,
-        pattern_maneuver_eligibility, pattern_state_summary, preferred_pattern_runway,
-        published_altitude_ft_for, published_direction_for, resume_action_label, PatternContext,
+        build_takeoff_into_pattern_command, is_on_dead_side, pattern_leg_compact_code,
+        pattern_leg_short_label, pattern_maneuver_badge, pattern_maneuver_eligibility,
+        pattern_state_summary, preferred_pattern_runway, published_direction_for,
+        resume_action_label, PatternContext,
     },
     role::{ClientRole, InstructorInteraction, InteractionMode},
     route::{aircraft_ground_route, can_edit_ground_route, route_box_props, RouteBoxProps},
@@ -35,7 +39,7 @@ use super::{
     transfers::{control_visual_state, short_position_tag, ControlVisualState},
     vectoring::{
         build_assign_altitude_command, build_assign_heading_command, build_assign_speed_command,
-        current_heading_u16, format_altitude_label, is_vectorable_ifr, step_aviation_heading,
+        current_heading_u16, format_altitude_label, is_vectorable, step_aviation_heading,
         AirborneEditField,
     },
 };
@@ -69,6 +73,7 @@ pub enum ControlPanelAction {
     DismissAirborneEditor,
     SelectPatternJoinRunway(String),
     SelectPatternJoinDirection(PatternDirection),
+    SelectPatternViaLeg(PatternLeg),
     JoinTrafficPattern {
         runway: String,
         direction: PatternDirection,
@@ -248,6 +253,8 @@ pub enum PatternControlBody {
         runways: Vec<PatternSelectorPill>,
         directions: [PatternSelectorPill; 2],
         leg_buttons: Vec<RunwayActionButton>,
+        cue: Option<&'static str>,
+        via_legs: Vec<PatternSelectorPill>,
         vfr_buttons: Vec<RunwayActionButton>,
     },
 }
@@ -321,6 +328,7 @@ pub struct AirborneControlProps {
     pub speed_label: SharedString,
     pub speed_steps: [RunwayActionButton; 2],
     pub can_resume_speed: bool,
+    pub orbit_buttons: [RunwayActionButton; 2],
     pub active_editor: Option<AirborneEditField>,
     pub edit_hint: Option<SharedString>,
 }
@@ -382,10 +390,11 @@ pub fn motion_status(physical: &PhysicalAircraftState) -> MotionStatus {
 
 fn runway_control_props(
     interaction: &InstructorInteraction,
-    physical: &PhysicalAircraftState,
+    aircraft: &AircraftState,
     anchors: &[Anchor],
     pattern_ctx: PatternContext<'_>,
 ) -> Option<RunwayControlProps> {
+    let physical = &aircraft.physical;
     let eligibility = runway_eligibility(physical, anchors);
     let clearance_summary = physical
         .runway_clearance
@@ -404,7 +413,7 @@ fn runway_control_props(
             tone: RunwayButtonTone::AcceptGreen,
             enabled: true,
         }];
-        if eligibility.can_takeoff_into_pattern {
+        if eligibility.can_takeoff_into_pattern && aircraft.can_fly_traffic_pattern() {
             let dir = published_direction_for(pattern_ctx.published, &runway);
             buttons.push(RunwayActionButton {
                 label: format!("Takeoff & TP ({})", dir.short_label()).into(),
@@ -461,7 +470,9 @@ fn runway_control_props(
                 tone: RunwayButtonTone::WarnAmber,
                 enabled: true,
             });
-            let cue = if eligibility.pattern_landing_blocked {
+            let cue = if physical.awaits_landing_clearance() {
+                Some("NO LANDING CLEARANCE: will go around at TDZ")
+            } else if eligibility.pattern_landing_blocked {
                 Some("Land on BASE-TO-FINAL only")
             } else if !eligibility.can_land {
                 Some("No TDZ anchor for pattern runway")
@@ -550,10 +561,11 @@ fn normalized_heading_u16(heading_deg: f32) -> u16 {
 
 fn pattern_control_props(
     interaction: &InstructorInteraction,
-    physical: &PhysicalAircraftState,
+    aircraft: &AircraftState,
     anchors: &[Anchor],
     pattern_ctx: PatternContext<'_>,
 ) -> Option<PatternControlProps> {
+    let physical = &aircraft.physical;
     if physical.ground_state != GroundState::Flight {
         return None;
     }
@@ -607,14 +619,23 @@ fn pattern_control_props(
         });
 
         let hdg = normalized_heading_u16(physical.heading_deg);
-        let mut depart_buttons = Vec::with_capacity(1 + pattern_ctx.vfr_points.len().min(5));
-        depart_buttons.push(RunwayActionButton {
+        let mut depart_buttons = vec![RunwayActionButton {
             label: format!("HDG {hdg:03}°").into(),
             action: ControlPanelAction::DepartPatternHeading(hdg),
             tone: RunwayButtonTone::Normal,
             enabled: elig.can_depart,
-        });
-        for vfr in pattern_ctx.vfr_points.iter().take(5) {
+        }];
+        depart_buttons.extend(
+            [360, 45, 90, 135, 180, 225, 270, 315]
+                .into_iter()
+                .map(|heading| RunwayActionButton {
+                    label: format!("{heading:03}°").into(),
+                    action: ControlPanelAction::DepartPatternHeading(heading),
+                    tone: RunwayButtonTone::Normal,
+                    enabled: elig.can_depart,
+                }),
+        );
+        for vfr in pattern_ctx.vfr_points {
             depart_buttons.push(RunwayActionButton {
                 label: format!("→ {}", vfr.name).into(),
                 action: ControlPanelAction::DepartPatternVfr(vfr.name.clone()),
@@ -623,9 +644,8 @@ fn pattern_control_props(
             });
         }
 
-        let alt_ft = published_altitude_ft_for(pattern_ctx.published, &pattern.runway);
         return Some(PatternControlProps {
-            header: format!("PATTERN · {alt_ft:.0} FT").into(),
+            header: format!("PATTERN · {DEFAULT_PATTERN_HEIGHT_FT:.0} FT AGL").into(),
             body: PatternControlBody::Active {
                 summary: pattern_state_summary(pattern).into(),
                 leg_label: pattern.leg.label(),
@@ -636,6 +656,9 @@ fn pattern_control_props(
         });
     }
 
+    if !aircraft.can_fly_traffic_pattern() {
+        return None;
+    }
     let choices = available_pattern_runways(anchors, pattern_ctx.published);
     let default_choice = preferred_pattern_runway(&choices, pattern_ctx.active_runway)?;
     let selected_choice = interaction
@@ -669,6 +692,13 @@ fn pattern_control_props(
         },
     ];
 
+    let dead_side = is_on_dead_side(
+        physical,
+        anchors,
+        pattern_ctx.published,
+        &selected_runway,
+        selected_dir,
+    );
     let mut leg_buttons = Vec::with_capacity(5);
     for leg in [
         PatternLeg::Upwind,
@@ -688,12 +718,11 @@ fn pattern_control_props(
             } else {
                 RunwayButtonTone::Normal
             },
-            enabled: true,
+            enabled: !(dead_side && leg == PatternLeg::BaseToFinal),
         });
     }
-    let overhead_ft = published_altitude_ft_for(pattern_ctx.published, &selected_runway) + 500.0;
     leg_buttons.push(RunwayActionButton {
-        label: format!("Overhead {overhead_ft:.0} ft").into(),
+        label: format!("Overhead {OVERHEAD_JOIN_HEIGHT_FT:.0} ft").into(),
         action: ControlPanelAction::JoinTrafficPattern {
             runway: selected_runway.clone(),
             direction: selected_dir,
@@ -703,10 +732,22 @@ fn pattern_control_props(
         enabled: true,
     });
 
+    let via_leg = interaction.pattern_via_leg.unwrap_or(PatternLeg::Downwind);
+    let via_legs = [
+        PatternLeg::Upwind,
+        PatternLeg::Crosswind,
+        PatternLeg::Downwind,
+        PatternLeg::BaseToFinal,
+    ]
+    .map(|leg| PatternSelectorPill {
+        label: SharedString::new_static(pattern_leg_compact_code(leg)),
+        action: ControlPanelAction::SelectPatternViaLeg(leg),
+        active: leg == via_leg,
+    })
+    .into();
     let vfr_buttons = pattern_ctx
         .vfr_points
         .iter()
-        .take(6)
         .map(|vfr| RunwayActionButton {
             label: format!("Via {}", vfr.name).into(),
             action: ControlPanelAction::JoinTrafficPattern {
@@ -714,7 +755,7 @@ fn pattern_control_props(
                 direction: selected_dir,
                 join: PatternJoinMode::ViaVfrPoint {
                     point_name: vfr.name.clone(),
-                    target_leg: PatternLeg::Downwind,
+                    target_leg: via_leg,
                 },
             },
             tone: RunwayButtonTone::Normal,
@@ -728,6 +769,8 @@ fn pattern_control_props(
             runways,
             directions,
             leg_buttons,
+            cue: dead_side.then_some("Base/Final: aircraft is on the far side of the runway"),
+            via_legs,
             vfr_buttons,
         },
     })
@@ -989,7 +1032,7 @@ fn airborne_control_props(
     aircraft: &AircraftState,
     transition_altitude_ft: i32,
 ) -> Option<AirborneControlProps> {
-    if !is_vectorable_ifr(aircraft) {
+    if !is_vectorable(aircraft) {
         return None;
     }
     let perf = AircraftPerformance::for_model(aircraft.model());
@@ -1116,6 +1159,16 @@ fn airborne_control_props(
         speed_label,
         speed_steps: [make_spd_step("-10", -10), make_spd_step("+10", 10)],
         can_resume_speed: targets.and_then(|t| t.speed_kt).is_some(),
+        orbit_buttons: [
+            ("Orbit L", PatternDirection::Left),
+            ("Orbit R", PatternDirection::Right),
+        ]
+        .map(|(label, direction)| RunwayActionButton {
+            label: SharedString::new_static(label),
+            action: ControlPanelAction::OrbitPattern(direction),
+            tone: RunwayButtonTone::Normal,
+            enabled: true,
+        }),
         active_editor: interaction.airborne_editor,
         edit_hint: interaction.airborne_edit_hint.clone(),
     })
@@ -1193,10 +1246,10 @@ pub(crate) fn control_panel_props_with_patterns(
         state_label: ground_state_label(physical.ground_state),
         route_slot: route_slot(&instructor.interaction, aircraft, anchors),
         airborne: airborne_control_props(&instructor.interaction, aircraft, transition_altitude_ft),
-        runway: runway_control_props(&instructor.interaction, physical, anchors, pattern_ctx),
+        runway: runway_control_props(&instructor.interaction, aircraft, anchors, pattern_ctx),
         traffic_pattern: pattern_control_props(
             &instructor.interaction,
-            physical,
+            aircraft,
             anchors,
             pattern_ctx,
         ),
@@ -1339,6 +1392,7 @@ pub(crate) fn command_for_action_in_session(
         | ControlPanelAction::DismissAirborneEditor
         | ControlPanelAction::SelectPatternJoinRunway(_)
         | ControlPanelAction::SelectPatternJoinDirection(_)
+        | ControlPanelAction::SelectPatternViaLeg(_)
         | ControlPanelAction::AcceptOutboundTransfer
         | ControlPanelAction::RejectOutboundTransfer
         | ControlPanelAction::CancelInboundTransfer
@@ -2635,7 +2689,7 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_hold_and_manual_vectoring_and_airborne_panel_enforce_ifr_only_and_5_deg_rounding() {
+    fn ctrl_hold_and_manual_vectoring_round_to_5_deg_for_ifr_and_vfr() {
         use crate::core::{
             vectoring::{AirborneEditField, VectorTrigger},
             view_model::{ScreenViewModel, WorkspaceViewModel},
@@ -2688,21 +2742,34 @@ mod tests {
             ]))),
         )));
 
-        // 1. Selecting VFR aircraft hides AIRBORNE panel and ignores Ctrl hold.
+        // 1. A VFR aircraft outside a pattern has the AIRBORNE panel, orbits and Ctrl vectoring.
         workspace.apply(WorkspaceIntent::SelectAircraft(Some(vfr.aircraft_id.clone())));
         let ctrl_vfr = workspace.apply(WorkspaceIntent::ControlKeyChanged {
             pressed: true,
             cursor: Some(point(px(200.0), px(350.0))),
         });
-        assert!(!ctrl_vfr.changed);
-        assert!(!workspace.is_vectoring());
+        assert!(ctrl_vfr.changed);
+        assert!(workspace.is_vectoring());
         let ScreenViewModel::Workspace(vfr_view) =
             WorkspaceViewModel::project(&workspace, map_bounds()).screen
         else {
             panic!("expected workspace");
         };
-        assert!(vfr_view.control_panel.unwrap().airborne.is_none());
-        assert!(vfr_view.vector_overlay.is_none());
+        let orbit = &vfr_view
+            .control_panel
+            .unwrap()
+            .airborne
+            .unwrap()
+            .orbit_buttons[0];
+        assert!(matches!(
+            command_for_action(&vfr, orbit.action.clone()),
+            Some(TrainerCommand::OrbitPattern { .. })
+        ));
+        workspace.apply(WorkspaceIntent::ControlKeyChanged {
+            pressed: false,
+            cursor: None,
+        });
+        assert!(!workspace.is_vectoring());
 
         // 2. Selecting IFR aircraft shows AIRBORNE panel, and Ctrl hold enables live vectoring.
         workspace.apply(WorkspaceIntent::SelectAircraft(Some(ifr.aircraft_id.clone())));

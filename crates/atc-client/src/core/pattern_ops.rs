@@ -3,7 +3,7 @@ use atc_shared::{
     pattern::{
         normalize_runway_designator, PatternDeparture, PatternDirection, PatternJoinMode,
         PatternLeg, PatternManeuver, TrafficPatternDefinition, TrafficPatternGeometry,
-        TrafficPatternState, VfrReportingPoint, DEFAULT_PATTERN_HEIGHT_FT,
+        TrafficPatternState, VfrReportingPoint,
     },
     protocol::TrainerCommand,
     GroundAnchor, GroundAnchorId, GroundState,
@@ -14,6 +14,7 @@ use crate::sector::{Airport, Anchor};
 use super::{
     anchors::{runway_designator, supports_runway_landing, supports_runway_takeoff},
     runway_ops::runway_eligibility,
+    vectoring::is_vectorable,
 };
 
 const EXTENSION_CUE_M: f64 = 1_852.0;
@@ -100,16 +101,27 @@ pub fn published_direction_for(
         .map_or(PatternDirection::Left, |def| def.direction)
 }
 
-/// Returns the published traffic pattern altitude (feet) for `runway`, falling back to `1,000 ft`.
+/// True when the aircraft is well on the runway side opposite the circuit, where a direct
+/// `BASE-TO-FINAL` join would fly the base leg away from the runway.
 #[must_use]
-pub fn published_altitude_ft_for(published: &[TrafficPatternDefinition], runway: &str) -> f32 {
-    let Some(normalized) = normalize_runway_designator(runway) else {
-        return DEFAULT_PATTERN_HEIGHT_FT;
-    };
-    published
+pub fn is_on_dead_side(
+    physical: &PhysicalAircraftState,
+    anchors: &[Anchor],
+    published: &[TrafficPatternDefinition],
+    runway: &str,
+    direction: PatternDirection,
+) -> bool {
+    let anchors: Vec<GroundAnchor> = anchors
         .iter()
-        .find(|def| def.runway.eq_ignore_ascii_case(&normalized))
-        .map_or(DEFAULT_PATTERN_HEIGHT_FT, |def| def.pattern_altitude_ft)
+        .filter(|anchor| supports_runway_landing(anchor) || supports_runway_takeoff(anchor))
+        .map(Anchor::to_ground_anchor)
+        .collect();
+    TrafficPatternGeometry::resolve(&anchors, published, runway, Some(direction)).is_some_and(
+        |geometry| {
+            let (_, side_m) = geometry.to_local(physical.lat_deg, physical.lon_deg);
+            side_m < -0.5 * geometry.downwind_offset_m
+        },
+    )
 }
 
 /// Returns all runways at the airport that have a `TDZ` anchor and can fly a VFR traffic pattern,
@@ -541,6 +553,9 @@ pub fn build_takeoff_into_pattern_command(
     anchors: &[Anchor],
     direction: Option<PatternDirection>,
 ) -> Option<TrainerCommand> {
+    if !aircraft.can_fly_traffic_pattern() {
+        return None;
+    }
     let runway = runway_eligibility(&aircraft.physical, anchors).takeoff_runway?;
     find_tdz_anchor_for_runway(anchors, &runway)?;
     Some(TrainerCommand::TakeoffIntoPattern {
@@ -559,7 +574,8 @@ pub fn build_join_pattern_command(
     direction: Option<PatternDirection>,
     join: PatternJoinMode,
 ) -> Option<TrainerCommand> {
-    if aircraft.physical.ground_state != GroundState::Flight {
+    if aircraft.physical.ground_state != GroundState::Flight || !aircraft.can_fly_traffic_pattern()
+    {
         return None;
     }
     let normalized = normalize_runway_designator(runway)?;
@@ -597,7 +613,7 @@ pub fn build_extend_downwind_command(aircraft: &AircraftState) -> Option<Trainer
         })
 }
 
-/// Builds `TrainerCommand::OrbitPattern` for an airborne aircraft in a traffic pattern.
+/// Builds `TrainerCommand::OrbitPattern` for an airborne aircraft, inside or outside a pattern.
 #[must_use]
 pub fn build_orbit_pattern_command(
     aircraft: &AircraftState,
@@ -607,7 +623,7 @@ pub fn build_orbit_pattern_command(
     let allowed = match direction {
         PatternDirection::Left => elig.can_orbit_left,
         PatternDirection::Right => elig.can_orbit_right,
-    };
+    } || is_vectorable(aircraft);
     allowed.then(|| TrainerCommand::OrbitPattern {
         aircraft_id: aircraft.aircraft_id.clone(),
         direction,
@@ -710,6 +726,8 @@ mod tests {
             },
             role::{ClientRole, InstructorInteraction, InstructorRoleState, StudentRoleState},
             runway_ops::{build_land_command, runway_eligibility},
+            traffic::build_render_items,
+            visibility::AircraftVisibilityPolicy,
         },
         sector::{Airport, Anchor},
     };
@@ -1162,5 +1180,152 @@ mod tests {
             atc_shared::session::DEFAULT_TRANSITION_ALTITUDE_FT,
         )
         .is_none());
+    }
+
+    #[test]
+    fn panel_gates_joins_lists_every_vfr_point_and_warns_about_a_missing_landing_clearance() {
+        let anchors = ukbb_anchors();
+        let published = ukbb_published();
+        let vfr_points: Vec<_> = (0..7)
+            .map(|index| VfrReportingPoint {
+                name: format!("P{index}"),
+                lat_deg: 50.33,
+                lon_deg: 30.80,
+                altitude_ft: None,
+            })
+            .collect();
+        let ctx = PatternContext {
+            published: &published,
+            vfr_points: &vfr_points,
+            active_runway: Some("36L"),
+        };
+        let map = Bounds::new(point(px(0.0), px(0.0)), size(px(1200.0), px(800.0)));
+        let panel = |aircraft: &AircraftState, via_leg: Option<PatternLeg>| {
+            let role = ClientRole::Instructor(Box::new(InstructorRoleState {
+                interaction: InstructorInteraction {
+                    selected_aircraft: Some(aircraft.aircraft_id.clone()),
+                    pattern_via_leg: via_leg,
+                    ..Default::default()
+                },
+                ..Default::default()
+            }));
+            control_panel_props_with_patterns(
+                &role,
+                Some(aircraft),
+                &anchors,
+                ctx,
+                map,
+                false,
+                &[],
+                atc_shared::session::DEFAULT_TRANSITION_ALTITUDE_FT,
+            )
+            .unwrap()
+        };
+
+        // East of 36L, opposite the left-hand circuit.
+        let dead_side = test_aircraft(
+            GroundState::Flight,
+            MovementMode::Airborne,
+            (50.33, 30.92),
+            None,
+        );
+        let PatternControlBody::Join {
+            leg_buttons,
+            cue,
+            vfr_buttons,
+            ..
+        } = panel(&dead_side, Some(PatternLeg::Crosswind))
+            .traffic_pattern
+            .unwrap()
+            .body
+        else {
+            panic!("expected join body");
+        };
+        assert!(cue.is_some());
+        let disabled: Vec<_> = leg_buttons.iter().filter(|b| !b.enabled).collect();
+        assert!(matches!(
+            disabled.as_slice(),
+            [b] if b.label.as_ref() == pattern_leg_short_label(PatternLeg::BaseToFinal)
+        ));
+        assert_eq!(vfr_buttons.len(), 7);
+        assert!(matches!(
+            &vfr_buttons[6].action,
+            ControlPanelAction::JoinTrafficPattern {
+                join: PatternJoinMode::ViaVfrPoint {
+                    target_leg: PatternLeg::Crosswind,
+                    ..
+                },
+                ..
+            }
+        ));
+
+        // Jets and IFR flights get no pattern joins.
+        let mut jet = dead_side.clone();
+        jet.aircraft_type = "B738".into();
+        jet.wake_turbulence = WakeTurbulenceCategory::Medium;
+        let mut ifr = dead_side;
+        ifr.flight_plan.flight_rules = FlightRuleType::Ifr;
+        for aircraft in [&jet, &ifr] {
+            assert!(panel(aircraft, None).traffic_pattern.is_none());
+            assert!(build_join_pattern_command(
+                aircraft,
+                &anchors,
+                "36L",
+                None,
+                PatternJoinMode::Overhead
+            )
+            .is_none());
+        }
+
+        // Base-to-final without a clearance: cue in the panel, AGL height, chosen departures.
+        let base = test_aircraft(
+            GroundState::Flight,
+            MovementMode::Airborne,
+            (50.31, 30.87),
+            Some(pattern_state(
+                PatternLeg::BaseToFinal,
+                PatternManeuver::Normal,
+            )),
+        );
+        let props = panel(&base, None);
+        assert!(props
+            .runway
+            .unwrap()
+            .cue
+            .unwrap()
+            .contains("NO LANDING CLEARANCE"));
+        let pattern = props.traffic_pattern.unwrap();
+        assert_eq!(pattern.header.as_ref(), "PATTERN · 1000 FT AGL");
+        let PatternControlBody::Active { depart_buttons, .. } = pattern.body else {
+            panic!("expected active pattern body");
+        };
+        for wanted in [
+            ControlPanelAction::DepartPatternHeading(270),
+            ControlPanelAction::DepartPatternVfr("P6".into()),
+        ] {
+            assert!(
+                depart_buttons.iter().any(|b| b.action == wanted),
+                "{wanted:?}"
+            );
+        }
+
+        // The map label warns the instructor only.
+        let (_dir, airport) = test_airport();
+        let traffic = [base];
+        for (visibility, warned) in [
+            (AircraftVisibilityPolicy::All, true),
+            (
+                AircraftVisibilityPolicy::Tower {
+                    aerodrome_lon_lat: None,
+                },
+                false,
+            ),
+        ] {
+            let item = build_render_items(None, &airport, &traffic, visibility)
+                .next()
+                .unwrap();
+            let label = item.label(false, 5_000);
+            assert_eq!(label.rows[1].text.ends_with("NO LDG CLR"), warned);
+        }
     }
 }
