@@ -326,10 +326,6 @@ enum Geometry {
 ///
 /// Returns an error if the manifest or a required include is invalid, unreadable,
 /// or does not describe any airports.
-#[expect(
-    clippy::too_many_lines,
-    reason = "Keep sector package parsing and construction in load order."
-)]
 pub fn load(path: &Path) -> Result<Sector, SectorError> {
     let manifest = read_utf8(path)?;
     let package = canonicalize(

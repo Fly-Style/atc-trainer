@@ -584,10 +584,6 @@ impl WorkspaceState {
         )
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "Keep the full intent dispatch visible in one match."
-    )]
     pub fn apply(&mut self, intent: WorkspaceIntent) -> Transition {
         use WorkspaceEffect as Effect;
         use WorkspaceIntent as Intent;
