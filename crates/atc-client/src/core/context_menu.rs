@@ -368,6 +368,10 @@ fn direction_detail(direction: PatternDirection) -> SharedString {
     .into()
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "Legacy context menu builder; scheduled for split in post-Phase 5 cleanup (#147)."
+)]
 fn operational_rows(
     aircraft: &AircraftState,
     anchors: &[Anchor],
@@ -991,6 +995,10 @@ pub enum ContextMenuOutcome {
 }
 
 impl InstructorInteraction {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Legacy context menu dispatcher; scheduled for split in post-Phase 5 cleanup (#147)."
+    )]
     pub(crate) fn choose_menu_action(
         &mut self,
         action: MenuAction,

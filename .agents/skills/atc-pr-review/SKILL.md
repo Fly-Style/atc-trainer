@@ -1,6 +1,6 @@
 ---
 name: atc-pr-review
-description: Strict pre-PR Rust review for atc-trainer covering memory layout, serialization, dynamic allocations, Tokio concurrency, error handling, arbitrary-sector compatibility, Cargo dependencies, and client architecture alignment. Use before creating or updating a pull request, or when asked for a strict Rust audit or optimization pass.
+description: Strict pre-PR Rust review for atc-trainer covering memory layout, serialization, dynamic allocations, Tokio concurrency, error handling, arbitrary-sector compatibility, Cargo dependencies, client architecture alignment, and structural ownership. Use before creating or updating a pull request, or when asked for a strict Rust audit or optimization pass.
 ---
 
 # ATC Trainer Pre-PR Review
@@ -10,9 +10,10 @@ Run this review on every branch before creating a PR. Apply every rule to all ch
 ## Workflow
 
 1. **Scope the diff**: Inspect `git diff` (and untracked files) against the base branch; list all modified crates and `Cargo.toml` files.
-2. **Audit against the review checklist**: Check every modified file against all six pillars below. Record each concrete violation with file and line.
+2. **Audit against the review checklist**: Check every modified file against all seven pillars below. Record each concrete violation with file and line.
 3. **Apply surgical fixes**: Fix violations surgically. Preserve public contracts and existing decoder behavior, including when omitting fields from serialized payloads. Follow the functional testing rule in `AGENTS.md` when adding coverage.
 4. **Pass the verification gate**: Run every command in the gate below; resolve all failures and warnings before creating the PR.
+5. **Report the audit**: Add an `## Audit` section to the PR body with one line per review category using its human-readable name (e.g., `**Structure & Ownership:**`, not bare numbers like `Pillar 7`): the finding and its fix, or `none`. Under Structure & Ownership, explicitly name any function that grew longer and any rule that now has a second copy.
 
 ## Review Checklist
 
@@ -38,7 +39,7 @@ Run this review on every branch before creating a PR. Apply every rule to all ch
 - Eliminate `.unwrap()` and `.expect()` in production code (library and binary paths); handle lock poisoning via typed `Result` or `PoisonError::into_inner`.
 - Use typed `thiserror` error enums with `#[from]` in library crates to preserve error chains without eager stringification; reserve plain error formatting/`ExitCode` for binaries.
 - Prefer explicit imports (no wildcard imports), `const fn`, `#[must_use]`, `Copy`/`Eq` on small value types, and `#[expect(clippy::..., reason = "...")]` over `#[allow(...)]`.
-- Avoid raw string comparisons (`==`, `!=`, `eq_ignore_ascii_case`, `starts_with`, `strip_prefix`, `match`, etc.) — put compared string values in named `const` strings. Whenever a raw string literal is used more than once, extract it into a named `const`.
+- Put strings that the code compares (`==`, `!=`, `eq_ignore_ascii_case`, `starts_with`, `strip_prefix`, `match`, etc.) in named `const` strings. If the same display text appears twice, first look for duplicated logic and unify it; extract a shared `const` only when the logic is genuinely distinct.
 
 ### 4. Arbitrary-Sector Compatibility
 - Verify `sector.rs`, `core/`, and scenario resolution remain FIR- and ICAO-agnostic (no UKBU-only assumptions).
@@ -56,13 +57,21 @@ Run this review on every branch before creating a PR. Apply every rule to all ch
 - **Dumb Views**: Verify `Render` / `RenderOnce` views and inline GPUI closures (`.on_click`, `.on_mouse_down_out`, etc.) only render read-only view-model props and forward semantic intents/callbacks — never construct protocol commands, embed role/state-machine branching, mutate workflow state directly, or perform I/O.
 - **Explicit state**: Use role and mode enums in `core/`. Keep network adapters in `transport/` and connect them to the core through effects in `shell/`.
 
+### 7. Structure & Ownership
+- **One owner**: Before adding a rule, formula, parser, or constant, search all crates for it. Reuse the existing one or move it to `atc-shared` — do not write a second copy, even with a comment like "matches the server".
+- **Right place**: For each new `if` or `match` on domain state, verify its layer. Eligibility, display text, and mode decisions belong in `core/` (client) or the command's module (server), not in `shell/`, `ui/`, or dispatchers.
+- **No growth of long functions**: Do not add lines to a function carrying `#[expect(clippy::too_many_lines)]`, and do not add new `#[expect(clippy::too_many_lines)]` attributes in production code. Extract the changed portion first, in its own commit.
+- **One edit for one action**: Count the enums and `match` blocks a new command requires. If a single command needs more than one client action enum, unify them before adding the command.
+- **No state that must agree**: Before adding an `Option` or `bool` to a state struct, list every field that must change with it. If any exist, model them as an enum or update them together in a single transition function.
+- **No suffix wrappers**: Do not add `foo_with_x` next to `foo`. Update `foo` or pass a context struct (`#[expect(clippy::too_many_arguments)]` is a finding, not a fix).
+
 ## Verification Gate
 
 Run both Clippy checks locally before creating or updating a PR:
 
 ```sh
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings -D clippy::perf
-cargo clippy --workspace --lib --bins --all-features --locked -- -D clippy::unwrap_used -D clippy::redundant_clone -D clippy::needless_collect -D clippy::large_enum_variant
+cargo clippy --workspace --lib --bins --all-features --locked -- -D clippy::unwrap_used -D clippy::redundant_clone -D clippy::needless_collect -D clippy::large_enum_variant -D clippy::too_many_lines
 ```
 
-Before creating or updating the PR, complete the six-pillar audit, fix concrete findings, and pass both local Clippy checks. After pushing, `Lint (Linux)` runs Clippy, builds the workspace, and archives the compiled tests. `Test (Linux)` runs the tests from that archive after lint passes.
+Before creating or updating the PR, complete the seven-pillar audit, fix concrete findings, add the `## Audit` section to the PR body, and pass both local Clippy checks. After pushing, `Lint (Linux)` runs the client-layer checks and Clippy, builds the workspace, and archives the compiled tests. `Test (Linux)` runs the tests from that archive after lint passes.

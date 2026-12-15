@@ -35,6 +35,31 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Check client layers
+        run: |
+          set -euo pipefail
+          fail=0
+          check() {
+            if git grep -nP "$1" -- "$2"; then
+              echo "::error::layer rule broken in $2"
+              fail=1
+            fi
+          }
+          check 'gpui::.*(Context|Window|App|Entity|IntoElement|Render|Element|Task|FocusHandle|ScrollHandle|div|canvas)' crates/atc-client/src/core/
+          check '\b(tokio|reqwest|tokio_tungstenite|axum|atc_server|std::net|std::env|crate::host|crate::transport|crate::shell|crate::ui)\b' crates/atc-client/src/core/
+          check '\b(TrainerCommand|StudentCommand|WsHandle|WsCommandSender|HttpClient|crate::host|crate::transport|crate::shell|tokio::)\b' crates/atc-client/src/ui/
+          check '\b(is_student|self\.student\.is_some)\b' crates/atc-client/src/
+          if ! python3 -c '
+          import pathlib, re, sys
+          pat = re.compile(r"\buse\s+gpui::\{[^;]*\b(Context|Window|App|Entity|IntoElement|Render|Element|Task|FocusHandle|ScrollHandle|div|canvas)\b", re.S)
+          hits = [str(p) for p in sorted(pathlib.Path("crates/atc-client/src/core").rglob("*.rs")) if pat.search(p.read_text())]
+          for h in hits:
+              print(f"::error::multi-line forbidden gpui import in {h}")
+          sys.exit(1 if hits else 0)
+          '; then
+            fail=1
+          fi
+          exit $fail
       - &install-linux-dependencies
         name: Install GPUI system dependencies and mold linker
         run: &install-linux-build-packages |
@@ -60,7 +85,7 @@ jobs:
       - name: Run Clippy checks
         run: |
           cargo clippy --workspace --all-targets --all-features --locked -- -D warnings -D clippy::perf
-          cargo clippy --workspace --lib --bins --all-features --locked -- -D clippy::unwrap_used -D clippy::redundant_clone -D clippy::needless_collect -D clippy::large_enum_variant
+          cargo clippy --workspace --lib --bins --all-features --locked -- -D clippy::unwrap_used -D clippy::redundant_clone -D clippy::needless_collect -D clippy::large_enum_variant -D clippy::too_many_lines
       - name: Build workspace
         run: cargo build --workspace --all-features --locked
       - &install-nextest

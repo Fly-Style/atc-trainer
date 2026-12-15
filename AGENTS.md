@@ -38,7 +38,7 @@ Use Rust's `#[test]` for synchronous cases and `#[tokio::test]` for async integr
 
 Before creating a PR, you MUST load and run **`atc-pr-review`** (`.agents/skills/atc-pr-review/SKILL.md`) on the branch diff and pass its full verification gate.
 
-Use short, action-led subjects such as “Add GPUI sector viewer.” Recent squash commits include the PR number. Explain the behavior change, link the related issue, and list the checks you ran. Show UI changes with screenshots or a short demo video. Keep demo media on a separate branch and link it from the PR. Include an `## Evidence` section only when the PR description contains screenshots.
+Use short, action-led subjects such as “Add GPUI sector viewer.” Recent squash commits include the PR number. Write PR titles and descriptions in plain, human-readable language that stands on its own—avoid opaque internal labels, audit codes, or checklist numbers (such as “Pillar 7”, “Check A/B”, or “J44”) without explaining what actually changed. Explain the behavior change, link the related issue, and list the checks you ran. Show UI changes with screenshots or a short demo video. Keep demo media on a separate branch and link it from the PR. Include an `## Evidence` section only when the PR description contains screenshots.
 
 ## Agent skills
 

@@ -179,10 +179,6 @@ mod tests {
         server.abort();
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "Verify one hosted scenario from sector loading through both client snapshots."
-    )]
     #[tokio::test]
     async fn connect_ws_streams_canonical_scenario_state_to_host_and_student_without_local_scenario(
     ) {

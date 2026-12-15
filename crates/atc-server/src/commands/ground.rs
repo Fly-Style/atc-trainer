@@ -52,6 +52,10 @@ pub(crate) fn taxi_route<'a>(
         .collect()
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "Legacy ground command handler; scheduled for split in post-Phase 5 cleanup (#146)."
+)]
 pub(super) fn apply(
     rec: &mut SessionRecord,
     idx: usize,
