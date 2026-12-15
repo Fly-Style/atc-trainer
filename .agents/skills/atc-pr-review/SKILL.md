@@ -60,19 +60,18 @@ Run this review on every branch before creating a PR. Apply every rule to all ch
 ### 7. Structure & Ownership
 - **One owner**: Before adding a rule, formula, parser, or constant, search all crates for it. Reuse the existing one or move it to `atc-shared` — do not write a second copy, even with a comment like "matches the server".
 - **Right place**: For each new `if` or `match` on domain state, verify its layer. Eligibility, display text, and mode decisions belong in `core/` (client) or the command's module (server), not in `shell/`, `ui/`, or dispatchers.
-- **No growth of long functions**: Do not add lines to a function listed in `ci/long-functions.txt`. Extract the changed portion first, in its own commit.
+- **No growth of long functions**: Do not add lines to a function carrying `#[expect(clippy::too_many_lines)]`, and do not add new `#[expect(clippy::too_many_lines)]` attributes in production code. Extract the changed portion first, in its own commit.
 - **One edit for one action**: Count the enums and `match` blocks a new command requires. If a single command needs more than one client action enum, unify them before adding the command.
 - **No state that must agree**: Before adding an `Option` or `bool` to a state struct, list every field that must change with it. If any exist, model them as an enum or update them together in a single transition function.
 - **No suffix wrappers**: Do not add `foo_with_x` next to `foo`. Update `foo` or pass a context struct (`#[expect(clippy::too_many_arguments)]` is a finding, not a fix).
 
 ## Verification Gate
 
-Run all local checks before creating or updating a PR:
+Run both Clippy checks locally before creating or updating a PR:
 
 ```sh
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings -D clippy::perf
-cargo clippy --workspace --lib --bins --all-features --locked -- -D clippy::unwrap_used -D clippy::redundant_clone -D clippy::needless_collect -D clippy::large_enum_variant
-cargo clippy --workspace --lib --bins --all-features --locked --message-format=json -- -W clippy::too_many_lines | python3 ci/check_long_functions.py ci/long-functions.txt
+cargo clippy --workspace --lib --bins --all-features --locked -- -D clippy::unwrap_used -D clippy::redundant_clone -D clippy::needless_collect -D clippy::large_enum_variant -D clippy::too_many_lines
 ```
 
-Before creating or updating the PR, complete the seven-pillar audit, fix concrete findings, add the `## Audit` section to the PR body, and pass all local verification checks. After pushing, `Lint (Linux)` runs Clippy, the client-layer checks, and the long-function ratchet, builds the workspace, and archives the compiled tests. `Test (Linux)` runs the tests from that archive after lint passes.
+Before creating or updating the PR, complete the seven-pillar audit, fix concrete findings, add the `## Audit` section to the PR body, and pass both local Clippy checks. After pushing, `Lint (Linux)` runs the client-layer checks and Clippy, builds the workspace, and archives the compiled tests. `Test (Linux)` runs the tests from that archive after lint passes.

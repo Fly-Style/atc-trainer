@@ -96,6 +96,10 @@ impl WorkspaceController {
         }
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Legacy UI event bridge; scheduled for split in post-Phase 5 cleanup (#148)."
+    )]
     fn handle_ui_event(&mut self, event: UiEvent, window: &mut Window, cx: &mut Context<Self>) {
         use WorkspaceIntent as Intent;
         let map = self.canvas_bounds.get();

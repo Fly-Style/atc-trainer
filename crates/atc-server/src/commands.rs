@@ -82,6 +82,10 @@ const fn pattern_direction_word(direction: PatternDirection) -> &'static str {
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "Legacy trainer command dispatcher; scheduled for split in post-Phase 5 cleanup (#146)."
+)]
 fn handle_trainer_command(
     arc: &Arc<Mutex<SessionRecord>>,
     _actor: &str,

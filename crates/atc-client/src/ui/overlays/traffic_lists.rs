@@ -424,6 +424,10 @@ fn empty_rows_placeholder(text: &'static str) -> impl IntoElement {
         .child(text)
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "Legacy departure row renderer; scheduled for split in post-Phase 5 cleanup (#148)."
+)]
 fn render_departure_row(
     index: usize,
     row: &DepartureRow,

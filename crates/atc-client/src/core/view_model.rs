@@ -179,6 +179,10 @@ pub(crate) struct WorkspaceViewModel<'a> {
 }
 
 impl<'a> WorkspaceViewModel<'a> {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Legacy workspace view-model projection; scheduled for split in post-Phase 5 cleanup (#148)."
+    )]
     pub(crate) fn project(state: &'a WorkspaceState, map: Bounds<Pixels>) -> Self {
         let error = state.error().cloned();
         let file_name = state.sector.as_ref().map(|(name, _)| name);

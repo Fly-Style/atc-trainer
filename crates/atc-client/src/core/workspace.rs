@@ -584,6 +584,10 @@ impl WorkspaceState {
         )
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Keep the full intent dispatch visible in one match."
+    )]
     pub fn apply(&mut self, intent: WorkspaceIntent) -> Transition {
         use WorkspaceEffect as Effect;
         use WorkspaceIntent as Intent;
@@ -1892,6 +1896,10 @@ impl WorkspaceState {
         }
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Legacy interaction dispatcher; scheduled for split in post-Phase 5 cleanup (#144)."
+    )]
     fn interact(&mut self, intent: WorkspaceIntent, transition: &mut Transition) {
         use WorkspaceIntent as Intent;
         if self.joined_student().is_some() {

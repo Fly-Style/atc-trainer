@@ -33,6 +33,10 @@ use super::{
     UiDispatcher, UiEvent, WorkspaceWidgets,
 };
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "Legacy map workspace layout; scheduled for split in post-Phase 5 cleanup (#148)."
+)]
 pub(super) fn render_map_area(
     mut props: MapWorkspaceViewModel<'_>,
     widgets: WorkspaceWidgets<'_>,

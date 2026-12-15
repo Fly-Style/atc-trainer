@@ -562,6 +562,10 @@ fn normalized_heading_u16(heading_deg: f32) -> u16 {
     rounded
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "Legacy pattern panel projection; scheduled for split in post-Phase 5 cleanup (#147)."
+)]
 fn pattern_control_props(
     interaction: &InstructorInteraction,
     aircraft: &AircraftState,

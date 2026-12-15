@@ -213,6 +213,10 @@ fn render_header(dispatch: &UiDispatcher) -> impl IntoElement {
         )
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "Legacy airborne panel renderer; scheduled for split in post-Phase 5 cleanup (#148)."
+)]
 fn render_airborne_section(
     airborne: &AirborneControlProps,
     airborne_input: Option<&Entity<TextInput>>,
@@ -682,6 +686,10 @@ fn render_runway_button(
         .on_click(dispatch.callback(UiEvent::ControlPanelAction(button.action.clone())))
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "Legacy pattern panel renderer; scheduled for split in post-Phase 5 cleanup (#148)."
+)]
 fn render_pattern_section(
     pattern: &PatternControlProps,
     dispatch: &UiDispatcher,

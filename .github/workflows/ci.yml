@@ -85,12 +85,7 @@ jobs:
       - name: Run Clippy checks
         run: |
           cargo clippy --workspace --all-targets --all-features --locked -- -D warnings -D clippy::perf
-          cargo clippy --workspace --lib --bins --all-features --locked -- -D clippy::unwrap_used -D clippy::redundant_clone -D clippy::needless_collect -D clippy::large_enum_variant
-      - name: Check function length against baseline
-        run: |
-          set -euo pipefail
-          cargo clippy --workspace --lib --bins --all-features --locked --message-format=json -- -W clippy::too_many_lines \
-            | python3 ci/check_long_functions.py ci/long-functions.txt
+          cargo clippy --workspace --lib --bins --all-features --locked -- -D clippy::unwrap_used -D clippy::redundant_clone -D clippy::needless_collect -D clippy::large_enum_variant -D clippy::too_many_lines
       - name: Build workspace
         run: cargo build --workspace --all-features --locked
       - &install-nextest
