@@ -55,6 +55,8 @@ pub struct AirborneMotion {
     /// When `Some`, overrides normal phase speed with an explicit commanded TAS.
     /// When `None`, speed dynamically follows [`AircraftPerformance::normal_airborne_speed_kt`].
     speed_override_kt: Option<f64>,
+    /// When `Some`, turns continuously that way instead of holding the target heading.
+    orbit: Option<TurnDirection>,
 }
 
 impl AirborneMotion {
@@ -64,6 +66,7 @@ impl AirborneMotion {
             performance,
             target,
             speed_override_kt: Some(target.speed_kt),
+            orbit: None,
         }
     }
 
@@ -85,6 +88,7 @@ impl AirborneMotion {
                 turn_direction,
             },
             speed_override_kt: None,
+            orbit: None,
         }
     }
 
@@ -106,11 +110,17 @@ impl AirborneMotion {
     pub fn set_target(&mut self, target: AirborneTarget) {
         self.target = target;
         self.speed_override_kt = Some(target.speed_kt);
+        self.orbit = None;
     }
 
     pub fn set_heading(&mut self, heading_deg: f64, turn_direction: TurnDirection) {
         self.target.heading_deg = heading_deg;
         self.target.turn_direction = turn_direction;
+        self.orbit = None;
+    }
+
+    pub fn set_orbit(&mut self, direction: TurnDirection) {
+        self.orbit = Some(direction);
     }
 
     pub fn set_altitude(&mut self, altitude_ft: f64) {
@@ -127,6 +137,15 @@ impl AirborneMotion {
     /// Advance `aircraft` by `dt_secs` toward the active [`AirborneTarget`].
     pub fn step(&self, aircraft: &mut PhysicalAircraftState, dt_secs: f64) -> bool {
         let mut effective = self.target;
+        if let Some(direction) = self.orbit {
+            let offset_deg = match direction {
+                TurnDirection::Left => -90.0,
+                TurnDirection::Right | TurnDirection::Shortest => 90.0,
+            };
+            effective.heading_deg =
+                (f64::from(aircraft.heading_deg) + offset_deg).rem_euclid(360.0);
+            effective.turn_direction = direction;
+        }
         effective.speed_kt = match self.speed_override_kt {
             Some(speed) => speed,
             None => self

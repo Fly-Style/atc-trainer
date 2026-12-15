@@ -1,7 +1,5 @@
 use atc_shared::{
-    aircraft::{
-        normalize_aviation_heading, AircraftState, FlightRuleType, MovementMode, TurnDirection,
-    },
+    aircraft::{normalize_aviation_heading, AircraftState, MovementMode, TurnDirection},
     pattern::PatternDirection,
     performance::AircraftPerformance,
     protocol::TrainerCommand,
@@ -19,7 +17,7 @@ const MIN_VECTOR_DISTANCE_PX: f64 = 8.0;
 /// Minimum angular delta (degrees) before showing a Left/Right turn indicator in Auto mode.
 const MIN_TURN_INDICATOR_DEG: f64 = 2.5;
 
-/// Quick-preset submenu currently expanded in the airborne IFR context menu.
+/// Quick-preset submenu currently expanded in the airborne context menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AirborneMenuSubmenu {
     Altitude,
@@ -38,7 +36,7 @@ pub enum AirborneEditField {
 /// How interactive heading vectoring was entered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VectorTrigger {
-    /// Held `Ctrl` while an airborne IFR aircraft was selected; releasing `Ctrl` cancels.
+    /// Held `Ctrl` while an airborne vectorable aircraft was selected; releasing `Ctrl` cancels.
     ControlHold,
     /// Clicked `Vector Heading…` in the context menu or `Vector` in `AIRCRAFT CONTROL`.
     Manual,
@@ -59,12 +57,11 @@ pub struct VectorOverlayModel {
 
 /// Returns `true` when an aircraft is eligible for instructor airborne vectoring commands.
 ///
-/// Per Phase 5 rules, only airborne **IFR** aircraft outside a VFR traffic pattern are vectorable.
+/// Airborne aircraft outside a VFR traffic pattern are vectorable, IFR and VFR alike.
 #[must_use]
-pub fn is_vectorable_ifr(aircraft: &AircraftState) -> bool {
+pub fn is_vectorable(aircraft: &AircraftState) -> bool {
     aircraft.physical.ground_state == GroundState::Flight
         && aircraft.physical.movement_mode == MovementMode::Airborne
-        && aircraft.flight_plan.flight_rules == FlightRuleType::Ifr
         && aircraft.physical.traffic_pattern.is_none()
 }
 
@@ -132,7 +129,7 @@ pub(crate) fn compute_cursor_vector(
     cursor: Point<Pixels>,
     turn_direction: TurnDirection,
 ) -> Option<VectorOverlayModel> {
-    if !is_vectorable_ifr(aircraft) {
+    if !is_vectorable(aircraft) {
         return None;
     }
     let transform = camera.layout(airport_bounds, viewport(map_bounds));
@@ -205,7 +202,7 @@ pub const fn vectoring_prompt(
     }
 }
 
-/// Compact quick-preset altitudes (ft MSL) for the airborne IFR context menu.
+/// Compact quick-preset altitudes (ft MSL) for the airborne context menu.
 #[must_use]
 pub fn altitude_presets_ft(aircraft: &AircraftState) -> Vec<i32> {
     const CANDIDATES: &[i32] = &[1_500, 2_000, 3_000, 4_000, 5_000, 6_000, 8_000, 10_000];
@@ -294,14 +291,14 @@ pub fn parse_speed_input(raw: &str, performance: AircraftPerformance) -> Result<
     Ok(speed)
 }
 
-/// Builds `TrainerCommand::AssignHeading` if `aircraft` is vectorable IFR and `heading_deg` is valid.
+/// Builds `TrainerCommand::AssignHeading` if `aircraft` is vectorable and `heading_deg` is valid.
 #[must_use]
 pub fn build_assign_heading_command(
     aircraft: &AircraftState,
     heading_deg: u16,
     turn_direction: TurnDirection,
 ) -> Option<TrainerCommand> {
-    if !is_vectorable_ifr(aircraft) {
+    if !is_vectorable(aircraft) {
         return None;
     }
     let normalized = normalize_aviation_heading(heading_deg)?;
@@ -312,13 +309,13 @@ pub fn build_assign_heading_command(
     })
 }
 
-/// Builds `TrainerCommand::AssignAltitude` if `aircraft` is vectorable IFR and within ceiling.
+/// Builds `TrainerCommand::AssignAltitude` if `aircraft` is vectorable and within ceiling.
 #[must_use]
 pub fn build_assign_altitude_command(
     aircraft: &AircraftState,
     altitude_ft: i32,
 ) -> Option<TrainerCommand> {
-    if !is_vectorable_ifr(aircraft) {
+    if !is_vectorable(aircraft) {
         return None;
     }
     let max_alt = AircraftPerformance::for_model(aircraft.model()).max_altitude_i32();
@@ -331,14 +328,14 @@ pub fn build_assign_altitude_command(
     })
 }
 
-/// Builds `TrainerCommand::AssignSpeed` if `aircraft` is vectorable IFR and within speed envelope
+/// Builds `TrainerCommand::AssignSpeed` if `aircraft` is vectorable and within speed envelope
 /// (or `None` to resume normal phase speed).
 #[must_use]
 pub fn build_assign_speed_command(
     aircraft: &AircraftState,
     speed_kt: Option<u16>,
 ) -> Option<TrainerCommand> {
-    if !is_vectorable_ifr(aircraft) {
+    if !is_vectorable(aircraft) {
         return None;
     }
     if let Some(spd) = speed_kt {
@@ -405,9 +402,9 @@ mod tests {
 
     use super::{
         altitude_presets_ft, build_assign_altitude_command, build_assign_heading_command,
-        build_assign_speed_command, compute_cursor_vector, effective_turn_direction,
-        is_vectorable_ifr, parse_altitude_input, parse_heading_input, parse_speed_input,
-        round_heading_to_5, speed_presets_kt, step_aviation_heading,
+        build_assign_speed_command, compute_cursor_vector, effective_turn_direction, is_vectorable,
+        parse_altitude_input, parse_heading_input, parse_speed_input, round_heading_to_5,
+        speed_presets_kt, step_aviation_heading,
     };
     use crate::{
         core::camera::{MapBounds, SectorCamera},
@@ -484,7 +481,7 @@ mod tests {
     }
 
     #[test]
-    fn eligibility_and_command_builders_allow_only_airborne_ifr() {
+    fn eligibility_and_command_builders_allow_only_airborne_aircraft() {
         let ifr_air = sample_aircraft(
             FlightRuleType::Ifr,
             GroundState::Flight,
@@ -504,13 +501,13 @@ mod tests {
             WakeTurbulenceCategory::Medium,
         );
 
-        assert!(is_vectorable_ifr(&ifr_air));
-        assert!(!is_vectorable_ifr(&vfr_air));
-        assert!(!is_vectorable_ifr(&ifr_gnd));
+        assert!(is_vectorable(&ifr_air));
+        assert!(is_vectorable(&vfr_air));
+        assert!(!is_vectorable(&ifr_gnd));
 
-        assert!(build_assign_heading_command(&vfr_air, 270, TurnDirection::Shortest).is_none());
-        assert!(build_assign_altitude_command(&vfr_air, 2_000).is_none());
-        assert!(build_assign_speed_command(&vfr_air, Some(100)).is_none());
+        assert!(build_assign_heading_command(&vfr_air, 270, TurnDirection::Shortest).is_some());
+        assert!(build_assign_altitude_command(&vfr_air, 2_000).is_some());
+        assert!(build_assign_speed_command(&vfr_air, Some(100)).is_some());
 
         assert!(matches!(
             build_assign_heading_command(&ifr_air, 0, TurnDirection::Left),

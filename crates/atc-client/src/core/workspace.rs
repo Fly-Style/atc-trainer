@@ -38,7 +38,7 @@ use super::{
     },
     vectoring::{
         build_assign_altitude_command, build_assign_heading_command, build_assign_speed_command,
-        compute_cursor_vector, current_heading_u16, is_vectorable_ifr, parse_altitude_input,
+        compute_cursor_vector, current_heading_u16, is_vectorable, parse_altitude_input,
         parse_heading_input, parse_speed_input, AirborneEditField, VectorTrigger,
     },
     visibility::AircraftVisibilityPolicy,
@@ -353,7 +353,7 @@ impl WorkspaceState {
         self.aircraft()
             .iter()
             .find(|aircraft| &aircraft.aircraft_id == selected_id)
-            .is_some_and(is_vectorable_ifr)
+            .is_some_and(is_vectorable)
     }
 
     #[must_use]
@@ -2173,7 +2173,7 @@ impl WorkspaceState {
                 if interaction.vector_trigger().is_some() {
                     interaction.mode = InteractionMode::Idle;
                     transition.changed = true;
-                } else if selected.is_some_and(is_vectorable_ifr) {
+                } else if selected.is_some_and(is_vectorable) {
                     if interaction.airborne_editor.take().is_some() {
                         interaction.airborne_edit_hint = None;
                         transition.push(WorkspaceEffect::CloseAirborneInput);
@@ -2192,7 +2192,7 @@ impl WorkspaceState {
                 }
             }
             Intent::ControlPanelAction(ControlPanelAction::OpenAirborneEditor(field)) => {
-                if let Some(aircraft) = selected.filter(|ac| is_vectorable_ifr(ac)) {
+                if let Some(aircraft) = selected.filter(|ac| is_vectorable(ac)) {
                     if interaction.vector_trigger().is_some() {
                         interaction.mode = InteractionMode::Idle;
                     }
@@ -2254,7 +2254,7 @@ impl WorkspaceState {
             Intent::SubmitAirborneInput(raw) => {
                 if let (Some(field), Some(aircraft)) = (
                     interaction.airborne_editor,
-                    selected.filter(|ac| is_vectorable_ifr(ac)),
+                    selected.filter(|ac| is_vectorable(ac)),
                 ) {
                     let perf = AircraftPerformance::for_model(aircraft.model());
                     let result = match field {
@@ -2304,7 +2304,7 @@ impl WorkspaceState {
                     if interaction.mode == InteractionMode::Idle
                         && interaction.menu_anchor.is_none()
                         && interaction.airborne_editor.is_none()
-                        && selected.is_some_and(is_vectorable_ifr)
+                        && selected.is_some_and(is_vectorable)
                     {
                         interaction.mode = InteractionMode::VectorHeading {
                             trigger: VectorTrigger::ControlHold,
@@ -2364,6 +2364,10 @@ impl WorkspaceState {
                 interaction.pattern_join_runway = Some(runway);
                 interaction.pattern_join_direction = None;
                 transition.changed = changed;
+            }
+            Intent::ControlPanelAction(ControlPanelAction::SelectPatternViaLeg(leg)) => {
+                transition.changed = interaction.pattern_via_leg != Some(leg);
+                interaction.pattern_via_leg = Some(leg);
             }
             Intent::ControlPanelAction(ControlPanelAction::SelectPatternJoinDirection(direction)) => {
                 let changed = interaction.pattern_join_direction != Some(direction);

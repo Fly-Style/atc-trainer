@@ -328,14 +328,16 @@ impl Approach {
         let ([east, north], along_m, cross_m) = self.track(aircraft);
         let (sin, cos) = self.course_deg.to_radians().sin_cos();
         let to_fix_m = (east + sin * self.final_fix_m).hypot(north + cos * self.final_fix_m);
-        self.on_final |=
-            along_m - self.lookahead_m >= self.final_fix_m || to_fix_m <= self.lookahead_m;
         let heading_error = heading_delta_deg(
             f64::from(aircraft.heading_deg),
             self.course_deg,
             TurnDirection::Shortest,
         )
         .abs();
+        // Flying against the course, the aircraft goes out beyond the fix before it turns back.
+        let opposite = heading_error > 90.0;
+        self.on_final |= along_m - self.lookahead_m >= self.final_fix_m
+            || (!opposite && to_fix_m <= self.lookahead_m);
         self.established |= self.on_final
             && along_m > 0.0
             && cross_m <= ESTABLISHED_CROSS_TRACK_M
@@ -343,6 +345,8 @@ impl Approach {
 
         let aim_along_m = if self.on_final {
             (along_m - self.lookahead_m).max(0.0)
+        } else if opposite {
+            self.final_fix_m + 2.0 * self.lookahead_m
         } else {
             self.final_fix_m
         };

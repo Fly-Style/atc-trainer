@@ -625,7 +625,7 @@ async fn heading_vector_cancels_approach_and_works_smoothly_after_go_around() {
 }
 
 #[tokio::test]
-async fn rejects_vfr_vectoring_out_of_envelope_inputs_and_student_commands() {
+async fn accepts_vfr_vectoring_and_rejects_out_of_envelope_inputs_and_student_commands() {
     let server = TestServer::start(base_config()).await;
     let mut trainer_client = TestClient::new(server.http_base(), server.ws_base());
     let trainer = trainer_client
@@ -675,7 +675,7 @@ async fn rejects_vfr_vectoring_out_of_envelope_inputs_and_student_commands() {
         ServerEvent::SessionState(_)
     ));
 
-    // VFR aircraft must be rejected for all three airborne vectoring commands.
+    // VFR aircraft outside a pattern accept all three airborne vectoring commands.
     for (corr, cmd) in [
         (
             "vfr_h",
@@ -701,12 +701,21 @@ async fn rejects_vfr_vectoring_out_of_envelope_inputs_and_student_commands() {
         ),
     ] {
         send_trainer(&mut trainer_ws, &session_id, corr, cmd).await;
-        let (code, message) = wait_for_rejection(&mut trainer_ws, corr).await;
-        assert_eq!(code, "bad_request");
-        assert!(
-            message.contains("IFR"),
-            "expected IFR rejection message, got {message}"
-        );
+        timeout(Duration::from_secs(5), async {
+            loop {
+                match read_event(&mut trainer_ws).await {
+                    ServerEvent::AircraftUpdated(payload)
+                        if payload.aircraft.aircraft_id.as_str() == vfr_id =>
+                    {
+                        break;
+                    }
+                    ServerEvent::CommandRejected(rejected) => panic!("{corr}: {rejected:?}"),
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .expect("timed out waiting for the VFR aircraft update");
     }
 
     // Out-of-bounds heading, altitude, and speed for IFR A320 must be rejected.

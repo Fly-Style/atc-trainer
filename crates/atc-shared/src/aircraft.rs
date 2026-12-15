@@ -284,6 +284,18 @@ pub struct PhysicalAircraftState {
     pub airborne_targets: Option<AirborneTargets>,
 }
 
+impl PhysicalAircraftState {
+    /// On `BASE-TO-FINAL` without a landing clearance, the aircraft goes around at the `TDZ`.
+    #[must_use]
+    pub fn awaits_landing_clearance(&self) -> bool {
+        self.runway_clearance.is_none()
+            && self
+                .traffic_pattern
+                .as_ref()
+                .is_some_and(TrafficPatternState::can_accept_landing)
+    }
+}
+
 /// Turn direction preference when maneuvering toward a target heading.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -437,6 +449,12 @@ impl AircraftState {
     #[must_use]
     pub fn model(&self) -> AircraftModel {
         AircraftModel::resolve(&self.aircraft_type, self.wake_turbulence)
+    }
+
+    /// The traffic pattern circuit is sized for light VFR aircraft only.
+    #[must_use]
+    pub fn can_fly_traffic_pattern(&self) -> bool {
+        self.flight_plan.flight_rules == FlightRuleType::Vfr && self.model() == AircraftModel::C172
     }
 }
 

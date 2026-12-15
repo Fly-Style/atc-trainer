@@ -1,7 +1,8 @@
 use atc_shared::aircraft::{
-    normalize_aviation_heading, FlightRuleType, MovementMode, RunwayClearance, TurnDirection,
+    normalize_aviation_heading, MovementMode, RunwayClearance, TurnDirection,
 };
 use atc_shared::ground::GroundState;
+use atc_shared::pattern::PatternDirection;
 use atc_shared::performance::AircraftPerformance;
 
 use crate::error::AppError;
@@ -12,18 +13,13 @@ fn bad_request(message: impl Into<String>) -> AppError {
     AppError::BadRequest(message.into())
 }
 
-fn ensure_vectorable_ifr(rec: &SessionRecord, idx: usize) -> Result<AircraftPerformance, AppError> {
+fn ensure_vectorable(rec: &SessionRecord, idx: usize) -> Result<AircraftPerformance, AppError> {
     let aircraft = &rec.aircraft[idx];
     if aircraft.physical.ground_state != GroundState::Flight
         || aircraft.physical.movement_mode != MovementMode::Airborne
     {
         return Err(bad_request(
             "Airborne vectoring commands require an airborne aircraft",
-        ));
-    }
-    if aircraft.flight_plan.flight_rules != FlightRuleType::Ifr {
-        return Err(bad_request(
-            "Airborne vectoring commands are only available for IFR aircraft",
         ));
     }
     if aircraft.physical.traffic_pattern.is_some() {
@@ -66,7 +62,7 @@ fn current_altitude_ft(altitude_ft: f32) -> i32 {
 }
 
 /// Assign a target heading (`1..=360`, with `0` normalized to `360`) and turn direction to an
-/// airborne IFR aircraft.
+/// airborne aircraft outside a traffic pattern.
 ///
 /// Cancels any active landing approach or `FlightPath` into free vectoring while preserving the
 /// aircraft's current target altitude and speed mode (assigned or normal phase speed).
@@ -76,7 +72,7 @@ pub(super) fn assign_heading(
     heading_deg: u16,
     turn_direction: TurnDirection,
 ) -> Result<u16, AppError> {
-    let performance = ensure_vectorable_ifr(rec, idx)?;
+    let performance = ensure_vectorable(rec, idx)?;
     let normalized = normalize_aviation_heading(heading_deg).ok_or_else(|| {
         bad_request(format!(
             "Heading {heading_deg} is out of range (expected 0..=360)"
@@ -155,13 +151,39 @@ pub(super) fn assign_heading(
     Ok(normalized)
 }
 
-/// Assign a target MSL altitude in feet to an airborne IFR aircraft.
+/// Fly continuous 360° orbits at the current altitude until a new heading is assigned.
+pub(super) fn orbit(
+    rec: &mut SessionRecord,
+    idx: usize,
+    direction: PatternDirection,
+) -> Result<(), AppError> {
+    ensure_vectorable(rec, idx)?;
+    let heading_u16 = current_aviation_heading(rec.aircraft[idx].physical.heading_deg);
+    assign_heading(rec, idx, heading_u16, TurnDirection::Shortest)?;
+    let aircraft = &mut rec.aircraft[idx];
+    if let Some(targets) = aircraft.physical.airborne_targets.as_mut() {
+        targets.heading_deg = None;
+    }
+    if let Some(motion) = rec
+        .motions
+        .get_mut(&aircraft.aircraft_id)
+        .and_then(crate::sim::AircraftMotion::airborne_mut)
+    {
+        motion.set_orbit(match direction {
+            PatternDirection::Left => TurnDirection::Left,
+            PatternDirection::Right => TurnDirection::Right,
+        });
+    }
+    Ok(())
+}
+
+/// Assign a target MSL altitude in feet to an airborne aircraft outside a traffic pattern.
 pub(super) fn assign_altitude(
     rec: &mut SessionRecord,
     idx: usize,
     altitude_ft: i32,
 ) -> Result<i32, AppError> {
-    let performance = ensure_vectorable_ifr(rec, idx)?;
+    let performance = ensure_vectorable(rec, idx)?;
     let max_alt_ft = performance.max_altitude_i32();
     if altitude_ft < 0 || altitude_ft > max_alt_ft {
         let model = rec.aircraft[idx].aircraft_type.as_str();
@@ -206,13 +228,13 @@ pub(super) fn assign_altitude(
 }
 
 /// Assign a target True Airspeed in knots (bounded by the aircraft's performance envelope) to an
-/// airborne IFR aircraft, or resume normal phase speed when `speed_kt` is `None`.
+/// airborne aircraft outside a traffic pattern, or resume normal phase speed when `speed_kt` is `None`.
 pub(super) fn assign_speed(
     rec: &mut SessionRecord,
     idx: usize,
     speed_kt: Option<u16>,
 ) -> Result<Option<u16>, AppError> {
-    let performance = ensure_vectorable_ifr(rec, idx)?;
+    let performance = ensure_vectorable(rec, idx)?;
     if let Some(spd) = speed_kt {
         let (min_kt, max_kt) = performance.speed_envelope_kt();
         if spd < min_kt || spd > max_kt {

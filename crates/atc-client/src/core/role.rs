@@ -4,7 +4,7 @@ use atc_shared::{
     aircraft::{AircraftState, LandingOption, TurnDirection},
     ground::GroundState,
     ids::{AircraftId, AtcCallsign, SessionId},
-    pattern::PatternDirection,
+    pattern::{PatternDirection, PatternLeg},
     protocol::JoinStudentResponse,
     scenario::ResolvedScenario,
 };
@@ -15,7 +15,7 @@ use super::{
     pushback::PushbackTarget,
     route::PendingRouteEdit,
     runways::ActiveRunways,
-    vectoring::{is_vectorable_ifr, AirborneEditField, AirborneMenuSubmenu, VectorTrigger},
+    vectoring::{is_vectorable, AirborneEditField, AirborneMenuSubmenu, VectorTrigger},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -276,6 +276,8 @@ pub struct InstructorInteraction {
     pub airborne_submenu: Option<AirborneMenuSubmenu>,
     pub pattern_join_runway: Option<String>,
     pub pattern_join_direction: Option<PatternDirection>,
+    /// Leg entered after a join via a VFR point; `None` means `DOWNWIND`.
+    pub pattern_via_leg: Option<PatternLeg>,
     pub vector_turn_direction: TurnDirection,
     pub vector_cursor: Option<Point<Pixels>>,
     pub airborne_editor: Option<AirborneEditField>,
@@ -311,6 +313,7 @@ impl InstructorInteraction {
             || self.airborne_submenu.is_some()
             || self.pattern_join_runway.is_some()
             || self.pattern_join_direction.is_some()
+            || self.pattern_via_leg.is_some()
             || self.airborne_editor.is_some()
             || self.airborne_edit_hint.is_some()
             || self.pending_route.is_some();
@@ -352,7 +355,7 @@ impl InstructorInteraction {
         if landing_blocked && matches!(self.mode, InteractionMode::PickLanding { .. }) {
             self.mode = InteractionMode::Idle;
         }
-        if !is_vectorable_ifr(selected) {
+        if !is_vectorable(selected) {
             if matches!(self.mode, InteractionMode::VectorHeading { .. }) {
                 self.mode = InteractionMode::Idle;
             }

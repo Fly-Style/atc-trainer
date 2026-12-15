@@ -4,8 +4,8 @@ use super::{
         available_pattern_runways, build_depart_pattern_command, build_extend_downwind_command,
         build_extend_upwind_command, build_join_pattern_command, build_orbit_pattern_command,
         build_pattern_land_command, build_resume_pattern_command,
-        build_takeoff_into_pattern_command, pattern_leg_compact_code, pattern_maneuver_badge,
-        pattern_maneuver_eligibility, preferred_pattern_runway, published_altitude_ft_for,
+        build_takeoff_into_pattern_command, is_on_dead_side, pattern_leg_compact_code,
+        pattern_maneuver_badge, pattern_maneuver_eligibility, preferred_pattern_runway,
         published_direction_for, resume_action_label, PatternContext,
     },
     role::{InstructorInteraction, InteractionMode},
@@ -15,8 +15,7 @@ use super::{
     },
     vectoring::{
         altitude_presets_ft, build_assign_altitude_command, build_assign_speed_command,
-        format_altitude_label, is_vectorable_ifr, speed_presets_kt, AirborneMenuSubmenu,
-        VectorTrigger,
+        format_altitude_label, is_vectorable, speed_presets_kt, AirborneMenuSubmenu, VectorTrigger,
     },
 };
 use crate::sector::Anchor;
@@ -26,7 +25,9 @@ use atc_shared::{
         PhysicalAircraftState, StudentAircraftState,
     },
     ids::AtcCallsign,
-    pattern::{PatternDeparture, PatternDirection, PatternJoinMode, PatternLeg},
+    pattern::{
+        PatternDeparture, PatternDirection, PatternJoinMode, PatternLeg, DEFAULT_PATTERN_HEIGHT_FT,
+    },
     protocol::TrainerCommand,
     session::AtcPosition,
     GroundState,
@@ -359,8 +360,12 @@ fn normalized_heading_deg(heading_deg: f32) -> u16 {
     rounded
 }
 
-fn direction_detail(direction: PatternDirection, altitude_ft: f32) -> SharedString {
-    format!("{} · {altitude_ft:.0}ft", direction.short_label()).into()
+fn direction_detail(direction: PatternDirection) -> SharedString {
+    format!(
+        "{} · {DEFAULT_PATTERN_HEIGHT_FT:.0}ft",
+        direction.short_label()
+    )
+    .into()
 }
 
 fn operational_rows(
@@ -427,13 +432,12 @@ fn operational_rows(
                     InstructorMenuRowTone::AccentGreen,
                     Some(MenuAction::Takeoff),
                 );
-                if eligibility.can_takeoff_into_pattern {
+                if eligibility.can_takeoff_into_pattern && aircraft.can_fly_traffic_pattern() {
                     let dir = published_direction_for(pattern_ctx.published, &runway);
-                    let alt_ft = published_altitude_ft_for(pattern_ctx.published, &runway);
                     push_row(
                         &mut rows,
                         format!("Takeoff & TP ({runway})").into(),
-                        Some(direction_detail(dir, alt_ft)),
+                        Some(direction_detail(dir)),
                         InstructorMenuRowTone::AccentCyan,
                         Some(MenuAction::TakeoffIntoPattern { direction: None }),
                     );
@@ -452,13 +456,12 @@ fn operational_rows(
                     InstructorMenuRowTone::AccentGreen,
                     Some(MenuAction::Takeoff),
                 );
-                if eligibility.can_takeoff_into_pattern {
+                if eligibility.can_takeoff_into_pattern && aircraft.can_fly_traffic_pattern() {
                     let dir = published_direction_for(pattern_ctx.published, &runway);
-                    let alt_ft = published_altitude_ft_for(pattern_ctx.published, &runway);
                     push_row(
                         &mut rows,
                         format!("Takeoff & TP ({runway})").into(),
-                        Some(direction_detail(dir, alt_ft)),
+                        Some(direction_detail(dir)),
                         InstructorMenuRowTone::AccentCyan,
                         Some(MenuAction::TakeoffIntoPattern { direction: None }),
                     );
@@ -566,7 +569,7 @@ fn operational_rows(
                         indented: true,
                         section_break: false,
                     });
-                    for vfr in pattern_ctx.vfr_points.iter().take(6) {
+                    for vfr in pattern_ctx.vfr_points {
                         rows.push(InstructorMenuRow {
                             label: format!("→ {}", vfr.name).into(),
                             detail: Some(SharedString::new_static("VFR")),
@@ -620,7 +623,7 @@ fn operational_rows(
                     );
                 }
                 } else {
-                if is_vectorable_ifr(aircraft) {
+                if is_vectorable(aircraft) {
                     push_row(
                         &mut rows,
                         SharedString::new_static("Vector Heading…"),
@@ -737,6 +740,7 @@ fn operational_rows(
                 let pattern_runways = available_pattern_runways(anchors, pattern_ctx.published);
                 if let Some(default_choice) =
                     preferred_pattern_runway(&pattern_runways, pattern_ctx.active_runway)
+                        .filter(|_| aircraft.can_fly_traffic_pattern())
                 {
                     let runway = &default_choice.runway;
                     let dir = default_choice.default_direction;
@@ -777,6 +781,21 @@ fn operational_rows(
                                 },
                             ),
                         ] {
+                            let base_from_dead_side = matches!(
+                                join,
+                                PatternJoinMode::Direct {
+                                    leg: PatternLeg::BaseToFinal
+                                }
+                            ) && is_on_dead_side(
+                                physical,
+                                anchors,
+                                pattern_ctx.published,
+                                runway,
+                                dir,
+                            );
+                            if base_from_dead_side {
+                                continue;
+                            }
                             rows.push(InstructorMenuRow {
                                 label: label.into(),
                                 detail: None,
@@ -790,7 +809,7 @@ fn operational_rows(
                                 section_break: false,
                             });
                         }
-                        for vfr in pattern_ctx.vfr_points.iter().take(4) {
+                        for vfr in pattern_ctx.vfr_points {
                             rows.push(InstructorMenuRow {
                                 label: format!("→ Via {} (DWD)", vfr.name).into(),
                                 detail: Some(SharedString::new_static("VFR")),
@@ -1024,7 +1043,7 @@ impl InstructorInteraction {
         }
 
         if let MenuAction::ToggleAirborneSubmenu(submenu) = action {
-            if is_vectorable_ifr(aircraft) {
+            if is_vectorable(aircraft) {
                 self.airborne_submenu = if self.airborne_submenu == Some(submenu) {
                     None
                 } else {
@@ -1155,7 +1174,7 @@ impl InstructorInteraction {
                 return ContextMenuOutcome::Dismissed;
             }
             MenuAction::StartVectorHeading => {
-                if is_vectorable_ifr(aircraft) {
+                if is_vectorable(aircraft) {
                     self.mode = InteractionMode::VectorHeading {
                         trigger: VectorTrigger::Manual,
                     };
@@ -1932,7 +1951,7 @@ mod tests {
     }
 
     #[test]
-    fn airborne_ifr_context_menu_starts_with_vector_heading_and_hides_for_vfr() {
+    fn airborne_context_menu_starts_with_vector_heading_for_ifr_and_vfr() {
         use super::{
             context_menu_props, ContextMenuOutcome, InstructorInteraction, InstructorMenuRowTone,
             InteractionMode, MenuAction,
@@ -2024,20 +2043,15 @@ mod tests {
             }
         );
 
-        // VFR airborne aircraft must never show vectoring, altitude, or speed menu rows.
+        // VFR airborne aircraft outside a pattern are vectorable too.
         let mut vfr = ifr.clone();
         vfr.flight_plan.flight_rules = FlightRuleType::Vfr;
         interaction.mode = InteractionMode::Idle;
         interaction.menu_anchor = Some(point(px(140.), px(140.)));
         let vfr_props = context_menu_props(&interaction, &vfr, map).unwrap();
-        assert!(!vfr_props.rows.iter().any(|r| matches!(
-            r.action,
-            Some(
-                MenuAction::StartVectorHeading
-                    | MenuAction::ToggleAirborneSubmenu(_)
-                    | MenuAction::AssignAltitude(_)
-                    | MenuAction::AssignSpeed(_)
-            )
-        )));
+        assert_eq!(
+            vfr_props.rows[0].action,
+            Some(MenuAction::StartVectorHeading)
+        );
     }
 }
