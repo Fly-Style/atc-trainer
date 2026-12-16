@@ -1,4 +1,4 @@
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use atc_shared::ids::{PositionId, TrainerId};
 use atc_shared::protocol::{
@@ -7,13 +7,12 @@ use atc_shared::protocol::{
     StartSessionResponse, TrainerLoginRequest, TrainerLoginResponse,
 };
 use atc_shared::role::Role;
-use atc_shared::sector::{builtin_sector, SectorIdentity, SectorMetadata};
+use atc_shared::sector::SectorIdentity;
 use atc_shared::session::{
     ConnectionState, SessionCatalog, SessionState, SessionStatus, StudentPosition,
 };
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use axum::response::IntoResponse;
 use axum::Json;
 
 use crate::app::AppState;
@@ -267,9 +266,4 @@ pub async fn get_session(
         rec.to_state()
     };
     Ok(Json(snapshot))
-}
-
-pub async fn get_sector(Path(_sector_id): Path<String>) -> impl IntoResponse {
-    static BUILTIN: OnceLock<SectorMetadata> = OnceLock::new();
-    Json(BUILTIN.get_or_init(builtin_sector))
 }

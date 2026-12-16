@@ -25,7 +25,6 @@ pub fn build_router(config: ServerConfig) -> (Router, AppState) {
         .route("/api/v1/sessions/{session_id}/student-position", post(crate::http::create_student_position))
         .route("/api/v1/sessions/{session_id}/start", post(crate::http::start_session))
         .route("/api/v1/sessions/join-student", post(crate::http::join_student))
-        .route("/api/v1/sector/{sector_id}", get(crate::http::get_sector))
         .route("/api/v1/ws", any(crate::ws::ws_handler))
         .with_state(state.clone());
     (router, state)

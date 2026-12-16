@@ -176,28 +176,6 @@ pub struct PositionLoginProps {
     pub submitting: bool,
 }
 
-/// Orders `[ATC]` positions for the Student Position Login screen with exercise-airport
-/// stations listed first and all other sector stations after, preserving file order within
-/// each group.
-#[must_use]
-pub fn ordered_login_positions(
-    positions: &[AtcPosition],
-    airport_icao: Option<&str>,
-) -> Vec<(AtcPosition, bool)> {
-    let effective = effective_atc_positions(positions, airport_icao);
-    let mut airport_group = Vec::new();
-    let mut other_group = Vec::new();
-    for position in effective.iter() {
-        if is_airport_position(position.callsign.as_str(), airport_icao) {
-            airport_group.push((position.clone(), true));
-        } else {
-            other_group.push((position.clone(), false));
-        }
-    }
-    airport_group.extend(other_group);
-    airport_group
-}
-
 fn matches_exact_position_suffix(callsign: &str, position_type: StudentPositionType) -> bool {
     let Some((_, suffix)) = callsign.trim().rsplit_once('_') else {
         return false;

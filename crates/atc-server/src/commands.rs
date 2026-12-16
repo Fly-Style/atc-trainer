@@ -37,7 +37,7 @@ use crate::sessions::{
 };
 use crate::sim::AircraftMotion;
 
-pub async fn handle_client_event(
+pub fn handle_client_event(
     state: &AppState,
     session_id: &SessionId,
     subject: &TokenSubject,
@@ -130,26 +130,6 @@ fn handle_trainer_command(
                 format_args!("Active runway changed to {runway}"),
             );
             return Ok(());
-        }
-        TrainerCommand::SetSpeed {
-            aircraft_id,
-            target_speed_kt,
-        } => {
-            let emit = {
-                let mut rec = lock_session(arc)?;
-                let idx = flight_aircraft_index(&rec, &aircraft_id)?;
-                let physical = &mut rec.aircraft[idx].physical;
-                if physical.movement_mode == MovementMode::Airborne {
-                    physical.air_speed_kt = Some(target_speed_kt);
-                }
-                physical.ground_speed_kt = target_speed_kt;
-                prepare_aircraft_updated(&mut rec, idx)
-            };
-            emit.finish(
-                LogActor::Instructor,
-                format_args!("Set speed to {target_speed_kt} kt"),
-            );
-            Ok(())
         }
         TrainerCommand::SetPath {
             aircraft_id,
@@ -818,23 +798,6 @@ fn handle_student_command(
             };
             emit.finish(LogActor::Student, "Updated aircraft label marks");
         }
-        StudentCommand::HandoffAircraft { aircraft_id } => {
-            let emit = {
-                let mut rec = lock_session(arc)?;
-                let idx = aircraft_index(&rec, &aircraft_id)?;
-                let student = &mut rec.aircraft[idx].student;
-                if student.label_control != LabelControlState::Assumed
-                    || student.pending_transfer.is_some()
-                {
-                    return Err(AppError::BadRequest(
-                        "Handoff requires an Assumed aircraft with no pending transfer".into(),
-                    ));
-                }
-                student.label_control = LabelControlState::Transferred;
-                prepare_aircraft_updated(&mut rec, idx)
-            };
-            emit.finish(LogActor::Student, "Handed off aircraft");
-        }
         StudentCommand::AcceptTransfer { aircraft_id } => {
             let emit = {
                 let mut rec = lock_session(arc)?;
@@ -1173,14 +1136,13 @@ mod tests {
             Err(AppError::BadRequest(_))
         ));
         handle_student_command(&arc, update).unwrap();
-        handle_student_command(&arc, StudentCommand::HandoffAircraft { aircraft_id }).unwrap();
 
         let rec = arc.lock().unwrap();
         let aircraft = &rec.aircraft[0];
         assert_eq!(aircraft.physical, before);
         assert_eq!(
             aircraft.student.label_control,
-            LabelControlState::Transferred
+            LabelControlState::Assumed
         );
         assert_eq!(aircraft.student.status, StudentStatus::TaxiOut);
         assert_eq!(aircraft.student.assigned_runway.as_deref(), Some("18"));
@@ -1459,8 +1421,8 @@ mod tests {
         };
         use TrainerCommand::{
             ApproveStartup, LaunchPath, MarkClearanceReceived, MarkDepReady, MarkShutdown,
-            MoveGroundAircraft, SetGroundRoute, SetPath, SetSpeed, StartPushback,
-            StopGroundAircraft, Takeoff, TriggerGoAround,
+            MoveGroundAircraft, SetGroundRoute, SetPath, StartPushback, StopGroundAircraft,
+            Takeoff, TriggerGoAround,
         };
         let arc = sample_record(StudentPositionType::Gnd);
         let id = || AircraftId::new("ac_t");
@@ -1500,13 +1462,6 @@ mod tests {
             (StopGroundAircraft { aircraft_id: id() }, &[TaxiOut, TaxiIn]),
             (MarkDepReady { aircraft_id: id() }, &[TaxiOut]),
             (MarkShutdown { aircraft_id: id() }, &[TaxiIn]),
-            (
-                SetSpeed {
-                    aircraft_id: id(),
-                    target_speed_kt: 120.0,
-                },
-                &[Flight],
-            ),
             (
                 SetPath {
                     aircraft_id: id(),

@@ -63,8 +63,6 @@ pub struct PatternOrbitCue {
 /// Read-only 2D circuit geometry projected into the viewed airport's local metre frame.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PatternCircuitOverlay {
-    pub runway: String,
-    pub direction: PatternDirection,
     /// Ordered circuit legs: `[Upwind, Crosswind, Downwind, Base]`.
     pub segments: [PatternLegSegment; 4],
     /// Final leg from final turn point to `TDZ` (active alongside `Base` on `BASE-TO-FINAL`).
@@ -73,7 +71,6 @@ pub struct PatternCircuitOverlay {
     pub final_active: bool,
     pub extension_cue: Option<PatternExtensionCue>,
     pub orbit_cue: Option<PatternOrbitCue>,
-    pub instructor_highlighted: bool,
 }
 
 /// Finds the `TDZ` anchor matching `runway` (case-insensitive, normalized designator).
@@ -208,12 +205,9 @@ pub fn preferred_pattern_runway<'a>(
     choices.first()
 }
 
-/// Returns whether the viewed airport/session has any resolvable VFR traffic pattern geometry.
+/// Returns whether the viewed airport has any resolvable VFR traffic pattern geometry.
 #[must_use]
-pub fn airport_has_traffic_patterns(
-    airport: &Airport,
-    _session_published: Option<&[TrafficPatternDefinition]>,
-) -> bool {
+pub fn airport_has_traffic_patterns(airport: &Airport) -> bool {
     airport.anchors.as_ref().is_ok_and(|anchors| {
         anchors.iter().any(|anchor| {
             supports_runway_landing(anchor) && runway_designator(&anchor.id).is_some()
@@ -433,15 +427,12 @@ fn project_circuit(
     });
 
     PatternCircuitOverlay {
-        runway: geometry.runway.clone(),
-        direction: geometry.direction,
         segments,
         final_start: final_turn,
         final_end: tdz,
         final_active: active_leg == Some(PatternLeg::BaseToFinal),
         extension_cue,
         orbit_cue,
-        instructor_highlighted: active_aircraft.is_some(),
     }
 }
 
@@ -507,7 +498,6 @@ pub const fn pattern_leg_short_label(leg: PatternLeg) -> &'static str {
 /// Eligibility summary for tactical VFR pattern commands on an aircraft.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct PatternManeuverEligibility {
-    pub in_pattern: bool,
     pub can_extend_upwind: bool,
     pub can_extend_downwind: bool,
     pub can_orbit_left: bool,
@@ -528,7 +518,6 @@ pub fn pattern_maneuver_eligibility(
     let airborne = physical.ground_state == GroundState::Flight;
     let established = airborne && pat.joining_via.is_none() && !pat.overhead_joining;
     PatternManeuverEligibility {
-        in_pattern: true,
         can_extend_upwind: established
             && pat.leg == PatternLeg::Upwind
             && pat.maneuver == PatternManeuver::Normal,
@@ -1005,9 +994,13 @@ mod tests {
         let student_overlays = build_pattern_overlay(&airport, None, Some("36R"), None);
         assert_eq!(student_overlays.len(), 1);
         let chart = &student_overlays[0];
-        assert_eq!(chart.runway, "36L");
-        assert_eq!(chart.direction, PatternDirection::Left);
-        assert!(!chart.instructor_highlighted);
+        let tdz_36l = find_tdz_anchor_for_runway(airport.anchors.as_deref().unwrap(), "36L")
+            .unwrap();
+        let expected_tdz = airport.project_geo(tdz_36l.lat_deg, tdz_36l.lon_deg);
+        assert!((chart.final_end[0] - expected_tdz[0]).abs() < 1.0);
+        assert!((chart.final_end[1] - expected_tdz[1]).abs() < 1.0);
+        // Left-hand circuit for north-pointing runway 36L places downwind west of TDZ.
+        assert!(chart.segments[2].start[0] < chart.final_end[0]);
         assert!(chart.segments.iter().all(|seg| !seg.active));
         assert!(!chart.final_active);
         assert!(chart.extension_cue.is_none());
@@ -1026,7 +1019,6 @@ mod tests {
         let inst_overlays = build_pattern_overlay(&airport, None, Some("36R"), Some(&ext_dw));
         assert_eq!(inst_overlays.len(), 1);
         let active = &inst_overlays[0];
-        assert!(active.instructor_highlighted);
         assert!(active.segments[2].active);
         assert!(!active.segments[0].active);
         assert!(!active.final_active);

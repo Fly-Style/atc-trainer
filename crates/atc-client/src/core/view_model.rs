@@ -481,8 +481,7 @@ impl<'a> WorkspaceViewModel<'a> {
             .map_or(
                 (None, None, AirspacePaint::default(), Vec::new()),
                 |((_, sector), airport)| {
-                    let has_patterns =
-                        airport_has_traffic_patterns(airport, session_patterns);
+                    let has_patterns = airport_has_traffic_patterns(airport);
                     let (button, popover) = airspace_menu_props(
                         sector,
                         airport,

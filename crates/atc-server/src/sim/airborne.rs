@@ -93,11 +93,6 @@ impl AirborneMotion {
     }
 
     #[must_use]
-    pub const fn performance(&self) -> AircraftPerformance {
-        self.performance
-    }
-
-    #[must_use]
     pub const fn target(&self) -> AirborneTarget {
         self.target
     }
@@ -105,18 +100,6 @@ impl AirborneMotion {
     #[must_use]
     pub const fn speed_override_kt(&self) -> Option<f64> {
         self.speed_override_kt
-    }
-
-    pub fn set_target(&mut self, target: AirborneTarget) {
-        self.target = target;
-        self.speed_override_kt = Some(target.speed_kt);
-        self.orbit = None;
-    }
-
-    pub fn set_heading(&mut self, heading_deg: f64, turn_direction: TurnDirection) {
-        self.target.heading_deg = heading_deg;
-        self.target.turn_direction = turn_direction;
-        self.orbit = None;
     }
 
     pub fn set_orbit(&mut self, direction: TurnDirection) {

@@ -226,10 +226,6 @@ pub enum TrainerCommand {
     SetActiveRunway {
         runway: String,
     },
-    SetSpeed {
-        aircraft_id: AircraftId,
-        target_speed_kt: f32,
-    },
     SetPath {
         aircraft_id: AircraftId,
         path: FlightPath,
@@ -381,9 +377,6 @@ pub enum StudentCommand {
     UpdateAircraft {
         aircraft_id: AircraftId,
         changes: StudentAircraftChanges,
-    },
-    HandoffAircraft {
-        aircraft_id: AircraftId,
     },
     AcceptTransfer {
         aircraft_id: AircraftId,
