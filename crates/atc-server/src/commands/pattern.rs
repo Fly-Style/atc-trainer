@@ -1,16 +1,27 @@
-use atc_shared::aircraft::RunwayClearance;
+use std::borrow::Cow;
+
+use atc_shared::aircraft::{aviation_heading, AirborneTargets};
 use atc_shared::pattern::{
-    PatternDeparture, PatternDirection, PatternJoinMode, PatternLeg, PatternManeuver,
-    TrafficPatternGeometry, DEFAULT_PATTERN_HEIGHT_FT,
+    PatternDeparture, PatternDirection, PatternJoinMode, PatternLeg, TrafficPatternGeometry,
+    DEFAULT_PATTERN_HEIGHT_FT,
 };
 use atc_shared::performance::AircraftPerformance;
 use atc_shared::rules;
-use atc_shared::{GroundState, VfrReportingPoint};
+use atc_shared::VfrReportingPoint;
 
 use crate::error::AppError;
 use crate::sessions::SessionRecord;
-use crate::sim::pattern::{orbit_maneuver, DirectToPoint, TrafficPatternMotion};
-use crate::sim::{AirborneMotion, AirborneTarget, TurnDirection};
+use crate::sim::pattern::{DirectToPoint, TrafficPatternMotion};
+use crate::sim::{AirborneMotion, AirborneTarget, AircraftMotion, MotionStart, TurnDirection};
+
+use super::runway::takeoff_clearance;
+
+pub(super) const fn pattern_direction_word(direction: PatternDirection) -> &'static str {
+    match direction {
+        PatternDirection::Left => "left",
+        PatternDirection::Right => "right",
+    }
+}
 
 fn bad_request(message: impl Into<String>) -> AppError {
     AppError::BadRequest(message.into())
@@ -37,7 +48,7 @@ fn resolve_geometry(
 ) -> Result<TrafficPatternGeometry, AppError> {
     TrafficPatternGeometry::resolve_from_catalog(
         &rec.runways,
-        &rec.traffic_patterns,
+        &rec.catalog.traffic_patterns,
         runway,
         direction,
     )
@@ -53,31 +64,20 @@ pub(super) fn takeoff_into_pattern(
     rec: &mut SessionRecord,
     idx: usize,
     direction: Option<PatternDirection>,
-) -> Result<(String, PatternDirection), AppError> {
-    let grant = rules::takeoff_into_pattern(&rec.aircraft[idx], &rec.runways)?;
-    let runway = grant.runway.to_string();
-    let geometry = resolve_geometry(rec, &runway, direction)?;
-    let resolved_direction = geometry.direction;
-    let performance = AircraftPerformance::for_model(rec.aircraft[idx].model());
-
-    let aircraft = &mut rec.aircraft[idx];
-    let p = &mut aircraft.physical;
-    p.active_ground_route.clear();
-    p.draft_ground_route.clear();
-    p.active_ground_leg_speed_kt = None;
-    p.auto_stopped_for_occupancy = false;
-    p.ground_state = GroundState::DepReady;
-    p.runway_clearance = Some(RunwayClearance::Takeoff {
-        runway: geometry.runway.clone(),
-    });
-    let motion = TrafficPatternMotion::start_takeoff(p, performance, geometry);
-    aircraft.draft_path = None;
-    aircraft.active_path = None;
-    rec.motions
-        .entry(aircraft.aircraft_id.clone())
-        .or_default()
-        .start_traffic_pattern(motion);
-    Ok((runway, resolved_direction))
+) -> Result<Cow<'static, str>, AppError> {
+    if !rec.aircraft[idx].can_fly_traffic_pattern() {
+        return Err(rules::Refusal::PatternRequiresLightVfr.into());
+    }
+    let clearance = takeoff_clearance(rec, idx)?;
+    let geometry = resolve_geometry(rec, &clearance.runway, direction)?;
+    let resolved_dir = geometry.direction;
+    let runway = clearance.runway;
+    let motion = TrafficPatternMotion::new_takeoff(clearance.performance, geometry);
+    rec.start_motion(idx, MotionStart::TrafficPattern(motion));
+    Ok(Cow::Owned(format!(
+        "Cleared for takeoff into {} pattern RWY {runway}",
+        pattern_direction_word(resolved_dir)
+    )))
 }
 
 /// Join a runway's VFR traffic pattern while airborne.
@@ -87,68 +87,80 @@ pub(super) fn join_traffic_pattern(
     runway: &str,
     direction: Option<PatternDirection>,
     join: PatternJoinMode,
-) -> Result<(String, PatternDirection), AppError> {
+) -> Result<Cow<'static, str>, AppError> {
     if !rec.aircraft[idx].can_fly_traffic_pattern() {
         return Err(rules::Refusal::PatternRequiresLightVfr.into());
     }
     let geometry = resolve_geometry(rec, runway, direction)?;
     rules::join_pattern(&rec.aircraft[idx], &join, &geometry)?;
-    let resolved_runway = geometry.runway.clone();
-    let resolved_direction = geometry.direction;
+    let resolved_rwy = geometry.runway.clone();
+    let resolved_dir = geometry.direction;
     let performance = AircraftPerformance::for_model(rec.aircraft[idx].model());
+    let current_alt_ft = rec.aircraft[idx].physical.altitude_ft;
 
     let motion = match join {
-        PatternJoinMode::Direct { leg } => TrafficPatternMotion::join_direct(
-            &mut rec.aircraft[idx].physical,
-            performance,
-            geometry,
-            leg,
-        ),
-        PatternJoinMode::Overhead => TrafficPatternMotion::join_overhead(
-            &mut rec.aircraft[idx].physical,
-            performance,
-            geometry,
-        ),
+        PatternJoinMode::Direct { leg } => {
+            TrafficPatternMotion::join_direct(performance, geometry, leg)
+        }
+        PatternJoinMode::Overhead => TrafficPatternMotion::join_overhead(performance, geometry),
         PatternJoinMode::ViaVfrPoint {
             point_name,
             target_leg,
         } => {
-            let point = find_vfr_point(&rec.vfr_points, &point_name)?.clone();
+            let point = find_vfr_point(&rec.catalog.vfr_points, &point_name)?;
             TrafficPatternMotion::join_via_vfr_point(
-                &mut rec.aircraft[idx].physical,
                 performance,
                 geometry,
-                &point,
+                point,
+                current_alt_ft,
                 target_leg,
             )
         }
     };
-    let aircraft = &mut rec.aircraft[idx];
-    aircraft.draft_path = None;
-    aircraft.active_path = None;
-    rec.motions
-        .entry(aircraft.aircraft_id.clone())
-        .or_default()
-        .start_traffic_pattern(motion);
-    Ok((resolved_runway, resolved_direction))
+    rec.start_motion(idx, MotionStart::TrafficPattern(motion));
+    Ok(Cow::Owned(format!(
+        "Instructed to join {} pattern RWY {resolved_rwy}",
+        pattern_direction_word(resolved_dir)
+    )))
 }
 
 /// Continue flying the upwind course while on `UPWIND` in normal sequencing.
-pub(super) fn extend_upwind(rec: &mut SessionRecord, idx: usize) -> Result<(), AppError> {
-    rules::extend_pattern(&rec.aircraft[idx].physical, PatternLeg::Upwind)?;
-    if let Some(tp) = rec.aircraft[idx].physical.traffic_pattern.as_mut() {
-        tp.maneuver = PatternManeuver::ExtendedUpwind;
-    }
-    Ok(())
+pub(super) fn extend_upwind(
+    rec: &mut SessionRecord,
+    idx: usize,
+) -> Result<Cow<'static, str>, AppError> {
+    extend_leg(rec, idx, PatternLeg::Upwind, "Instructed to extend upwind")
 }
 
 /// Continue flying the downwind course while on `DOWNWIND` in normal sequencing.
-pub(super) fn extend_downwind(rec: &mut SessionRecord, idx: usize) -> Result<(), AppError> {
-    rules::extend_pattern(&rec.aircraft[idx].physical, PatternLeg::Downwind)?;
-    if let Some(tp) = rec.aircraft[idx].physical.traffic_pattern.as_mut() {
-        tp.maneuver = PatternManeuver::ExtendedDownwind;
+pub(super) fn extend_downwind(
+    rec: &mut SessionRecord,
+    idx: usize,
+) -> Result<Cow<'static, str>, AppError> {
+    extend_leg(
+        rec,
+        idx,
+        PatternLeg::Downwind,
+        "Instructed to extend downwind",
+    )
+}
+
+fn extend_leg(
+    rec: &mut SessionRecord,
+    idx: usize,
+    leg: PatternLeg,
+    log_text: &'static str,
+) -> Result<Cow<'static, str>, AppError> {
+    rules::extend_pattern(&rec.aircraft[idx].physical, leg)?;
+    let aircraft_id = rec.aircraft[idx].aircraft_id.clone();
+    if let Some(pattern) = rec
+        .motions
+        .get_mut(&aircraft_id)
+        .and_then(AircraftMotion::traffic_pattern_mut)
+    {
+        pattern.extend(&mut rec.aircraft[idx].physical, leg);
     }
-    Ok(())
+    Ok(Cow::Borrowed(log_text))
 }
 
 /// Start continuous 360° left or right orbits on any active pattern leg (or while freely airborne).
@@ -156,42 +168,43 @@ pub(super) fn orbit_pattern(
     rec: &mut SessionRecord,
     idx: usize,
     direction: PatternDirection,
-) -> Result<(), AppError> {
+) -> Result<Cow<'static, str>, AppError> {
     rules::orbit_pattern(&rec.aircraft[idx], direction)?;
     if rec.aircraft[idx].physical.traffic_pattern.is_none() {
         return super::airborne::orbit(rec, idx, direction);
     }
-    let aircraft = &mut rec.aircraft[idx];
-    if let Some(tp) = aircraft.physical.traffic_pattern.as_mut() {
-        tp.maneuver = orbit_maneuver(direction);
+    let aircraft_id = rec.aircraft[idx].aircraft_id.clone();
+    if let Some(pattern) = rec
+        .motions
+        .get_mut(&aircraft_id)
+        .and_then(AircraftMotion::traffic_pattern_mut)
+    {
+        pattern.orbit(&mut rec.aircraft[idx].physical, direction);
     }
-    if matches!(
-        aircraft.physical.runway_clearance,
-        Some(RunwayClearance::Landing { .. })
-    ) {
-        aircraft.physical.runway_clearance = None;
-    }
-    Ok(())
+    Ok(Cow::Owned(format!(
+        "Instructed to make {} orbit",
+        pattern_direction_word(direction)
+    )))
 }
 
 /// Resume normal pattern sequencing from an orbit, extended upwind, or extended downwind.
-pub(super) fn resume_pattern(rec: &mut SessionRecord, idx: usize) -> Result<PatternLeg, AppError> {
+pub(super) fn resume_pattern(
+    rec: &mut SessionRecord,
+    idx: usize,
+) -> Result<Cow<'static, str>, AppError> {
     let next_leg = rules::resume_pattern(&rec.aircraft[idx].physical)?;
-    let aircraft = &mut rec.aircraft[idx];
-    if let Some(tp) = aircraft.physical.traffic_pattern.as_mut() {
-        tp.maneuver = PatternManeuver::Normal;
-        tp.leg = next_leg;
+    let aircraft_id = rec.aircraft[idx].aircraft_id.clone();
+    if let Some(pattern) = rec
+        .motions
+        .get_mut(&aircraft_id)
+        .and_then(AircraftMotion::traffic_pattern_mut)
+    {
+        pattern.resume(&mut rec.aircraft[idx].physical, next_leg);
     }
-    if next_leg == PatternLeg::BaseToFinal {
-        if let Some(pattern) = rec
-            .motions
-            .get_mut(&aircraft.aircraft_id)
-            .and_then(crate::sim::AircraftMotion::traffic_pattern_mut)
-        {
-            pattern.reset_final_capture();
-        }
-    }
-    Ok(next_leg)
+    Ok(Cow::Owned(format!(
+        "Instructed to resume traffic pattern ({})",
+        next_leg.label()
+    )))
 }
 
 /// Exit the active VFR traffic pattern on a commanded heading or toward a VFR reporting point.
@@ -199,62 +212,68 @@ pub(super) fn depart_traffic_pattern(
     rec: &mut SessionRecord,
     idx: usize,
     departure: PatternDeparture,
-) -> Result<String, AppError> {
+) -> Result<Cow<'static, str>, AppError> {
     rules::depart_pattern(&rec.aircraft[idx].physical, &departure)?;
     let performance = AircraftPerformance::for_model(rec.aircraft[idx].model());
 
-    match departure {
+    let detail = match departure {
         PatternDeparture::Heading { heading_deg } => {
             let normalized = f64::from(heading_deg).rem_euclid(360.0);
-            let aircraft = &mut rec.aircraft[idx];
-            let target_alt =
-                f64::from(aircraft.physical.altitude_ft).max(f64::from(DEFAULT_PATTERN_HEIGHT_FT));
-            aircraft.physical.traffic_pattern = None;
-            aircraft.physical.runway_clearance = None;
-            aircraft.draft_path = None;
-            aircraft.active_path = None;
-            rec.motions
-                .entry(aircraft.aircraft_id.clone())
-                .or_default()
-                .set_airborne(AirborneMotion::new(
-                    performance,
-                    AirborneTarget {
-                        speed_kt: performance.cruise_kt,
-                        altitude_ft: target_alt,
-                        heading_deg: normalized,
+            let target_alt = f64::from(rec.aircraft[idx].physical.altitude_ft)
+                .max(f64::from(DEFAULT_PATTERN_HEIGHT_FT));
+            let heading_u16 = aviation_heading(normalized);
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "pattern departure altitude is bounded well within i32"
+            )]
+            let target_alt_i32 = target_alt.round() as i32;
+            let motion = AirborneMotion::new(
+                performance,
+                AirborneTarget {
+                    speed_kt: performance.cruise_kt,
+                    altitude_ft: target_alt,
+                    heading_deg: normalized,
+                    turn_direction: TurnDirection::Shortest,
+                },
+            );
+            rec.start_motion(
+                idx,
+                MotionStart::Airborne {
+                    motion,
+                    targets: Some(AirborneTargets {
+                        heading_deg: Some(heading_u16),
                         turn_direction: TurnDirection::Shortest,
-                    },
-                ));
-            Ok(format!(
-                "heading {:03}",
-                atc_shared::aircraft::aviation_heading(normalized)
-            ))
+                        altitude_ft: Some(target_alt_i32),
+                        speed_kt: None,
+                    }),
+                    runway_clearance: None,
+                },
+            );
+            format!("heading {heading_u16:03}")
         }
         PatternDeparture::ViaVfrPoint { point_name } => {
-            let point = find_vfr_point(&rec.vfr_points, &point_name)?;
+            let point = find_vfr_point(&rec.catalog.vfr_points, &point_name)?;
             let name = point.name.clone();
             let lat_deg = point.lat_deg;
             let lon_deg = point.lon_deg;
             let target_alt = point
                 .altitude_ft
                 .map_or(f64::from(DEFAULT_PATTERN_HEIGHT_FT), f64::from);
-            let aircraft = &mut rec.aircraft[idx];
-            aircraft.physical.traffic_pattern = None;
-            aircraft.physical.runway_clearance = None;
-            aircraft.draft_path = None;
-            aircraft.active_path = None;
-            rec.motions
-                .entry(aircraft.aircraft_id.clone())
-                .or_default()
-                .start_direct_to(DirectToPoint::new(
+            rec.start_motion(
+                idx,
+                MotionStart::DirectTo(DirectToPoint::new(
                     performance,
                     lat_deg,
                     lon_deg,
                     target_alt,
-                ));
-            Ok(format!("via {name}"))
+                )),
+            );
+            format!("via {name}")
         }
-    }
+    };
+    Ok(Cow::Owned(format!(
+        "Instructed to depart traffic pattern ({detail})"
+    )))
 }
 
 #[cfg(test)]
@@ -327,7 +346,7 @@ mod tests {
                 anchor("RWY-18R-TORA", TORA_18R, &[Taxi, Tora]),
                 anchor("EXIT-W", (50.335, 30.885), &[Taxi]),
             ]);
-            rec.traffic_patterns = vec![
+            rec.catalog.traffic_patterns = vec![
                 TrafficPatternDefinition {
                     runway: RWY_36L.into(),
                     direction: PatternDirection::Left,
@@ -345,7 +364,7 @@ mod tests {
                     base_extension_nm: DEFAULT_BASE_EXTENSION_NM,
                 },
             ];
-            rec.vfr_points = vec![
+            rec.catalog.vfr_points = vec![
                 VfrReportingPoint {
                     name: VFR_BRAVO_NAME.into(),
                     lat_deg: VFR_BRAVO.0,
@@ -425,7 +444,12 @@ mod tests {
             let student = arc.lock().unwrap().aircraft[0].student.clone();
             let geom = {
                 let rec = arc.lock().unwrap();
-                TrafficPatternGeometry::resolve(&rec.anchors, &rec.traffic_patterns, runway, None)
+                TrafficPatternGeometry::resolve(
+                    &rec.catalog.anchors,
+                    &rec.catalog.traffic_patterns,
+                    runway,
+                    None,
+                )
                     .unwrap()
             };
             assert_eq!(geom.direction, expected_dir);
@@ -692,7 +716,12 @@ mod tests {
         let arc = ukbb_c172_session(TORA_36L, 3.0, GroundState::DepReady, 0.0);
         let geom = {
             let rec = arc.lock().unwrap();
-            TrafficPatternGeometry::resolve(&rec.anchors, &rec.traffic_patterns, RWY_36L, None)
+            TrafficPatternGeometry::resolve(
+                &rec.catalog.anchors,
+                &rec.catalog.traffic_patterns,
+                RWY_36L,
+                None,
+            )
                 .unwrap()
         };
         send(
@@ -964,7 +993,13 @@ mod tests {
 
     fn geometry_36l(arc: &Arc<Mutex<SessionRecord>>) -> TrafficPatternGeometry {
         let rec = arc.lock().unwrap();
-        TrafficPatternGeometry::resolve(&rec.anchors, &rec.traffic_patterns, RWY_36L, None).unwrap()
+        TrafficPatternGeometry::resolve(
+            &rec.catalog.anchors,
+            &rec.catalog.traffic_patterns,
+            RWY_36L,
+            None,
+        )
+        .unwrap()
     }
 
     fn heading_error_deg(heading_deg: f32, course_deg: f64) -> f64 {
@@ -999,7 +1034,7 @@ mod tests {
     #[test]
     fn published_ukbb_pattern_altitude_flies_1000_ft_height_and_touch_and_go_touches_down() {
         let arc = ukbb_c172_session(TORA_36L, 3.0, GroundState::DepReady, 0.0);
-        for definition in &mut arc.lock().unwrap().traffic_patterns {
+        for definition in &mut arc.lock().unwrap().catalog.traffic_patterns {
             definition.pattern_altitude_ft = 1_500.0;
         }
         send(
@@ -1134,7 +1169,7 @@ mod tests {
     #[test]
     fn vfr_point_join_does_not_climb_to_the_published_point_altitude() {
         let arc = ukbb_c172_session((50.335, 30.760), 90.0, GroundState::Flight, 2_000.0);
-        arc.lock().unwrap().vfr_points[0].altitude_ft = Some(3_000);
+        arc.lock().unwrap().catalog.vfr_points[0].altitude_ft = Some(3_000);
         send(
             &arc,
             TrainerCommand::JoinTrafficPattern {
@@ -1165,7 +1200,12 @@ mod tests {
         let arc = ukbb_c172_session(TORA_36L, 3.0, GroundState::DepReady, 0.0);
         let geom = {
             let rec = arc.lock().unwrap();
-            TrafficPatternGeometry::resolve(&rec.anchors, &rec.traffic_patterns, RWY_36L, None)
+            TrafficPatternGeometry::resolve(
+                &rec.catalog.anchors,
+                &rec.catalog.traffic_patterns,
+                RWY_36L,
+                None,
+            )
                 .unwrap()
         };
         send(
@@ -1303,11 +1343,11 @@ mod tests {
     }
 
     #[test]
-    fn vfr_depart_via_point_then_assign_altitude_characterizes_stale_heading_bug_b1() {
-        // Bug B1 characterization test (#142 / J01):
+    fn vfr_depart_via_point_then_assign_altitude_preserves_departure_track_without_stale_heading() {
+        // Bug B1 regression test (#146):
         // Assign heading 090 -> join VFR pattern -> depart via BRAVO (~272° west) -> assign altitude only.
-        // Pattern join/depart currently leave `airborne_targets.heading_deg = Some(90)` intact,
-        // so assigning altitude afterwards pulls the aircraft back toward 090° and exposes stale TGT 090°.
+        // Pattern join/depart clear stale `airborne_targets`, so assigning altitude keeps the
+        // aircraft tracking west toward BRAVO with `heading_deg: None` and climbs to 2,500 ft.
         let arc = ukbb_c172_session((50.345, 30.895), 360.0, GroundState::Flight, 1_500.0);
 
         send(
@@ -1337,6 +1377,7 @@ mod tests {
         )
         .unwrap();
         assert!(physical(&arc).traffic_pattern.is_some());
+        assert_eq!(physical(&arc).airborne_targets, None);
 
         send(
             &arc,
@@ -1348,6 +1389,7 @@ mod tests {
             },
         )
         .unwrap();
+        assert_eq!(physical(&arc).airborne_targets, None);
         for _ in 0..40 {
             tick(&arc);
         }
@@ -1365,24 +1407,165 @@ mod tests {
             },
         )
         .unwrap();
-
-        // TODO(#146): once begin() clears airborne_targets on pattern join/depart, flip these
-        // assertions so `heading_deg` target is `None` (no stale `TGT 090°`) and the aircraft
-        // maintains its westerly departure track instead of turning back toward 090°.
         assert_eq!(
             physical(&arc).airborne_targets.and_then(|t| t.heading_deg),
-            Some(90),
-            "current Bug B1 behavior: stale heading target 090 survives pattern join/depart"
+            None,
+            "stale heading target 090 must not survive pattern join/depart"
         );
+        assert_eq!(
+            physical(&arc).airborne_targets.and_then(|t| t.altitude_ft),
+            Some(2_500)
+        );
+
         for _ in 0..80 {
             tick(&arc);
         }
-        let after_alt_heading = physical(&arc).heading_deg;
-        let diff_to_090 = ((after_alt_heading - 90.0 + 540.0).rem_euclid(360.0) - 180.0).abs();
+        let after = physical(&arc);
         assert!(
-            diff_to_090 < 15.0,
-            "current Bug B1 behavior: aircraft reverted toward stale 090° (got {after_alt_heading:.1}°)"
+            (220.0..=300.0).contains(&after.heading_deg),
+            "aircraft must stay on westerly departure track instead of turning back to 090° (got {:.1}°)",
+            after.heading_deg
         );
+        assert!(
+            after.altitude_ft > 2_000.0,
+            "aircraft should climb toward assigned 2,500 ft (got {:.0} ft)",
+            after.altitude_ft
+        );
+    }
+
+    #[test]
+    fn direct_to_vfr_departure_keeps_lateral_nav_on_altitude_and_speed_assignments() {
+        let arc = ukbb_c172_session((50.335, 30.895), 360.0, GroundState::Flight, 1_000.0);
+        send(
+            &arc,
+            TrainerCommand::JoinTrafficPattern {
+                aircraft_id: id(),
+                runway: RWY_36L.into(),
+                direction: Some(PatternDirection::Left),
+                join: PatternJoinMode::Direct {
+                    leg: PatternLeg::Downwind,
+                },
+            },
+        )
+        .unwrap();
+        send(
+            &arc,
+            TrainerCommand::DepartTrafficPattern {
+                aircraft_id: id(),
+                departure: PatternDeparture::ViaVfrPoint {
+                    point_name: "ALPHA".into(),
+                },
+            },
+        )
+        .unwrap();
+
+        // Issue altitude and speed clearances while still turning toward ALPHA (~315°).
+        send(
+            &arc,
+            TrainerCommand::AssignAltitude {
+                aircraft_id: id(),
+                altitude_ft: 2_200,
+            },
+        )
+        .unwrap();
+        send(
+            &arc,
+            TrainerCommand::AssignSpeed {
+                aircraft_id: id(),
+                speed_kt: Some(95),
+            },
+        )
+        .unwrap();
+        assert!(
+            arc.lock()
+                .unwrap()
+                .motions
+                .get(&id())
+                .and_then(crate::sim::AircraftMotion::direct_to)
+                .is_some(),
+            "altitude/speed overrides must keep DirectToPoint active"
+        );
+
+        let start_dist = distance_m((physical(&arc).lat_deg, physical(&arc).lon_deg), VFR_ALPHA);
+        for _ in 0..45 {
+            tick(&arc);
+        }
+        let later = physical(&arc);
+        let later_dist = distance_m((later.lat_deg, later.lon_deg), VFR_ALPHA);
+        assert!(later_dist < start_dist - 1_000.0);
+        assert!((f64::from(later.ground_speed_kt) - 95.0).abs() < 1.0);
+        assert!(later.altitude_ft > 1_400.0);
+
+        // An explicit heading assignment takes lateral control while preserving altitude & speed.
+        send(
+            &arc,
+            TrainerCommand::AssignHeading {
+                aircraft_id: id(),
+                heading_deg: 180,
+                turn_direction: TurnDirection::Shortest,
+            },
+        )
+        .unwrap();
+        assert!(
+            arc.lock()
+                .unwrap()
+                .motions
+                .get(&id())
+                .and_then(crate::sim::AircraftMotion::airborne)
+                .is_some()
+        );
+        assert_eq!(
+            physical(&arc).airborne_targets.and_then(|t| t.altitude_ft),
+            Some(2_200)
+        );
+        assert_eq!(
+            physical(&arc).airborne_targets.and_then(|t| t.speed_kt),
+            Some(95)
+        );
+    }
+
+    #[test]
+    fn launch_path_clears_active_traffic_pattern_and_airborne_targets() {
+        let arc = ukbb_c172_session((50.335, 30.848), 180.0, GroundState::Flight, 1_000.0);
+        send(
+            &arc,
+            TrainerCommand::JoinTrafficPattern {
+                aircraft_id: id(),
+                runway: RWY_36L.into(),
+                direction: Some(PatternDirection::Left),
+                join: PatternJoinMode::Direct {
+                    leg: PatternLeg::Downwind,
+                },
+            },
+        )
+        .unwrap();
+        assert!(physical(&arc).traffic_pattern.is_some());
+
+        let path = atc_shared::aircraft::FlightPath {
+            points: vec![atc_shared::aircraft::PathPoint {
+                seq: 1,
+                lat_deg: 50.36,
+                lon_deg: 30.86,
+                target_speed_kt: 110.0,
+                target_altitude: atc_shared::aircraft::TargetAltitude::MslFt { value_ft: 2_000 },
+            }],
+            launched: false,
+        };
+        send(
+            &arc,
+            TrainerCommand::SetPath {
+                aircraft_id: id(),
+                path,
+            },
+        )
+        .unwrap();
+        send(&arc, TrainerCommand::LaunchPath { aircraft_id: id() }).unwrap();
+
+        let p = physical(&arc);
+        assert_eq!(p.traffic_pattern, None);
+        assert_eq!(p.airborne_targets, None);
+        assert_eq!(p.runway_clearance, None);
+        assert!(arc.lock().unwrap().aircraft[0].active_path.is_some());
     }
 
     #[test]

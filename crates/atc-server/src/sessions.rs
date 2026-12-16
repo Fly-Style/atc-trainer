@@ -1,63 +1,66 @@
+mod catalog;
+
 use std::borrow::Borrow;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::hash::Hash;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 
-use atc_shared::aircraft::AircraftState;
+use atc_shared::aircraft::{AircraftState, MovementMode};
+use atc_shared::ground::AnchorCapability;
+#[cfg(test)]
 use atc_shared::ground::GroundAnchor;
 use atc_shared::ids::{
-    AircraftId, AtcCallsign, SectorId, SessionHash, SessionId, TrainerId,
+    AircraftId, AtcCallsign, PositionId, SectorId, SessionHash, SessionId, TrainerId,
 };
-use atc_shared::pattern::{TrafficPatternDefinition, VfrReportingPoint};
-use atc_shared::protocol::{ServerEvent, SessionUpdatedPayload};
+use atc_shared::protocol::{
+    AircraftEventPayload, AircraftRemovedPayload, ServerEvent, SessionUpdatedPayload,
+};
+use atc_shared::role::StudentPositionType;
 use atc_shared::runway::RunwayCatalog;
-use atc_shared::scenario::{ResolvedScenario, ScenarioFile};
+use atc_shared::scenario::ResolvedScenario;
 use atc_shared::sector::{SectorIdentity, BUILTIN_SECTOR_ID, BUILTIN_SECTOR_NAME};
 use atc_shared::session::{
-    fallback_atc_positions, AtcPosition, ConnectionState, SessionCatalog, SessionState,
-    SessionStatus, SessionSummary, StudentPosition, TrainerInfo, DEFAULT_TRANSITION_ALTITUDE_FT,
-};
-use atc_shared::validation::{
-    is_valid_atc_callsign, is_valid_atc_frequency, is_valid_coordinates, is_valid_squawk,
+    ConnectionState, SessionCatalog, SessionState, SessionStatus, SessionSummary, StudentPosition,
+    TrainerInfo, DEFAULT_TRANSITION_ALTITUDE_FT,
 };
 use rand::distr::{Alphanumeric, SampleString};
 use time::OffsetDateTime;
 use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
 
+use crate::auth::TokenSubject;
 use crate::config::ServerConfig;
 use crate::error::AppError;
 use crate::logging::{SessionLog, SessionStartLog};
-use crate::scenario::resolve_standalone_scenario;
-use crate::sim::{spawn_session_loop, AircraftMotion};
+use crate::sim::ground::{anchor_with, taxi_route};
+use crate::sim::{begin, spawn_session_loop, AircraftMotion, MotionStart};
+
+pub(crate) use catalog::SessionSeed;
 
 /// Capacity for per-session broadcast channels (v1 = 2 trainers + 1 student).
 const BROADCAST_CAPACITY: usize = 64;
 
 pub struct SessionRecord {
-    pub anchors: Vec<GroundAnchor>,
-    pub runways: RunwayCatalog,
-    pub traffic_patterns: Vec<TrafficPatternDefinition>,
-    pub vfr_points: Vec<VfrReportingPoint>,
-    pub motions: HashMap<AircraftId, AircraftMotion>,
+    pub(crate) catalog: SessionCatalog,
+    pub(crate) runways: RunwayCatalog,
+    pub(crate) motions: HashMap<AircraftId, AircraftMotion>,
     pub session_id: SessionId,
-    pub session_hash: SessionHash,
-    pub name: String,
+    pub(crate) session_hash: SessionHash,
+    pub(crate) name: String,
     pub status: SessionStatus,
-    pub sector_id: SectorId,
-    pub sector_name: String,
-    pub airport_icao: Option<String>,
-    pub atc_positions: Vec<AtcPosition>,
-    pub emulated_neighbors: Vec<AtcCallsign>,
-    pub student_position: Option<StudentPosition>,
-    pub trainers: Vec<TrainerInfo>,
+    pub(crate) sector_id: SectorId,
+    pub(crate) sector_name: String,
+    pub(crate) airport_icao: Option<String>,
+    pub(crate) emulated_neighbors: Vec<AtcCallsign>,
+    pub(crate) student_position: Option<StudentPosition>,
+    pub(crate) trainers: Vec<TrainerInfo>,
     pub aircraft: Vec<AircraftState>,
-    pub active_runway: String,
-    pub metar: String,
-    pub transition_altitude_ft: i32,
-    pub revision: u64,
-    pub broadcaster: broadcast::Sender<Arc<ServerEvent>>,
-    pub log: Arc<SessionLog>,
+    pub(crate) active_runway: String,
+    pub(crate) metar: String,
+    pub(crate) transition_altitude_ft: i32,
+    pub(crate) revision: u64,
+    pub(crate) broadcaster: broadcast::Sender<Arc<ServerEvent>>,
+    pub(crate) log: Arc<SessionLog>,
     pub(crate) sim_task: Option<JoinHandle<()>>,
     pub(crate) events: SessionEvents,
     pub(crate) position_track_elapsed_secs: f64,
@@ -82,7 +85,104 @@ impl SessionRecord {
     #[cfg(test)]
     pub fn set_anchors(&mut self, anchors: Vec<GroundAnchor>) {
         self.runways = RunwayCatalog::from_anchors(&anchors);
-        self.anchors = anchors;
+        self.catalog.anchors = anchors;
+    }
+
+    /// Advance the session's monotonic revision counter and return the new value.
+    pub(crate) fn next_revision(&mut self) -> u64 {
+        self.revision = self.revision.saturating_add(1);
+        self.revision
+    }
+
+    /// Start a new motion for `self.aircraft[idx]`, clearing all prior mode-owned fields first.
+    pub(crate) fn start_motion(&mut self, idx: usize, start: MotionStart) {
+        let aircraft = &mut self.aircraft[idx];
+        let motion = begin(aircraft, start);
+        self.motions.insert(aircraft.aircraft_id.clone(), motion);
+    }
+
+    /// Open the single student position for this session, enforcing ended/duplicate guards.
+    pub(crate) fn open_student_position(
+        &mut self,
+        arc: &Arc<Mutex<Self>>,
+        position_type: StudentPositionType,
+    ) -> Result<StudentPosition, AppError> {
+        if self.status == SessionStatus::Ended {
+            return Err(AppError::SessionEnded);
+        }
+        if self.student_position.is_some() {
+            return Err(AppError::StudentPositionAlreadyExists);
+        }
+        let position = StudentPosition {
+            position_id: PositionId::new(prefixed_id("pos_", 6)),
+            position_type,
+            position_callsign: None,
+            frequency_mhz: None,
+            occupied: false,
+            connection_state: ConnectionState::Disconnected,
+        };
+        self.student_position = Some(position.clone());
+        self.status = SessionStatus::WaitingForStudent;
+        self.ensure_sim_task(arc);
+        self.next_revision();
+        Ok(position)
+    }
+
+    /// Mark the open student position as occupied when a student joins.
+    pub(crate) fn occupy_student_position(&mut self) -> Result<StudentPosition, AppError> {
+        let position = self
+            .student_position
+            .as_mut()
+            .ok_or(AppError::StudentPositionMissing)?;
+        if position.occupied {
+            return Err(AppError::StudentPositionOccupied);
+        }
+        position.occupied = true;
+        let snapshot = position.clone();
+        self.next_revision();
+        Ok(snapshot)
+    }
+
+    /// Transition the session to [`SessionStatus::Running`] and return its start log header.
+    pub(crate) fn start(&mut self, arc: &Arc<Mutex<Self>>) -> Result<SessionStartLog, AppError> {
+        if self.student_position.is_none() {
+            return Err(AppError::StudentPositionMissing);
+        }
+        self.status = SessionStatus::Running;
+        self.ensure_sim_task(arc);
+        self.next_revision();
+        Ok(self.session_start_log())
+    }
+
+    /// Update WebSocket connection state for `subject` and return student log data when applicable.
+    pub(crate) fn set_connected(
+        &mut self,
+        subject: &TokenSubject,
+        connected: bool,
+    ) -> Option<(Arc<SessionLog>, StudentPosition)> {
+        match subject {
+            TokenSubject::Trainer { trainer_id } => {
+                if let Some(trainer) = self
+                    .trainers
+                    .iter_mut()
+                    .find(|trainer| trainer.trainer_id == *trainer_id)
+                {
+                    trainer.connected = connected;
+                }
+                None
+            }
+            TokenSubject::Student { .. } => {
+                let log = Arc::clone(&self.log);
+                self.student_position.as_mut().map(|position| {
+                    position.connection_state = if connected {
+                        ConnectionState::Connected
+                    } else {
+                        ConnectionState::Disconnected
+                    };
+                    (log, position.clone())
+                })
+            }
+        }
     }
 
     pub(crate) fn ensure_sim_task(&mut self, arc: &Arc<Mutex<Self>>) {
@@ -127,9 +227,9 @@ impl SessionRecord {
             sector_id: self.sector_id.clone(),
             sector_name: self.sector_name.clone(),
             airport_icao: self.airport_icao.clone(),
-            atc_positions: self.atc_positions.clone(),
-            traffic_patterns: self.traffic_patterns.clone(),
-            vfr_points: self.vfr_points.clone(),
+            atc_positions: self.catalog.atc_positions.clone(),
+            traffic_patterns: self.catalog.traffic_patterns.clone(),
+            vfr_points: self.catalog.vfr_points.clone(),
             emulated_neighbors: self.emulated_neighbors.clone(),
             student_position: self.student_position.clone(),
             trainers: self.trainers.clone(),
@@ -140,6 +240,40 @@ impl SessionRecord {
             server_time: OffsetDateTime::now_utc(),
             revision: self.revision,
         }
+    }
+
+    pub(crate) fn queue_aircraft_created(&mut self, idx: usize) {
+        let aircraft = self.aircraft[idx].clone();
+        self.events
+            .pending
+            .push_back(Arc::new(ServerEvent::AircraftCreated(Box::new(
+                AircraftEventPayload { aircraft },
+            ))));
+    }
+
+    pub(crate) fn queue_aircraft_updated(&mut self, idx: usize) -> AircraftId {
+        let revision = self.next_revision();
+        self.aircraft[idx].revision = revision;
+        let aircraft = self.aircraft[idx].clone();
+        let aircraft_id = aircraft.aircraft_id.clone();
+        self.events
+            .pending
+            .push_back(Arc::new(ServerEvent::AircraftUpdated(Box::new(
+                AircraftEventPayload { aircraft },
+            ))));
+        aircraft_id
+    }
+
+    pub(crate) fn queue_aircraft_removed(&mut self, aircraft_id: AircraftId) {
+        let revision = self.next_revision();
+        self.events
+            .pending
+            .push_back(Arc::new(ServerEvent::AircraftRemoved(
+                AircraftRemovedPayload {
+                    aircraft_id,
+                    revision,
+                },
+            )));
     }
 
     /// Bump the revision and queue a `SessionUpdated` event for publication.
@@ -173,18 +307,18 @@ impl SessionRecord {
         student_position: Option<StudentPosition>,
         emulated_neighbors: Option<Vec<AtcCallsign>>,
     ) -> u64 {
-        self.revision = self.revision.saturating_add(1);
+        let revision = self.next_revision();
         let payload = SessionUpdatedPayload {
             status,
             active_runway,
             student_position,
             emulated_neighbors,
-            revision: self.revision,
+            revision,
         };
         self.events
             .pending
             .push_back(Arc::new(ServerEvent::SessionUpdated(Box::new(payload))));
-        self.revision
+        revision
     }
 
     #[must_use]
@@ -237,14 +371,6 @@ pub fn update_session(
     let revision = lock_session(arc)?.queue_session_update(status, active_runway);
     publish_session_events(arc)?;
     Ok(revision)
-}
-
-pub(crate) struct SessionSeed {
-    pub airport_icao: Option<String>,
-    pub aircraft: Vec<AircraftState>,
-    pub active_runway: String,
-    pub metar: String,
-    pub transition_altitude_ft: i32,
 }
 
 #[derive(Default)]
@@ -310,17 +436,7 @@ impl SessionRegistry {
         seed: Option<SessionSeed>,
         catalog: SessionCatalog,
     ) -> Result<Arc<Mutex<SessionRecord>>, AppError> {
-        let SessionCatalog {
-            anchors,
-            atc_positions,
-            traffic_patterns,
-            vfr_points,
-        } = catalog;
-        validate_catalog(&anchors)?;
-        let traffic_patterns = normalize_traffic_patterns(traffic_patterns)?;
-        let vfr_points = normalize_vfr_points(vfr_points)?;
-        let mut atc_positions = normalize_atc_positions(atc_positions)?;
-        let seed = resolve_seed(cfg, seed)?;
+        let seed = catalog::resolve_seed(cfg, seed)?;
         let SessionSeed {
             airport_icao,
             mut aircraft,
@@ -334,20 +450,27 @@ impl SessionRegistry {
             metar: String::new(),
             transition_altitude_ft: DEFAULT_TRANSITION_ALTITUDE_FT,
         });
-        if atc_positions.is_empty() {
-            if let Some(icao) = airport_icao.as_deref() {
-                atc_positions = fallback_atc_positions(icao);
-            }
-        }
+        let catalog = catalog::validate_and_normalize_catalog(catalog, airport_icao.as_deref())?;
+
         let mut motions = HashMap::new();
         for entry in &mut aircraft {
             let physical = &mut entry.physical;
             if !physical.active_ground_route.is_empty() {
-                let route =
-                    crate::commands::ground::taxi_route(&anchors, &physical.active_ground_route)?;
+                let route = taxi_route(&catalog.anchors, &physical.active_ground_route)?;
                 let mut motion = AircraftMotion::default();
-                motion.replace_route(physical, &route, &anchors);
+                motion.replace_route(physical, &route, &catalog.anchors);
                 motions.insert(entry.aircraft_id.clone(), motion);
+            } else if physical.movement_mode == MovementMode::Pushback {
+                if let Some(plan) = physical.active_pushback.clone() {
+                    let anchor = anchor_with(
+                        &catalog.anchors,
+                        &plan.anchor_id,
+                        AnchorCapability::PushbackFacing(plan.facing_deg),
+                    )?;
+                    let mut motion = AircraftMotion::default();
+                    motion.start_pushback(physical, anchor, plan);
+                    motions.insert(entry.aircraft_id.clone(), motion);
+                }
             }
             entry.physical.heading_deg = entry.physical.heading_deg.rem_euclid(360.0);
             entry.active_path = None;
@@ -371,12 +494,10 @@ impl SessionRegistry {
             ),
         };
 
-        let runways = RunwayCatalog::from_anchors(&anchors);
+        let runways = RunwayCatalog::from_anchors(&catalog.anchors);
         let record = SessionRecord {
-            anchors,
+            catalog,
             runways,
-            traffic_patterns,
-            vfr_points,
             motions,
             session_id: session_id.clone(),
             session_hash: session_hash.clone(),
@@ -385,7 +506,6 @@ impl SessionRegistry {
             sector_id,
             sector_name,
             airport_icao,
-            atc_positions,
             emulated_neighbors: Vec::new(),
             student_position: None,
             trainers: vec![TrainerInfo {
@@ -444,109 +564,6 @@ impl SessionRegistry {
     }
 }
 
-fn normalize_atc_positions(positions: Vec<AtcPosition>) -> Result<Vec<AtcPosition>, AppError> {
-    let mut out: Vec<AtcPosition> = Vec::with_capacity(positions.len());
-    for pos in positions {
-        let callsign = pos.callsign.as_str().trim();
-        let frequency = pos.frequency_mhz.trim();
-        if !is_valid_atc_callsign(callsign) || !is_valid_atc_frequency(frequency) {
-            return Err(AppError::BadRequest(format!(
-                "Invalid ATC position ({:?}, {:?})",
-                pos.callsign, pos.frequency_mhz
-            )));
-        }
-        if !out
-            .iter()
-            .any(|existing| existing.callsign.as_str().eq_ignore_ascii_case(callsign))
-        {
-            out.push(AtcPosition {
-                callsign: AtcCallsign::new(callsign.to_ascii_uppercase()),
-                frequency_mhz: frequency.to_owned(),
-            });
-        }
-    }
-    Ok(out)
-}
-
-fn validate_catalog(anchors: &[GroundAnchor]) -> Result<(), AppError> {
-    let mut ids = HashSet::with_capacity(anchors.len());
-    for anchor in anchors {
-        anchor
-            .validate()
-            .map_err(|reason| AppError::BadRequest(format!("Invalid ground anchor {:?}: {reason}", anchor.id.as_str())))?;
-        if !ids.insert(anchor.id.as_str().to_ascii_uppercase()) {
-            return Err(AppError::BadRequest(format!(
-                "Duplicate ground anchor ID {:?}",
-                anchor.id.as_str()
-            )));
-        }
-    }
-    Ok(())
-}
-
-fn resolve_seed(
-    cfg: &ServerConfig,
-    seed: Option<SessionSeed>,
-) -> Result<Option<SessionSeed>, AppError> {
-    match seed {
-        Some(seed) => {
-            // HTTP callers can supply resolved state without going through the TOML resolver.
-            let mut ids = HashSet::with_capacity(seed.aircraft.len());
-            for aircraft in &seed.aircraft {
-                let id = aircraft.aircraft_id.as_str();
-                if id.trim().is_empty() || !ids.insert(id) {
-                    return Err(AppError::BadRequest(format!(
-                        "invalid or duplicate aircraft_id {id:?}"
-                    )));
-                }
-                let physical = &aircraft.physical;
-                if !is_valid_coordinates(physical.lat_deg, physical.lon_deg)
-                    || !(0.0..=360.0).contains(&physical.heading_deg)
-                {
-                    return Err(AppError::BadRequest(format!(
-                        "invalid position or heading for aircraft {id:?}"
-                    )));
-                }
-                if [
-                    physical.squawk_code.as_deref(),
-                    aircraft.student.assigned_squawk.as_deref(),
-                ]
-                .into_iter()
-                .flatten()
-                .any(|code| !is_valid_squawk(code))
-                {
-                    return Err(AppError::BadRequest(format!(
-                        "invalid squawk for aircraft {id:?}"
-                    )));
-                }
-                if aircraft.student.pending_transfer.is_some() {
-                    return Err(AppError::BadRequest(format!(
-                        "initial aircraft {id:?} must not have a pending_transfer"
-                    )));
-                }
-            }
-            Ok(Some(seed))
-        }
-        None => cfg
-            .builtin_scenario_toml
-            .as_deref()
-            .map(|toml| {
-                let scenario = ScenarioFile::from_toml_str(toml)
-                    .map_err(|e| AppError::Internal(format!("scenario parse: {e}")))?;
-                let resolved = resolve_standalone_scenario(&scenario)
-                    .map_err(|e| AppError::Internal(format!("scenario validation: {e}")))?;
-                Ok(SessionSeed {
-                    airport_icao: Some(resolved.airport_icao),
-                    aircraft: resolved.aircraft,
-                    active_runway: resolved.initial_active_runway,
-                    metar: resolved.metar,
-                    transition_altitude_ft: resolved.transition_altitude_ft,
-                })
-            })
-            .transpose(),
-    }
-}
-
 #[must_use]
 pub fn prefixed_id(prefix: &str, random_len: usize) -> String {
     let mut out = String::with_capacity(prefix.len() + random_len);
@@ -563,64 +580,84 @@ pub fn prefixed_upper_id(prefix: &str, random_len: usize) -> String {
     out
 }
 
-fn normalize_traffic_patterns(
-    patterns: Vec<TrafficPatternDefinition>,
-) -> Result<Vec<TrafficPatternDefinition>, AppError> {
-    let mut seen = HashSet::with_capacity(patterns.len());
-    let mut normalized = Vec::with_capacity(patterns.len());
-    for pattern in patterns {
-        let designator = pattern.validate().map_err(|reason| {
-            AppError::BadRequest(format!(
-                "invalid traffic pattern {:?}: {reason}",
-                pattern.runway
-            ))
-        })?;
-        let runway = designator.to_string();
-        if !seen.insert(designator) {
-            return Err(AppError::BadRequest(format!(
-                "duplicate traffic pattern for runway {runway}"
-            )));
-        }
-        normalized.push(TrafficPatternDefinition {
-            runway,
-            direction: pattern.direction,
-            pattern_altitude_ft: pattern.pattern_altitude_ft,
-            downwind_offset_nm: pattern.downwind_offset_nm,
-            upwind_extension_nm: pattern.upwind_extension_nm,
-            base_extension_nm: pattern.base_extension_nm,
-        });
-    }
-    Ok(normalized)
-}
+#[cfg(test)]
+mod tests {
+    use atc_shared::aircraft::{MovementMode, PhysicalAircraftState};
+    use atc_shared::fixtures::{base_aircraft, ground_anchor};
+    use atc_shared::ground::{AnchorCapability, GroundState, PushbackPlan};
+    use atc_shared::ids::{GroundAnchorId, TrainerId};
+    use atc_shared::role::StudentPositionType;
+    use atc_shared::session::{SessionCatalog, SessionStatus};
 
-fn normalize_vfr_points(
-    points: Vec<VfrReportingPoint>,
-) -> Result<Vec<VfrReportingPoint>, AppError> {
-    let mut seen = HashSet::with_capacity(points.len());
-    let mut normalized = Vec::with_capacity(points.len());
-    for point in points {
-        let name = point.name.trim();
-        if name.is_empty() || name.chars().any(char::is_control) {
-            return Err(AppError::BadRequest(
-                "VFR reporting point name must not be empty".into(),
+    use super::{SessionRegistry, SessionSeed};
+    use crate::config::ServerConfig;
+    use crate::error::AppError;
+    use crate::sim::{step_session, SIM_TICK_SECS};
+
+    #[test]
+    fn session_creation_rebuilds_initial_pushback_motion_and_enforces_open_guards() {
+        let registry = SessionRegistry::new();
+        let cfg = ServerConfig::test_default();
+        let mut ac = base_aircraft("ac_pb", "PB1", 0.0, 0.0);
+        ac.physical = PhysicalAircraftState {
+            ground_state: GroundState::Pushback,
+            movement_mode: MovementMode::Pushback,
+            active_pushback: Some(PushbackPlan {
+                anchor_id: GroundAnchorId::new("PB-1"),
+                facing_deg: 90,
+                with_startup: true,
+            }),
+            ..PhysicalAircraftState::parked_at(0.0, 0.0, 0.0)
+        };
+        let catalog = SessionCatalog {
+            anchors: vec![ground_anchor(
+                "PB-1",
+                -0.0004,
+                0.0,
+                vec![AnchorCapability::PushbackFacing(90)],
+            )],
+            ..SessionCatalog::default()
+        };
+        let seed = SessionSeed {
+            airport_icao: Some("UKBB".into()),
+            aircraft: vec![ac],
+            active_runway: "36R".into(),
+            metar: String::new(),
+            transition_altitude_ft: atc_shared::session::DEFAULT_TRANSITION_ALTITUDE_FT,
+        };
+        let arc = registry
+            .create_seeded(
+                &cfg,
+                "pb-init".into(),
+                TrainerId::new("tr_1"),
+                None,
+                Some(seed),
+                catalog,
+            )
+            .unwrap();
+
+        {
+            let mut rec = arc.lock().unwrap();
+            assert!(rec.motions.contains_key(&rec.aircraft[0].aircraft_id));
+            let before_lat = rec.aircraft[0].physical.lat_deg;
+            let _ = step_session(&mut rec, SIM_TICK_SECS);
+            assert!(rec.aircraft[0].physical.lat_deg < before_lat);
+
+            // Opening a student position succeeds once, then rejects duplicates.
+            rec.open_student_position(&arc, StudentPositionType::Gnd)
+                .unwrap();
+            assert!(matches!(
+                rec.open_student_position(&arc, StudentPositionType::Gnd),
+                Err(AppError::StudentPositionAlreadyExists)
+            ));
+
+            // Ended sessions reject opening a student position even when none exists.
+            rec.student_position = None;
+            rec.status = SessionStatus::Ended;
+            assert!(matches!(
+                rec.open_student_position(&arc, StudentPositionType::Gnd),
+                Err(AppError::SessionEnded)
             ));
         }
-        if !is_valid_coordinates(point.lat_deg, point.lon_deg) {
-            return Err(AppError::BadRequest(format!(
-                "invalid coordinates for VFR reporting point {name:?}"
-            )));
-        }
-        if !seen.insert(name.to_ascii_uppercase()) {
-            return Err(AppError::BadRequest(format!(
-                "duplicate VFR reporting point {name:?}"
-            )));
-        }
-        normalized.push(VfrReportingPoint {
-            name: name.to_owned(),
-            lat_deg: point.lat_deg,
-            lon_deg: point.lon_deg,
-            altitude_ft: point.altitude_ft,
-        });
     }
-    Ok(normalized)
 }

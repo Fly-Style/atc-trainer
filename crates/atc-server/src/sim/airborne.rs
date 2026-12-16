@@ -6,9 +6,12 @@
 use atc_shared::aircraft::{MovementMode, PhysicalAircraftState};
 pub use atc_shared::aircraft::TurnDirection;
 use atc_shared::geo::{turn_delta_deg, HEADING_EPSILON_DEG};
+use atc_shared::pattern::PatternDirection;
 use atc_shared::performance::AircraftPerformance;
 
-use super::{advance_speed, locate_aircraft, normalize_heading_f32, sanitize_speed, LocalPlane};
+use super::{
+    advance_speed, locate_aircraft, normalize_heading_f32, sanitize_speed, LocalPlane, MotionNext,
+};
 
 /// Commanded target state for the pure airborne kinematics integrator.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -54,7 +57,7 @@ pub struct AirborneMotion {
     /// When `None`, speed dynamically follows [`AircraftPerformance::normal_airborne_speed_kt`].
     speed_override_kt: Option<f64>,
     /// When `Some`, turns continuously that way instead of holding the target heading.
-    orbit: Option<TurnDirection>,
+    orbit: Option<PatternDirection>,
 }
 
 impl AirborneMotion {
@@ -100,7 +103,7 @@ impl AirborneMotion {
         self.speed_override_kt
     }
 
-    pub fn set_orbit(&mut self, direction: TurnDirection) {
+    pub fn set_orbit(&mut self, direction: PatternDirection) {
         self.orbit = Some(direction);
     }
 
@@ -116,16 +119,20 @@ impl AirborneMotion {
     }
 
     /// Advance `aircraft` by `dt_secs` toward the active [`AirborneTarget`].
-    pub fn step(&self, aircraft: &mut PhysicalAircraftState, dt_secs: f64) -> bool {
+    pub(crate) fn step(
+        &self,
+        aircraft: &mut PhysicalAircraftState,
+        dt_secs: f64,
+    ) -> MotionNext {
         let mut effective = self.target;
         if let Some(direction) = self.orbit {
-            let offset_deg = match direction {
-                TurnDirection::Left => -90.0,
-                TurnDirection::Right | TurnDirection::Shortest => 90.0,
+            let (offset_deg, turn_direction) = match direction {
+                PatternDirection::Left => (-90.0, TurnDirection::Left),
+                PatternDirection::Right => (90.0, TurnDirection::Right),
             };
             effective.heading_deg =
                 (f64::from(aircraft.heading_deg) + offset_deg).rem_euclid(360.0);
-            effective.turn_direction = direction;
+            effective.turn_direction = turn_direction;
         }
         effective.speed_kt = match self.speed_override_kt {
             Some(speed) => speed,
@@ -133,7 +140,11 @@ impl AirborneMotion {
                 .performance
                 .normal_airborne_speed_kt(f64::from(aircraft.altitude_ft), self.target.altitude_ft),
         };
-        step_airborne(aircraft, self.performance, effective, dt_secs)
+        if step_airborne(aircraft, self.performance, effective, dt_secs) {
+            MotionNext::Stay
+        } else {
+            MotionNext::Unchanged
+        }
     }
 }
 

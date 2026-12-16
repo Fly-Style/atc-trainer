@@ -1,13 +1,17 @@
 pub mod airborne;
 mod flight_path;
-mod ground;
+pub(crate) mod ground;
 mod kinematics;
 pub mod pattern;
 pub mod runway;
 mod tick;
 
-use atc_shared::aircraft::{FlightPath, MovementMode, PhysicalAircraftState};
-use atc_shared::ground::{GroundAnchor, PushbackPlan};
+use atc_shared::aircraft::{
+    AirborneTargets, AircraftState, FlightPath, LandingOption, MovementMode, PhysicalAircraftState,
+    RunwayClearance,
+};
+use atc_shared::ground::{GroundAnchor, GroundState, PushbackPlan};
+use atc_shared::performance::AircraftPerformance;
 
 pub use airborne::{step_airborne, AirborneMotion, AirborneTarget, TurnDirection};
 use flight_path::FlightPathMotion;
@@ -17,12 +21,118 @@ use kinematics::{
     advance_speed, locate_aircraft, normalize_heading_f32, sanitize_speed, LocalPlane,
 };
 pub use pattern::{DirectToPoint, TrafficPatternMotion};
-use runway::{Approach, Rollout, RunwayNext, TakeoffRoll};
+use runway::{Approach, Rollout, TakeoffRoll};
 pub(crate) use tick::spawn_session_loop;
 pub use tick::{
     step_session, step_session_into_with_logs, PendingSimEmit, PendingSimLogs,
     POSITION_TRACK_INTERVAL_SECS, SIM_TICK_SECS,
 };
+
+/// Transition returned by each active motion after advancing one simulation tick.
+#[derive(Debug)]
+pub(crate) enum MotionNext {
+    Unchanged,
+    Stay,
+    Airborne(AirborneMotion),
+    Rollout(Rollout),
+    Idle,
+}
+
+/// Flight-mode startup payload passed to [`begin`] so every mode transition clears all
+/// prior mode-owned fields before projecting the new mode's wire state.
+pub(crate) enum MotionStart {
+    FlightPath(FlightPath),
+    Airborne {
+        motion: AirborneMotion,
+        targets: Option<AirborneTargets>,
+        runway_clearance: Option<RunwayClearance>,
+    },
+    Takeoff {
+        runway: String,
+        performance: AircraftPerformance,
+        course_deg: f64,
+        climb_altitude_ft: f64,
+    },
+    Approach {
+        runway: String,
+        option: LandingOption,
+        approach: Approach,
+    },
+    Rollout {
+        rollout: Rollout,
+        runway_clearance: Option<RunwayClearance>,
+    },
+    TrafficPattern(TrafficPatternMotion),
+    DirectTo(DirectToPoint),
+}
+
+/// Single owner of flight-mode startup: clears every mode-owned field on `aircraft`,
+/// projects the wire state for `start`, and returns the corresponding [`AircraftMotion`].
+pub(crate) fn begin(aircraft: &mut AircraftState, start: MotionStart) -> AircraftMotion {
+    aircraft.draft_path = None;
+    aircraft.active_path = None;
+    let p = &mut aircraft.physical;
+    p.airborne_targets = None;
+    p.traffic_pattern = None;
+    p.runway_clearance = None;
+    p.active_pushback = None;
+    p.active_ground_route.clear();
+    p.draft_ground_route.clear();
+    p.active_ground_leg_speed_kt = None;
+    p.auto_stopped_for_occupancy = false;
+
+    let active = match start {
+        MotionStart::FlightPath(mut path) => {
+            path.launched = true;
+            let motion = FlightPathMotion::new(&aircraft.physical, &path);
+            aircraft.active_path = Some(path);
+            ActiveMotion::FlightPath(Box::new(motion))
+        }
+        MotionStart::Airborne {
+            motion,
+            targets,
+            runway_clearance,
+        } => {
+            aircraft.physical.airborne_targets = targets;
+            aircraft.physical.runway_clearance = runway_clearance;
+            ActiveMotion::Airborne(Box::new(motion))
+        }
+        MotionStart::Takeoff {
+            runway,
+            performance,
+            course_deg,
+            climb_altitude_ft,
+        } => {
+            let p = &mut aircraft.physical;
+            p.ground_state = GroundState::DepReady;
+            p.runway_clearance = Some(RunwayClearance::Takeoff { runway });
+            let roll = TakeoffRoll::start(p, performance, course_deg, climb_altitude_ft);
+            ActiveMotion::Takeoff(Box::new(roll))
+        }
+        MotionStart::Approach {
+            runway,
+            option,
+            approach,
+        } => {
+            aircraft.physical.runway_clearance = Some(RunwayClearance::Landing { runway, option });
+            ActiveMotion::Approach(Box::new(approach))
+        }
+        MotionStart::Rollout {
+            rollout,
+            runway_clearance,
+        } => {
+            aircraft.physical.runway_clearance = runway_clearance;
+            ActiveMotion::Rollout(Box::new(rollout))
+        }
+        MotionStart::TrafficPattern(pattern) => {
+            pattern.prepare_on_start(&mut aircraft.physical);
+            ActiveMotion::TrafficPattern(Box::new(pattern))
+        }
+        MotionStart::DirectTo(direct) => ActiveMotion::DirectTo(Box::new(direct)),
+    };
+
+    AircraftMotion { active }
+}
 
 /// Per-aircraft movement state covering both ground routes and airborne `FlightPath` routes.
 /// The session owns one instance per moving aircraft; no runtime or wall clock is used here.
@@ -118,36 +228,6 @@ impl AircraftMotion {
         self.active = ActiveMotion::FlightPath(Box::new(FlightPathMotion::new(aircraft, path)));
     }
 
-    /// Replace the motion with an already prepared airborne motion.
-    pub fn set_airborne(&mut self, motion: AirborneMotion) {
-        self.active = ActiveMotion::Airborne(Box::new(motion));
-    }
-
-    /// Start a line-up and takeoff roll that `TakeoffRoll::start` prepared.
-    pub fn start_takeoff(&mut self, roll: TakeoffRoll) {
-        self.active = ActiveMotion::Takeoff(Box::new(roll));
-    }
-
-    /// Start an approach to a `TDZ` anchor.
-    pub fn start_approach(&mut self, approach: Approach) {
-        self.active = ActiveMotion::Approach(Box::new(approach));
-    }
-
-    /// Start a braking roll on the runway.
-    pub fn start_rollout(&mut self, rollout: Rollout) {
-        self.active = ActiveMotion::Rollout(Box::new(rollout));
-    }
-
-    /// Start or replace a VFR traffic pattern motion.
-    pub fn start_traffic_pattern(&mut self, pattern: TrafficPatternMotion) {
-        self.active = ActiveMotion::TrafficPattern(Box::new(pattern));
-    }
-
-    /// Start a direct-to-point airborne motion (e.g. pattern departure toward a VFR point).
-    pub fn start_direct_to(&mut self, direct: DirectToPoint) {
-        self.active = ActiveMotion::DirectTo(Box::new(direct));
-    }
-
     pub fn traffic_pattern_mut(&mut self) -> Option<&mut TrafficPatternMotion> {
         match &mut self.active {
             ActiveMotion::TrafficPattern(pattern) => Some(pattern),
@@ -181,6 +261,21 @@ impl AircraftMotion {
     pub fn approach(&self) -> Option<&Approach> {
         match &self.active {
             ActiveMotion::Approach(approach) => Some(approach),
+            _ => None,
+        }
+    }
+
+    pub fn direct_to_mut(&mut self) -> Option<&mut DirectToPoint> {
+        match &mut self.active {
+            ActiveMotion::DirectTo(direct) => Some(direct),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn direct_to(&self) -> Option<&DirectToPoint> {
+        match &self.active {
+            ActiveMotion::DirectTo(direct) => Some(direct),
             _ => None,
         }
     }
@@ -235,13 +330,11 @@ impl AircraftMotion {
         matches!(self.active, ActiveMotion::FlightPath(_))
     }
 
-    /// Advance pushback, taxiing, an active `FlightPath`, or continuous airborne motion and
-    /// report whether state changed. Pass the other aircraft as observed at the start of the
-    /// tick, excluding this aircraft.
+    /// Advance the active motion by `dt_secs` and report whether aircraft state changed.
+    /// Pass the other aircraft as observed at the start of the tick, excluding this aircraft.
     pub fn step(
         &mut self,
         aircraft: &mut PhysicalAircraftState,
-        catalog: &[GroundAnchor],
         others: impl Iterator<Item = TrafficSnapshot> + Clone,
         dt_secs: f64,
     ) -> bool {
@@ -249,102 +342,40 @@ impl AircraftMotion {
             return false;
         }
 
-        if let ActiveMotion::FlightPath(flight) = &mut self.active {
-            let finished = flight.step(aircraft, dt_secs);
-            if finished {
-                self.active = ActiveMotion::Idle;
-            }
-            return true;
-        }
-
-        if let ActiveMotion::Airborne(airborne) = &mut self.active {
-            return airborne.step(aircraft, dt_secs);
-        }
-
         let next = match &mut self.active {
-            ActiveMotion::Takeoff(roll) => Some(roll.step(aircraft, dt_secs)),
-            ActiveMotion::Approach(approach) => Some(approach.step(aircraft, dt_secs)),
-            ActiveMotion::Rollout(rollout) => Some(rollout.step(aircraft, dt_secs)),
-            ActiveMotion::TrafficPattern(pattern) => Some(pattern.step(aircraft, dt_secs)),
-            ActiveMotion::DirectTo(direct) => Some(direct.step(aircraft, dt_secs)),
-            _ => None,
-        };
-        if let Some(next) = next {
-            match next {
-                RunwayNext::Stay => {}
-                RunwayNext::Airborne(motion) => self.set_airborne(motion),
-                RunwayNext::Rollout(rollout) => self.start_rollout(rollout),
-                RunwayNext::Idle => self.active = ActiveMotion::Idle,
+            ActiveMotion::Idle => MotionNext::Unchanged,
+            ActiveMotion::Taxi(route) => {
+                if aircraft.movement_mode == MovementMode::Taxiing {
+                    route.step(aircraft, others, dt_secs)
+                } else {
+                    MotionNext::Unchanged
+                }
             }
-            return true;
-        }
+            ActiveMotion::Pushback(pushback) => pushback.step(aircraft, dt_secs),
+            ActiveMotion::FlightPath(flight) => flight.step(aircraft, dt_secs),
+            ActiveMotion::Airborne(airborne) => airborne.step(aircraft, dt_secs),
+            ActiveMotion::Takeoff(roll) => roll.step(aircraft, dt_secs),
+            ActiveMotion::Approach(approach) => approach.step(aircraft, dt_secs),
+            ActiveMotion::Rollout(rollout) => rollout.step(aircraft, dt_secs),
+            ActiveMotion::TrafficPattern(pattern) => pattern.step(aircraft, dt_secs),
+            ActiveMotion::DirectTo(direct) => direct.step(aircraft, dt_secs),
+        };
 
-        match aircraft.movement_mode {
-            MovementMode::Pushback => {
-                let Some(plan) = &aircraft.active_pushback else {
-                    self.active = ActiveMotion::Idle;
-                    return false;
-                };
-                let needs_rebuild = !matches!(
-                    &self.active,
-                    ActiveMotion::Pushback(pushback) if pushback.matches_plan(plan)
-                );
-                if needs_rebuild {
-                    let Some(anchor) = catalog.iter().find(|anchor| {
-                        anchor
-                            .id
-                            .as_str()
-                            .eq_ignore_ascii_case(plan.anchor_id.as_str())
-                    }) else {
-                        self.active = ActiveMotion::Idle;
-                        return false;
-                    };
-                    self.active = ActiveMotion::Pushback(Box::new(PushbackMotion::new(
-                        aircraft,
-                        anchor,
-                        plan.clone(),
-                    )));
-                }
-                if let ActiveMotion::Pushback(pushback) = &mut self.active {
-                    pushback.step(
-                        aircraft,
-                        f64::from(plan.facing_deg % 360),
-                        plan.with_startup,
-                        dt_secs,
-                    );
-                }
-                if aircraft.active_pushback.is_none() {
-                    self.active = ActiveMotion::Idle;
-                }
+        match next {
+            MotionNext::Unchanged => false,
+            MotionNext::Stay => true,
+            MotionNext::Airborne(motion) => {
+                self.active = ActiveMotion::Airborne(Box::new(motion));
                 true
             }
-            MovementMode::Taxiing => {
-                let changed = match &mut self.active {
-                    ActiveMotion::Taxi(route) => {
-                        let changed = route.step(aircraft, others, dt_secs);
-                        if aircraft.movement_mode == MovementMode::Holding {
-                            route.stop_requested = false;
-                        }
-                        changed
-                    }
-                    ActiveMotion::Idle
-                    | ActiveMotion::Pushback(_)
-                    | ActiveMotion::FlightPath(_)
-                    | ActiveMotion::Airborne(_)
-                    | ActiveMotion::Takeoff(_)
-                    | ActiveMotion::Approach(_)
-                    | ActiveMotion::Rollout(_)
-                    | ActiveMotion::TrafficPattern(_)
-                    | ActiveMotion::DirectTo(_) => false,
-                };
-                if aircraft.movement_mode == MovementMode::Holding
-                    && aircraft.active_ground_route.is_empty()
-                {
-                    self.active = ActiveMotion::Idle;
-                }
-                changed
+            MotionNext::Rollout(rollout) => {
+                self.active = ActiveMotion::Rollout(Box::new(rollout));
+                true
             }
-            _ => false,
+            MotionNext::Idle => {
+                self.active = ActiveMotion::Idle;
+                true
+            }
         }
     }
 }

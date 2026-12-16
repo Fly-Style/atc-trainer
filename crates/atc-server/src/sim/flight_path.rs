@@ -4,6 +4,7 @@ use super::kinematics::{
     locate_aircraft, normalize_heading_f32, sanitize_speed, LocalPlane, ARRIVAL_TOLERANCE_M,
     METRES_PER_SECOND_PER_KNOT,
 };
+use super::MotionNext;
 
 const MIN_FLIGHT_PATH_SPEED_KT: f64 = 1.0;
 
@@ -66,8 +67,12 @@ impl FlightPathMotion {
         }
     }
 
-    /// Advance the flight path by `dt_secs` and return `true` when all legs have completed.
-    pub(super) fn step(&mut self, aircraft: &mut PhysicalAircraftState, dt_secs: f64) -> bool {
+    /// Advance the flight path by `dt_secs` and return `MotionNext::Idle` when all legs complete.
+    pub(super) fn step(
+        &mut self,
+        aircraft: &mut PhysicalAircraftState,
+        dt_secs: f64,
+    ) -> MotionNext {
         let mut remaining_dt = dt_secs;
         while self.current_leg < self.legs.len() && remaining_dt > 0.0 {
             let leg = &self.legs[self.current_leg];
@@ -94,7 +99,11 @@ impl FlightPathMotion {
             }
         }
 
-        self.current_leg >= self.legs.len()
+        if self.current_leg >= self.legs.len() {
+            MotionNext::Idle
+        } else {
+            MotionNext::Stay
+        }
     }
 }
 

@@ -5,7 +5,7 @@
 //! `TouchAndGo` touchdown-and-liftoff loops, overhead/VFR-point joins, and VFR-point departures.
 
 use atc_shared::aircraft::{LandingOption, MovementMode, PhysicalAircraftState, RunwayClearance};
-use atc_shared::geo::{turn_delta_deg, METRES_PER_SECOND_PER_KNOT};
+use atc_shared::geo::turn_delta_deg;
 use atc_shared::ground::GroundState;
 use atc_shared::pattern::{
     PatternDirection, PatternLeg, PatternManeuver, TrafficPatternGeometry, TrafficPatternState,
@@ -14,12 +14,12 @@ use atc_shared::pattern::{
 use atc_shared::performance::AircraftPerformance;
 
 use super::runway::{
-    Rollout, RunwayNext, ESTABLISHED_CROSS_TRACK_M, ESTABLISHED_HEADING_DEG,
-    LINEUP_TURN_DEG_PER_SEC, TOUCHDOWN_MAX_ALTITUDE_FT,
+    is_established_on_final, move_along, touch_down, LineupRoll, Rollout, ESTABLISHED_HEADING_DEG,
+    TOUCHDOWN_MAX_ALTITUDE_FT,
 };
 use super::{
-    advance_speed, locate_aircraft, normalize_heading_f32, sanitize_speed, step_airborne,
-    AirborneMotion, AirborneTarget, LocalPlane, TurnDirection,
+    advance_speed, normalize_heading_f32, sanitize_speed, step_airborne, AirborneMotion,
+    AirborneTarget, LocalPlane, MotionNext, TurnDirection,
 };
 
 const LOW_PASS_MIN_ALTITUDE_FT: f64 = 100.0;
@@ -27,12 +27,8 @@ const UNCLEARED_APPROACH_FLOOR_FT: f64 = 200.0;
 const TOUCH_AND_GO_DECEL_TICKS: u8 = 3;
 const TOUCH_AND_GO_MIN_VR_RATIO: f64 = 0.65;
 const WAYPOINT_CAPTURE_MIN_M: f64 = 250.0;
+const FINAL_CAPTURE_MIN_DISTANCE_M: f64 = 300.0;
 const FINAL_DESCENT_MAX_HEADING_ERROR_DEG: f64 = 120.0;
-const CIRCUIT_START: PatternSimPhase = PatternSimPhase::ActiveCircuit {
-    on_final: false,
-    established: false,
-    downwind: DownwindEntry::Pending,
-};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DownwindEntry {
@@ -42,7 +38,7 @@ enum DownwindEntry {
     Joined,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 enum PatternSimPhase {
     /// Line-up and takeoff roll from `TORA` (or post-stop-and-go) into `UPWIND`.
     TakeoffRoll,
@@ -50,6 +46,7 @@ enum PatternSimPhase {
     TouchAndGoRoll { decel_ticks_remaining: u8 },
     /// Inbound leg to a sector VFR reporting point before entering `target_leg`.
     ViaVfrPoint {
+        point_name: String,
         target_lat_deg: f64,
         target_lon_deg: f64,
         target_alt_ft: f64,
@@ -59,10 +56,22 @@ enum PatternSimPhase {
     OverheadJoin { crossed_midfield: bool },
     /// Active traffic pattern sequencing (`UPWIND`, `CROSSWIND`, `DOWNWIND`, `BASE-TO-FINAL`).
     ActiveCircuit {
+        leg: PatternLeg,
         on_final: bool,
         established: bool,
         downwind: DownwindEntry,
     },
+}
+
+impl PatternSimPhase {
+    const fn active(leg: PatternLeg) -> Self {
+        Self::ActiveCircuit {
+            leg,
+            on_final: false,
+            established: false,
+            downwind: DownwindEntry::Pending,
+        }
+    }
 }
 
 /// Active VFR traffic pattern motion for one aircraft on the 1 Hz simulation loop.
@@ -71,119 +80,118 @@ pub struct TrafficPatternMotion {
     performance: AircraftPerformance,
     geometry: TrafficPatternGeometry,
     phase: PatternSimPhase,
+    maneuver: PatternManeuver,
 }
 
 impl TrafficPatternMotion {
-    /// Prepare a line-up and takeoff roll into the runway's traffic pattern.
-    pub fn start_takeoff(
-        aircraft: &mut PhysicalAircraftState,
+    /// Build a line-up and takeoff roll into the runway's traffic pattern.
+    #[must_use]
+    pub const fn new_takeoff(
         performance: AircraftPerformance,
         geometry: TrafficPatternGeometry,
     ) -> Self {
-        aircraft.ground_speed_kt = 0.0;
-        aircraft.movement_mode = if heading_aligned(aircraft, geometry.course_deg) {
-            MovementMode::TakeoffRoll
-        } else {
-            MovementMode::Lineup
-        };
-        aircraft.traffic_pattern = Some(TrafficPatternState {
-            runway: geometry.runway.clone(),
-            direction: geometry.direction,
-            leg: PatternLeg::Upwind,
-            maneuver: PatternManeuver::Normal,
-            joining_via: None,
-            overhead_joining: false,
-        });
         Self {
             performance,
             geometry,
             phase: PatternSimPhase::TakeoffRoll,
+            maneuver: PatternManeuver::Normal,
         }
     }
 
     /// Join the traffic pattern directly onto `leg` while airborne.
     #[must_use]
-    pub fn join_direct(
-        aircraft: &mut PhysicalAircraftState,
+    pub const fn join_direct(
         performance: AircraftPerformance,
         geometry: TrafficPatternGeometry,
         leg: PatternLeg,
     ) -> Self {
-        aircraft.runway_clearance = None;
-        aircraft.traffic_pattern = Some(TrafficPatternState {
-            runway: geometry.runway.clone(),
-            direction: geometry.direction,
-            leg,
-            maneuver: PatternManeuver::Normal,
-            joining_via: None,
-            overhead_joining: false,
-        });
         Self {
             performance,
             geometry,
-            phase: CIRCUIT_START,
+            phase: PatternSimPhase::active(leg),
+            maneuver: PatternManeuver::Normal,
         }
     }
 
     /// Join the traffic pattern overhead midfield at `1,500 ft`, descending into `DOWNWIND`.
     #[must_use]
-    pub fn join_overhead(
-        aircraft: &mut PhysicalAircraftState,
+    pub const fn join_overhead(
         performance: AircraftPerformance,
         geometry: TrafficPatternGeometry,
     ) -> Self {
-        aircraft.runway_clearance = None;
-        aircraft.traffic_pattern = Some(TrafficPatternState {
-            runway: geometry.runway.clone(),
-            direction: geometry.direction,
-            leg: PatternLeg::Downwind,
-            maneuver: PatternManeuver::Normal,
-            joining_via: None,
-            overhead_joining: true,
-        });
         Self {
             performance,
             geometry,
             phase: PatternSimPhase::OverheadJoin {
                 crossed_midfield: false,
             },
+            maneuver: PatternManeuver::Normal,
         }
     }
 
     /// Fly via a named sector VFR reporting point, then enter `target_leg`.
     #[must_use]
     pub fn join_via_vfr_point(
-        aircraft: &mut PhysicalAircraftState,
         performance: AircraftPerformance,
         geometry: TrafficPatternGeometry,
         point: &VfrReportingPoint,
+        current_alt_ft: f32,
         target_leg: PatternLeg,
     ) -> Self {
-        aircraft.runway_clearance = None;
-        aircraft.traffic_pattern = Some(TrafficPatternState {
-            runway: geometry.runway.clone(),
-            direction: geometry.direction,
-            leg: target_leg,
-            maneuver: PatternManeuver::Normal,
-            joining_via: Some(point.name.clone()),
-            overhead_joining: false,
-        });
         let pattern_alt_ft = f64::from(geometry.pattern_height_ft);
         Self {
             performance,
             geometry,
             phase: PatternSimPhase::ViaVfrPoint {
+                point_name: point.name.clone(),
                 target_lat_deg: point.lat_deg,
                 target_lon_deg: point.lon_deg,
                 // The point altitude is a ceiling: descend to it, never climb above pattern height.
                 target_alt_ft: point
                     .altitude_ft
                     .map_or(pattern_alt_ft, f64::from)
-                    .min(f64::from(aircraft.altitude_ft))
+                    .min(f64::from(current_alt_ft))
                     .max(pattern_alt_ft),
                 target_leg,
             },
+            maneuver: PatternManeuver::Normal,
         }
+    }
+
+    /// Apply mode-entry ground state and wire projection when started via `begin()`.
+    pub(super) fn prepare_on_start(&self, aircraft: &mut PhysicalAircraftState) {
+        if matches!(self.phase, PatternSimPhase::TakeoffRoll) {
+            aircraft.ground_state = GroundState::DepReady;
+            aircraft.runway_clearance = Some(RunwayClearance::Takeoff {
+                runway: self.geometry.runway.clone(),
+            });
+            let _ = LineupRoll::prepare(aircraft, self.performance, self.geometry.course_deg);
+        }
+        self.project(aircraft);
+    }
+
+    /// Write the authoritative wire [`TrafficPatternState`] projection from the internal phase.
+    pub(super) fn project(&self, aircraft: &mut PhysicalAircraftState) {
+        let (leg, joining_via, overhead_joining) = match &self.phase {
+            PatternSimPhase::TakeoffRoll | PatternSimPhase::TouchAndGoRoll { .. } => {
+                (PatternLeg::Upwind, None, false)
+            }
+            PatternSimPhase::ViaVfrPoint {
+                point_name,
+                target_leg,
+                ..
+            } => (*target_leg, Some(point_name.clone()), false),
+            PatternSimPhase::OverheadJoin { .. } => (PatternLeg::Downwind, None, true),
+            PatternSimPhase::ActiveCircuit { leg, .. } => (*leg, None, false),
+        };
+        aircraft.traffic_pattern = Some(TrafficPatternState {
+            runway: self.geometry.runway.clone(),
+            direction: self.geometry.direction,
+            leg,
+            maneuver: self.maneuver,
+            joining_via,
+            overhead_joining,
+        });
     }
 
     #[must_use]
@@ -191,62 +199,98 @@ impl TrafficPatternMotion {
         matches!(self.phase, PatternSimPhase::TakeoffRoll)
     }
 
-    /// Reset an active circuit (e.g. after `TriggerGoAround`) onto `UPWIND` climbing out.
-    pub fn restart_upwind(&mut self, aircraft: &mut PhysicalAircraftState) {
-        aircraft.runway_clearance = None;
-        if let Some(tp) = aircraft.traffic_pattern.as_mut() {
-            tp.leg = PatternLeg::Upwind;
-            tp.maneuver = PatternManeuver::Normal;
-            tp.joining_via = None;
-            tp.overhead_joining = false;
-        }
-        self.phase = CIRCUIT_START;
+    /// Extend the current upwind or downwind leg until resumed.
+    pub fn extend(&mut self, aircraft: &mut PhysicalAircraftState, leg: PatternLeg) {
+        self.maneuver = match leg {
+            PatternLeg::Upwind => PatternManeuver::ExtendedUpwind,
+            PatternLeg::Downwind => PatternManeuver::ExtendedDownwind,
+            PatternLeg::Crosswind | PatternLeg::BaseToFinal => return,
+        };
+        self.project(aircraft);
     }
 
-    /// Reset base-to-final intercept flags when transitioning into `BaseToFinal` (e.g. from `ResumePattern`).
-    pub fn reset_final_capture(&mut self) {
+    /// Enter continuous left or right 360° orbits on the current pattern leg.
+    pub fn orbit(&mut self, aircraft: &mut PhysicalAircraftState, direction: PatternDirection) {
+        self.maneuver = orbit_maneuver(direction);
+        if matches!(
+            aircraft.runway_clearance,
+            Some(RunwayClearance::Landing { .. })
+        ) {
+            aircraft.runway_clearance = None;
+        }
+        self.project(aircraft);
+    }
+
+    /// Resume normal pattern sequencing onto `next_leg`, resetting base-to-final capture if needed.
+    pub fn resume(&mut self, aircraft: &mut PhysicalAircraftState, next_leg: PatternLeg) {
+        self.maneuver = PatternManeuver::Normal;
         if let PatternSimPhase::ActiveCircuit {
+            leg,
             on_final,
             established,
             ..
         } = &mut self.phase
         {
-            *on_final = false;
-            *established = false;
+            *leg = next_leg;
+            if next_leg == PatternLeg::BaseToFinal {
+                *on_final = false;
+                *established = false;
+            }
         }
+        self.project(aircraft);
+    }
+
+    /// Record a landing clearance for the active pattern runway.
+    pub fn clear_to_land(
+        &mut self,
+        aircraft: &mut PhysicalAircraftState,
+        runway: String,
+        option: LandingOption,
+    ) {
+        aircraft.runway_clearance = Some(RunwayClearance::Landing { runway, option });
+    }
+
+    /// Reset an active circuit (e.g. after `TriggerGoAround`) onto `UPWIND` climbing out.
+    pub fn restart_upwind(&mut self, aircraft: &mut PhysicalAircraftState) {
+        aircraft.runway_clearance = None;
+        self.phase = PatternSimPhase::active(PatternLeg::Upwind);
+        self.maneuver = PatternManeuver::Normal;
+        self.project(aircraft);
     }
 
     pub(crate) fn step(
         &mut self,
         aircraft: &mut PhysicalAircraftState,
         dt_secs: f64,
-    ) -> RunwayNext {
-        match self.phase {
+    ) -> MotionNext {
+        match &self.phase {
             PatternSimPhase::TakeoffRoll => self.step_takeoff_roll(aircraft, dt_secs),
             PatternSimPhase::TouchAndGoRoll {
                 decel_ticks_remaining,
-            } => self.step_touch_and_go_roll(aircraft, dt_secs, decel_ticks_remaining),
+            } => self.step_touch_and_go_roll(aircraft, dt_secs, *decel_ticks_remaining),
             PatternSimPhase::ViaVfrPoint {
                 target_lat_deg,
                 target_lon_deg,
                 target_alt_ft,
                 target_leg,
+                ..
             } => self.step_via_vfr_point(
                 aircraft,
                 dt_secs,
-                target_lat_deg,
-                target_lon_deg,
-                target_alt_ft,
-                target_leg,
+                *target_lat_deg,
+                *target_lon_deg,
+                *target_alt_ft,
+                *target_leg,
             ),
             PatternSimPhase::OverheadJoin { crossed_midfield } => {
-                self.step_overhead_join(aircraft, dt_secs, crossed_midfield)
+                self.step_overhead_join(aircraft, dt_secs, *crossed_midfield)
             }
             PatternSimPhase::ActiveCircuit {
+                leg,
                 on_final,
                 established,
                 downwind,
-            } => self.step_active_circuit(aircraft, dt_secs, on_final, established, downwind),
+            } => self.step_active_circuit(aircraft, dt_secs, *leg, *on_final, *established, *downwind),
         }
     }
 
@@ -254,49 +298,16 @@ impl TrafficPatternMotion {
         &mut self,
         aircraft: &mut PhysicalAircraftState,
         dt_secs: f64,
-    ) -> RunwayNext {
-        if aircraft.movement_mode == MovementMode::Lineup {
-            let delta = turn_delta_deg(
-                f64::from(aircraft.heading_deg),
-                self.geometry.course_deg,
-                TurnDirection::Shortest,
-            );
-            let turn = LINEUP_TURN_DEG_PER_SEC * dt_secs;
-            if delta.abs() <= turn {
-                aircraft.heading_deg = normalize_heading_f32(self.geometry.course_deg);
-                aircraft.movement_mode = MovementMode::TakeoffRoll;
-            } else {
-                aircraft.heading_deg =
-                    normalize_heading_f32(f64::from(aircraft.heading_deg) + turn.copysign(delta));
-            }
-            return RunwayNext::Stay;
+    ) -> MotionNext {
+        let roll = LineupRoll::new(self.performance, self.geometry.course_deg);
+        if !roll.step(aircraft, dt_secs) {
+            return MotionNext::Stay;
         }
-
-        let vr = self.performance.vr_kt;
-        let (speed, travel_m) = advance_speed(
-            sanitize_speed(aircraft.ground_speed_kt),
-            vr,
-            self.performance.takeoff_accel_kt_per_sec,
-            0.0,
-            dt_secs,
-        );
-        move_along(aircraft, self.geometry.course_deg, travel_m);
-        aircraft.heading_deg = normalize_heading_f32(self.geometry.course_deg);
-        aircraft.ground_speed_kt = speed as f32;
-        if speed < vr {
-            return RunwayNext::Stay;
-        }
-
-        aircraft.ground_state = GroundState::Flight;
-        aircraft.movement_mode = MovementMode::Airborne;
-        aircraft.air_speed_kt = Some(aircraft.ground_speed_kt);
         aircraft.runway_clearance = None;
-        if let Some(tp) = aircraft.traffic_pattern.as_mut() {
-            tp.leg = PatternLeg::Upwind;
-            tp.maneuver = PatternManeuver::Normal;
-        }
-        self.phase = CIRCUIT_START;
-        RunwayNext::Stay
+        self.phase = PatternSimPhase::active(PatternLeg::Upwind);
+        self.maneuver = PatternManeuver::Normal;
+        self.project(aircraft);
+        MotionNext::Stay
     }
 
     fn step_touch_and_go_roll(
@@ -304,7 +315,7 @@ impl TrafficPatternMotion {
         aircraft: &mut PhysicalAircraftState,
         dt_secs: f64,
         decel_ticks_remaining: u8,
-    ) -> RunwayNext {
+    ) -> MotionNext {
         if decel_ticks_remaining > 0 {
             let floor_kt = self.performance.vr_kt * TOUCH_AND_GO_MIN_VR_RATIO;
             let (speed, travel_m) = advance_speed(
@@ -325,37 +336,19 @@ impl TrafficPatternMotion {
             self.phase = PatternSimPhase::TouchAndGoRoll {
                 decel_ticks_remaining: next_ticks,
             };
-            return RunwayNext::Stay;
+            return MotionNext::Stay;
         }
 
-        aircraft.movement_mode = MovementMode::TakeoffRoll;
-        let vr = self.performance.vr_kt;
-        let (speed, travel_m) = advance_speed(
-            sanitize_speed(aircraft.ground_speed_kt),
-            vr,
-            self.performance.takeoff_accel_kt_per_sec,
-            0.0,
-            dt_secs,
-        );
-        move_along(aircraft, self.geometry.course_deg, travel_m);
-        aircraft.heading_deg = normalize_heading_f32(self.geometry.course_deg);
-        aircraft.ground_speed_kt = speed as f32;
-        if speed < vr {
-            return RunwayNext::Stay;
+        let roll = LineupRoll::new(self.performance, self.geometry.course_deg);
+        if !roll.step(aircraft, dt_secs) {
+            return MotionNext::Stay;
         }
 
-        aircraft.ground_state = GroundState::Flight;
-        aircraft.movement_mode = MovementMode::Airborne;
-        aircraft.air_speed_kt = Some(aircraft.ground_speed_kt);
         aircraft.runway_clearance = None;
-        if let Some(tp) = aircraft.traffic_pattern.as_mut() {
-            tp.leg = PatternLeg::Upwind;
-            tp.maneuver = PatternManeuver::Normal;
-            tp.joining_via = None;
-            tp.overhead_joining = false;
-        }
-        self.phase = CIRCUIT_START;
-        RunwayNext::Stay
+        self.phase = PatternSimPhase::active(PatternLeg::Upwind);
+        self.maneuver = PatternManeuver::Normal;
+        self.project(aircraft);
+        MotionNext::Stay
     }
 
     fn step_via_vfr_point(
@@ -366,13 +359,10 @@ impl TrafficPatternMotion {
         target_lon_deg: f64,
         target_alt_ft: f64,
         target_leg: PatternLeg,
-    ) -> RunwayNext {
-        let Some(maneuver) = aircraft.traffic_pattern.as_ref().map(|tp| tp.maneuver) else {
-            return RunwayNext::Idle;
-        };
-        if maneuver.is_orbit() {
-            self.step_orbit(aircraft, maneuver, self.performance.circuit_kt, dt_secs);
-            return RunwayNext::Stay;
+    ) -> MotionNext {
+        if self.maneuver.is_orbit() {
+            self.step_orbit(aircraft, self.performance.circuit_kt, dt_secs);
+            return MotionNext::Stay;
         }
 
         let [east, north] = LocalPlane::at(aircraft.lat_deg, aircraft.lon_deg)
@@ -383,14 +373,12 @@ impl TrafficPatternMotion {
             .turn_radius_m(self.performance.circuit_kt)
             .max(WAYPOINT_CAPTURE_MIN_M);
         if dist_m <= capture_m {
-            if let Some(tp) = aircraft.traffic_pattern.as_mut() {
-                tp.joining_via = None;
-                tp.leg = target_leg;
-            }
-            self.phase = CIRCUIT_START;
+            self.phase = PatternSimPhase::active(target_leg);
+            self.project(aircraft);
             return self.step_active_circuit(
                 aircraft,
                 dt_secs,
+                target_leg,
                 false,
                 false,
                 DownwindEntry::Pending,
@@ -409,7 +397,7 @@ impl TrafficPatternMotion {
             },
             dt_secs,
         );
-        RunwayNext::Stay
+        MotionNext::Stay
     }
 
     fn step_overhead_join(
@@ -417,13 +405,10 @@ impl TrafficPatternMotion {
         aircraft: &mut PhysicalAircraftState,
         dt_secs: f64,
         mut crossed_midfield: bool,
-    ) -> RunwayNext {
-        let Some(maneuver) = aircraft.traffic_pattern.as_ref().map(|tp| tp.maneuver) else {
-            return RunwayNext::Idle;
-        };
-        if maneuver.is_orbit() {
-            self.step_orbit(aircraft, maneuver, self.performance.circuit_kt, dt_secs);
-            return RunwayNext::Stay;
+    ) -> MotionNext {
+        if self.maneuver.is_orbit() {
+            self.step_orbit(aircraft, self.performance.circuit_kt, dt_secs);
+            return MotionNext::Stay;
         }
 
         let (along_m, side_m) = self.geometry.to_local(aircraft.lat_deg, aircraft.lon_deg);
@@ -431,21 +416,19 @@ impl TrafficPatternMotion {
         let turn_r = self.performance.turn_radius_m(self.performance.circuit_kt);
         if !crossed_midfield {
             let dist = (along_m - midfield_m).hypot(side_m);
-            if dist <= turn_r.max(300.0) {
+            if dist <= turn_r.max(FINAL_CAPTURE_MIN_DISTANCE_M) {
                 crossed_midfield = true;
             }
         }
 
         let (aim_along, aim_side, target_alt_ft) = if crossed_midfield {
             if side_m >= 0.75 * self.geometry.downwind_offset_m {
-                if let Some(tp) = aircraft.traffic_pattern.as_mut() {
-                    tp.overhead_joining = false;
-                    tp.leg = PatternLeg::Downwind;
-                }
-                self.phase = CIRCUIT_START;
+                self.phase = PatternSimPhase::active(PatternLeg::Downwind);
+                self.project(aircraft);
                 return self.step_active_circuit(
                     aircraft,
                     dt_secs,
+                    PatternLeg::Downwind,
                     false,
                     false,
                     DownwindEntry::Pending,
@@ -478,33 +461,26 @@ impl TrafficPatternMotion {
             dt_secs,
         );
         self.phase = PatternSimPhase::OverheadJoin { crossed_midfield };
-        RunwayNext::Stay
+        MotionNext::Stay
     }
 
     fn step_active_circuit(
         &mut self,
         aircraft: &mut PhysicalAircraftState,
         dt_secs: f64,
-        mut on_final: bool,
-        mut established: bool,
+        leg: PatternLeg,
+        on_final: bool,
+        established: bool,
         downwind: DownwindEntry,
-    ) -> RunwayNext {
-        let Some((mut leg, maneuver)) = aircraft
-            .traffic_pattern
-            .as_ref()
-            .map(|tp| (tp.leg, tp.maneuver))
-        else {
-            return RunwayNext::Idle;
-        };
-
-        if maneuver.is_orbit() {
+    ) -> MotionNext {
+        if self.maneuver.is_orbit() {
             let orbit_speed = if leg == PatternLeg::BaseToFinal {
                 self.performance.approach_kt
             } else {
                 self.performance.circuit_kt
             };
-            self.step_orbit(aircraft, maneuver, orbit_speed, dt_secs);
-            return RunwayNext::Stay;
+            self.step_orbit(aircraft, orbit_speed, dt_secs);
+            return MotionNext::Stay;
         }
 
         let (along_m, side_m) = self.geometry.to_local(aircraft.lat_deg, aircraft.lon_deg);
@@ -518,7 +494,7 @@ impl TrafficPatternMotion {
                 } else {
                     self.performance.circuit_kt
                 };
-                if maneuver == PatternManeuver::Normal
+                if self.maneuver == PatternManeuver::Normal
                     && aircraft.altitude_ft >= UPWIND_TURN_MIN_HEIGHT_FT
                     && along_m
                         >= self
@@ -526,11 +502,11 @@ impl TrafficPatternMotion {
                             .departure_end_along_m
                             .max(self.geometry.upwind_turn_along_m - circuit_turn_r)
                 {
-                    leg = PatternLeg::Crosswind;
-                    set_leg(aircraft, leg);
+                    self.phase = PatternSimPhase::active(PatternLeg::Crosswind);
+                    self.project(aircraft);
                     return self.step_crosswind(aircraft, dt_secs);
                 }
-                let heading_deg = if maneuver == PatternManeuver::ExtendedUpwind {
+                let heading_deg = if self.maneuver == PatternManeuver::ExtendedUpwind {
                     self.geometry.course_deg
                 } else {
                     self.heading_to_local(
@@ -551,13 +527,13 @@ impl TrafficPatternMotion {
                     },
                     dt_secs,
                 );
-                RunwayNext::Stay
+                MotionNext::Stay
             }
             PatternLeg::Crosswind => {
                 if side_m >= self.geometry.downwind_offset_m - circuit_turn_r {
-                    leg = PatternLeg::Downwind;
-                    set_leg(aircraft, leg);
-                    return self.step_downwind(aircraft, maneuver, along_m, lookahead_m, dt_secs);
+                    self.phase = PatternSimPhase::active(PatternLeg::Downwind);
+                    self.project(aircraft);
+                    return self.step_downwind(aircraft, along_m, lookahead_m, dt_secs);
                 }
                 self.step_crosswind(aircraft, dt_secs)
             }
@@ -565,6 +541,7 @@ impl TrafficPatternMotion {
                 let downwind =
                     self.next_downwind_entry(downwind, aircraft, along_m, side_m, circuit_turn_r);
                 self.phase = PatternSimPhase::ActiveCircuit {
+                    leg: PatternLeg::Downwind,
                     on_final,
                     established,
                     downwind,
@@ -572,18 +549,16 @@ impl TrafficPatternMotion {
                 if downwind == DownwindEntry::ToJoinPoint {
                     return self.step_to_downwind_join_point(aircraft, dt_secs);
                 }
-                if maneuver == PatternManeuver::Normal
+                if self.maneuver == PatternManeuver::Normal
                     && downwind == DownwindEntry::Joined
                     && side_m >= 0.6 * self.geometry.downwind_offset_m
                     && along_m <= self.geometry.base_turn_along_m + circuit_turn_r
                 {
-                    leg = PatternLeg::BaseToFinal;
-                    set_leg(aircraft, leg);
-                    on_final = false;
-                    established = false;
-                    return self.step_base_to_final(aircraft, dt_secs, on_final, established);
+                    self.phase = PatternSimPhase::active(PatternLeg::BaseToFinal);
+                    self.project(aircraft);
+                    return self.step_base_to_final(aircraft, dt_secs, false, false);
                 }
-                self.step_downwind(aircraft, maneuver, along_m, lookahead_m, dt_secs)
+                self.step_downwind(aircraft, along_m, lookahead_m, dt_secs)
             }
             PatternLeg::BaseToFinal => {
                 self.step_base_to_final(aircraft, dt_secs, on_final, established)
@@ -641,7 +616,7 @@ impl TrafficPatternMotion {
         &self,
         aircraft: &mut PhysicalAircraftState,
         dt_secs: f64,
-    ) -> RunwayNext {
+    ) -> MotionNext {
         let (join_along_m, join_side_m) = self.downwind_join_point();
         let heading_deg = self.heading_to_local(
             aircraft,
@@ -660,10 +635,10 @@ impl TrafficPatternMotion {
             },
             dt_secs,
         );
-        RunwayNext::Stay
+        MotionNext::Stay
     }
 
-    fn step_crosswind(&self, aircraft: &mut PhysicalAircraftState, dt_secs: f64) -> RunwayNext {
+    fn step_crosswind(&self, aircraft: &mut PhysicalAircraftState, dt_secs: f64) -> MotionNext {
         step_airborne(
             aircraft,
             self.performance,
@@ -675,18 +650,17 @@ impl TrafficPatternMotion {
             },
             dt_secs,
         );
-        RunwayNext::Stay
+        MotionNext::Stay
     }
 
     fn step_downwind(
         &self,
         aircraft: &mut PhysicalAircraftState,
-        maneuver: PatternManeuver,
         along_m: f64,
         lookahead_m: f64,
         dt_secs: f64,
-    ) -> RunwayNext {
-        let heading_deg = if maneuver == PatternManeuver::ExtendedDownwind {
+    ) -> MotionNext {
+        let heading_deg = if self.maneuver == PatternManeuver::ExtendedDownwind {
             self.geometry.downwind_course_deg
         } else {
             self.heading_to_local(
@@ -707,7 +681,7 @@ impl TrafficPatternMotion {
             },
             dt_secs,
         );
-        RunwayNext::Stay
+        MotionNext::Stay
     }
 
     fn step_base_to_final(
@@ -716,12 +690,10 @@ impl TrafficPatternMotion {
         dt_secs: f64,
         mut on_final: bool,
         mut established: bool,
-    ) -> RunwayNext {
+    ) -> MotionNext {
         let (along_m, side_m) = self.geometry.to_local(aircraft.lat_deg, aircraft.lon_deg);
         let app_turn_r = self.performance.turn_radius_m(self.performance.approach_kt);
-        let final_lookahead_m = (1.6 * app_turn_r).max(400.0);
-
-        if !on_final && along_m < -300.0 && side_m.abs() <= app_turn_r {
+        if !on_final && along_m < -FINAL_CAPTURE_MIN_DISTANCE_M && side_m.abs() <= app_turn_r {
             on_final = true;
         }
 
@@ -731,16 +703,67 @@ impl TrafficPatternMotion {
             TurnDirection::Shortest,
         )
         .abs();
-        established |= on_final
-            && along_m < 0.0
-            && side_m.abs() <= ESTABLISHED_CROSS_TRACK_M
-            && heading_error <= ESTABLISHED_HEADING_DEG;
+        established |= is_established_on_final(on_final, along_m < 0.0, side_m.abs(), heading_error);
 
+        let landing_option = match &aircraft.runway_clearance {
+            Some(RunwayClearance::Landing { option, .. }) => Some(*option),
+            _ => None,
+        };
+        let heading_deg = self.final_heading(aircraft, along_m, side_m, on_final, app_turn_r);
+        let altitude_ft = self.final_altitude_ft(
+            aircraft,
+            along_m,
+            side_m,
+            heading_error,
+            established,
+            landing_option,
+        );
+        let speed_kt = if established {
+            self.performance.final_kt
+        } else {
+            self.performance.approach_kt
+        };
+
+        step_airborne(
+            aircraft,
+            self.performance,
+            AirborneTarget {
+                speed_kt,
+                altitude_ft,
+                heading_deg,
+                turn_direction: TurnDirection::Shortest,
+            },
+            dt_secs,
+        );
+
+        let (after_along_m, _) = self.geometry.to_local(aircraft.lat_deg, aircraft.lon_deg);
+        if !on_final || after_along_m < 0.0 {
+            self.phase = PatternSimPhase::ActiveCircuit {
+                leg: PatternLeg::BaseToFinal,
+                on_final,
+                established,
+                downwind: DownwindEntry::Pending,
+            };
+            return MotionNext::Stay;
+        }
+
+        self.at_threshold(aircraft, established, landing_option)
+    }
+
+    fn final_heading(
+        &self,
+        aircraft: &PhysicalAircraftState,
+        along_m: f64,
+        side_m: f64,
+        on_final: bool,
+        app_turn_r: f64,
+    ) -> f64 {
+        let final_lookahead_m = (1.6 * app_turn_r).max(400.0);
         // Joined from downwind short of the base corner: fly out to it instead of cutting across.
         let short_of_base = side_m > 0.5 * self.geometry.downwind_offset_m
             && along_m > self.geometry.base_turn_along_m + app_turn_r;
 
-        let heading_deg = if on_final {
+        if on_final {
             let aim_along = (along_m + final_lookahead_m).min(0.0);
             self.heading_to_local(aircraft, aim_along, 0.0, self.geometry.course_deg)
         } else if short_of_base {
@@ -750,7 +773,7 @@ impl TrafficPatternMotion {
                 self.geometry.downwind_offset_m,
                 self.geometry.downwind_course_deg,
             )
-        } else if along_m >= -300.0 {
+        } else if along_m >= -FINAL_CAPTURE_MIN_DISTANCE_M {
             // If joined onto BASE-TO-FINAL ahead of TDZ, steer back toward the final turn fix.
             self.heading_to_local(
                 aircraft,
@@ -761,17 +784,22 @@ impl TrafficPatternMotion {
         } else {
             let base_along = along_m.min(self.geometry.base_turn_along_m);
             self.heading_to_local(aircraft, base_along, 0.0, self.geometry.base_course_deg)
-        };
+        }
+    }
 
-        let speed_kt = if established {
-            self.performance.final_kt
-        } else {
-            self.performance.approach_kt
-        };
-
+    fn final_altitude_ft(
+        &self,
+        aircraft: &PhysicalAircraftState,
+        along_m: f64,
+        side_m: f64,
+        heading_error: f64,
+        established: bool,
+        landing_option: Option<LandingOption>,
+    ) -> f64 {
         let current_ft = f64::from(aircraft.altitude_ft);
         let pattern_ft = f64::from(self.geometry.pattern_height_ft);
-        let inbound = along_m < -300.0 && heading_error <= FINAL_DESCENT_MAX_HEADING_ERROR_DEG;
+        let inbound = along_m < -FINAL_CAPTURE_MIN_DISTANCE_M
+            && heading_error <= FINAL_DESCENT_MAX_HEADING_ERROR_DEG;
         let profile_ft = if inbound {
             let remaining_m = side_m.abs() - along_m;
             let nominal_track_m = (self.geometry.downwind_offset_m
@@ -787,11 +815,7 @@ impl TrafficPatternMotion {
         } else {
             UNCLEARED_APPROACH_FLOOR_FT
         };
-        let landing_option = match &aircraft.runway_clearance {
-            Some(RunwayClearance::Landing { option, .. }) => Some(*option),
-            _ => None,
-        };
-        let target_alt_ft = match landing_option {
+        match landing_option {
             Some(
                 LandingOption::FullStop | LandingOption::StopAndGo | LandingOption::TouchAndGo,
             ) => profile_ft.max(cleared_floor_ft),
@@ -799,36 +823,21 @@ impl TrafficPatternMotion {
                 profile_ft.max(LOW_PASS_MIN_ALTITUDE_FT.max(cleared_floor_ft))
             }
             None => profile_ft.max(UNCLEARED_APPROACH_FLOOR_FT),
-        };
-
-        step_airborne(
-            aircraft,
-            self.performance,
-            AirborneTarget {
-                speed_kt,
-                altitude_ft: target_alt_ft,
-                heading_deg,
-                turn_direction: TurnDirection::Shortest,
-            },
-            dt_secs,
-        );
-
-        let (after_along_m, _) = self.geometry.to_local(aircraft.lat_deg, aircraft.lon_deg);
-        if !on_final || after_along_m < 0.0 {
-            self.phase = PatternSimPhase::ActiveCircuit {
-                on_final,
-                established,
-                downwind: DownwindEntry::Pending,
-            };
-            return RunwayNext::Stay;
         }
+    }
 
+    fn at_threshold(
+        &mut self,
+        aircraft: &mut PhysicalAircraftState,
+        established: bool,
+        landing_option: Option<LandingOption>,
+    ) -> MotionNext {
         let can_touch_down = established && aircraft.altitude_ft <= TOUCHDOWN_MAX_ALTITUDE_FT;
         match landing_option {
             Some(LandingOption::FullStop) if can_touch_down => {
                 touch_down(aircraft, self.geometry.course_deg, GroundState::Arrived);
                 aircraft.traffic_pattern = None;
-                RunwayNext::Rollout(Rollout::new(
+                MotionNext::Rollout(Rollout::new(
                     self.performance,
                     self.geometry.course_deg,
                     GroundState::Arrived,
@@ -838,7 +847,7 @@ impl TrafficPatternMotion {
             Some(LandingOption::StopAndGo) if can_touch_down => {
                 touch_down(aircraft, self.geometry.course_deg, GroundState::DepReady);
                 aircraft.traffic_pattern = None;
-                RunwayNext::Rollout(Rollout::new(
+                MotionNext::Rollout(Rollout::new(
                     self.performance,
                     self.geometry.course_deg,
                     GroundState::DepReady,
@@ -847,19 +856,17 @@ impl TrafficPatternMotion {
             }
             Some(LandingOption::TouchAndGo) if can_touch_down => {
                 touch_down(aircraft, self.geometry.course_deg, GroundState::DepReady);
-                if let Some(tp) = aircraft.traffic_pattern.as_mut() {
-                    tp.leg = PatternLeg::Upwind;
-                    tp.maneuver = PatternManeuver::Normal;
-                }
                 self.phase = PatternSimPhase::TouchAndGoRoll {
                     decel_ticks_remaining: TOUCH_AND_GO_DECEL_TICKS,
                 };
-                RunwayNext::Stay
+                self.maneuver = PatternManeuver::Normal;
+                self.project(aircraft);
+                MotionNext::Stay
             }
             // Low pass, un-cleared arrival at TDZ, or unstable/too-high approach: go around into UPWIND.
             _ => {
                 self.restart_upwind(aircraft);
-                RunwayNext::Stay
+                MotionNext::Stay
             }
         }
     }
@@ -867,12 +874,11 @@ impl TrafficPatternMotion {
     fn step_orbit(
         &self,
         aircraft: &mut PhysicalAircraftState,
-        maneuver: PatternManeuver,
         speed_kt: f64,
         dt_secs: f64,
     ) {
         let current_hdg = f64::from(normalize_heading_f32(f64::from(aircraft.heading_deg)));
-        let (offset, turn_direction) = match maneuver {
+        let (offset, turn_direction) = match self.maneuver {
             PatternManeuver::OrbitLeft => (-90.0, TurnDirection::Left),
             PatternManeuver::OrbitRight => (90.0, TurnDirection::Right),
             _ => return,
@@ -910,12 +916,16 @@ impl TrafficPatternMotion {
 }
 
 /// Direct-to-point airborne leg used when departing a traffic pattern toward a VFR reporting point.
+///
+/// Altitude and speed assignments update this leg in place without cancelling lateral navigation
+/// toward the reporting point; an explicit heading assignment switches to free vectoring.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DirectToPoint {
     performance: AircraftPerformance,
     target_lat_deg: f64,
     target_lon_deg: f64,
     target_alt_ft: f64,
+    speed_override_kt: Option<f64>,
 }
 
 impl DirectToPoint {
@@ -931,10 +941,29 @@ impl DirectToPoint {
             target_lat_deg,
             target_lon_deg,
             target_alt_ft,
+            speed_override_kt: None,
         }
     }
 
-    pub(crate) fn step(&self, aircraft: &mut PhysicalAircraftState, dt_secs: f64) -> RunwayNext {
+    pub fn set_altitude(&mut self, altitude_ft: f64) {
+        self.target_alt_ft = altitude_ft;
+    }
+
+    pub fn set_speed_override(&mut self, speed_kt: Option<f64>) {
+        self.speed_override_kt = speed_kt;
+    }
+
+    #[must_use]
+    pub const fn target_altitude_ft(&self) -> f64 {
+        self.target_alt_ft
+    }
+
+    #[must_use]
+    pub const fn speed_override_kt(&self) -> Option<f64> {
+        self.speed_override_kt
+    }
+
+    pub(crate) fn step(&self, aircraft: &mut PhysicalAircraftState, dt_secs: f64) -> MotionNext {
         let [east, north] = LocalPlane::at(aircraft.lat_deg, aircraft.lon_deg)
             .project(self.target_lat_deg, self.target_lon_deg);
         let dist_m = east.hypot(north);
@@ -943,11 +972,12 @@ impl DirectToPoint {
         } else {
             f64::from(aircraft.heading_deg)
         };
+        let speed_kt = self.speed_override_kt.unwrap_or(self.performance.cruise_kt);
         step_airborne(
             aircraft,
             self.performance,
             AirborneTarget {
-                speed_kt: self.performance.cruise_kt,
+                speed_kt,
                 altitude_ft: self.target_alt_ft,
                 heading_deg,
                 turn_direction: TurnDirection::Shortest,
@@ -955,62 +985,24 @@ impl DirectToPoint {
             dt_secs,
         );
 
-        let speed_mps = self.performance.cruise_kt * METRES_PER_SECOND_PER_KNOT;
-        let turn_r = speed_mps
-            / self
-                .performance
-                .turn_rate_deg_per_sec(self.performance.cruise_kt)
-                .to_radians()
-                .max(f64::EPSILON);
+        let turn_r = self.performance.turn_radius_m(speed_kt);
         let [after_e, after_n] = LocalPlane::at(aircraft.lat_deg, aircraft.lon_deg)
             .project(self.target_lat_deg, self.target_lon_deg);
         if after_e.hypot(after_n) <= turn_r.max(WAYPOINT_CAPTURE_MIN_M) {
-            return RunwayNext::Airborne(AirborneMotion::new(
+            let mut next = AirborneMotion::new(
                 self.performance,
                 AirborneTarget {
-                    speed_kt: self.performance.cruise_kt,
+                    speed_kt,
                     altitude_ft: self.target_alt_ft,
                     heading_deg,
                     turn_direction: TurnDirection::Shortest,
                 },
-            ));
+            );
+            next.set_speed_override(self.speed_override_kt.or(Some(self.performance.cruise_kt)));
+            return MotionNext::Airborne(next);
         }
-        RunwayNext::Stay
+        MotionNext::Stay
     }
-}
-
-fn set_leg(aircraft: &mut PhysicalAircraftState, leg: PatternLeg) {
-    if let Some(tp) = aircraft.traffic_pattern.as_mut() {
-        tp.leg = leg;
-    }
-}
-
-fn touch_down(aircraft: &mut PhysicalAircraftState, course_deg: f64, ground_state: GroundState) {
-    aircraft.altitude_ft = 0.0;
-    aircraft.vertical_speed_fpm = 0.0;
-    aircraft.air_speed_kt = None;
-    aircraft.heading_deg = normalize_heading_f32(course_deg);
-    aircraft.ground_state = ground_state;
-    aircraft.movement_mode = MovementMode::LandingRoll;
-}
-
-fn heading_aligned(aircraft: &PhysicalAircraftState, course_deg: f64) -> bool {
-    turn_delta_deg(
-        f64::from(aircraft.heading_deg),
-        course_deg,
-        TurnDirection::Shortest,
-    )
-    .abs()
-        < 1.0
-}
-
-fn move_along(aircraft: &mut PhysicalAircraftState, course_deg: f64, travel_m: f64) {
-    let (sin, cos) = course_deg.to_radians().sin_cos();
-    locate_aircraft(
-        LocalPlane::at(aircraft.lat_deg, aircraft.lon_deg),
-        [travel_m * sin, travel_m * cos],
-        aircraft,
-    );
 }
 
 #[must_use]

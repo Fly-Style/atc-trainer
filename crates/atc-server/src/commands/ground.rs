@@ -1,9 +1,12 @@
+use std::borrow::Cow;
+
 use atc_shared::aircraft::MovementMode;
 use atc_shared::rules;
-use atc_shared::{AnchorCapability, GroundAnchor, GroundAnchorId, GroundState, PushbackPlan};
+use atc_shared::{AnchorCapability, GroundAnchorId, GroundState, PushbackPlan};
 
 use crate::error::AppError;
 use crate::sessions::SessionRecord;
+use crate::sim::ground::{anchor_with, taxi_route};
 use crate::sim::{AircraftMotion, TrafficSnapshot};
 
 pub(super) enum GroundCommand<'a> {
@@ -23,39 +26,59 @@ pub(super) enum GroundCommand<'a> {
     MarkShutdown,
 }
 
-pub(super) fn anchor_with<'a>(
-    catalog: &'a [GroundAnchor],
-    id: &GroundAnchorId,
-    capability: AnchorCapability,
-) -> Result<&'a GroundAnchor, AppError> {
-    let anchor = catalog
-        .iter()
-        .find(|a| a.id.as_str().eq_ignore_ascii_case(id.as_str()))
-        .ok_or_else(|| AppError::BadRequest(format!("Unknown ground anchor {id}")))?;
-    if !anchor.capabilities.contains(&capability) {
-        return Err(AppError::BadRequest(format!(
-            "Anchor {id} does not support {capability:?}"
-        )));
+fn describe_ground_command(command: &GroundCommand<'_>) -> Cow<'static, str> {
+    match command {
+        GroundCommand::MarkClearanceReceived => Cow::Borrowed("Marked clearance received"),
+        GroundCommand::StartPushback {
+            anchor_id,
+            facing_deg,
+            with_startup,
+        } => {
+            if *with_startup {
+                Cow::Owned(format!(
+                    "Started pushback & startup to {} facing {:03}°",
+                    anchor_id.as_str(),
+                    facing_deg % 360
+                ))
+            } else {
+                Cow::Owned(format!(
+                    "Started pushback to {} facing {:03}°",
+                    anchor_id.as_str(),
+                    facing_deg % 360
+                ))
+            }
+        }
+        GroundCommand::ApproveStartup => Cow::Borrowed("Approved engine startup"),
+        GroundCommand::SetGroundRoute { anchor_ids } => {
+            if anchor_ids.is_empty() {
+                Cow::Borrowed("Cleared ground route")
+            } else {
+                let mut summary = String::with_capacity(24 + anchor_ids.len() * 10);
+                summary.push_str("Assigned ground route ");
+                for (idx, id) in anchor_ids.iter().enumerate() {
+                    if idx > 0 {
+                        summary.push_str(" -> ");
+                    }
+                    summary.push_str(id.as_str());
+                }
+                Cow::Owned(summary)
+            }
+        }
+        GroundCommand::MoveGroundAircraft => Cow::Borrowed("Started ground movement"),
+        GroundCommand::StopGroundAircraft => Cow::Borrowed("Stopped ground movement"),
+        GroundCommand::MarkDepReady => Cow::Borrowed("Marked departure ready"),
+        GroundCommand::MarkShutdown => Cow::Borrowed("Marked engine shutdown"),
     }
-    Ok(anchor)
-}
-
-pub(crate) fn taxi_route<'a>(
-    catalog: &'a [GroundAnchor],
-    ids: &[GroundAnchorId],
-) -> Result<Vec<&'a GroundAnchor>, AppError> {
-    ids.iter()
-        .map(|id| anchor_with(catalog, id, AnchorCapability::Taxi))
-        .collect()
 }
 
 pub(super) fn apply(
     rec: &mut SessionRecord,
     idx: usize,
     command: GroundCommand<'_>,
-) -> Result<&'static str, AppError> {
+) -> Result<Cow<'static, str>, AppError> {
     use GroundState::{Arrived, Cleared, DepReady, Pushback, Shutdown, Startup};
 
+    let description = describe_ground_command(&command);
     let (before, rest) = rec.aircraft.split_at_mut(idx);
     let (aircraft, after) = rest.split_first_mut().ok_or(AppError::AircraftNotFound)?;
     let id = &aircraft.aircraft_id;
@@ -65,7 +88,6 @@ pub(super) fn apply(
         GroundCommand::MarkClearanceReceived => {
             rules::mark_clearance_received(p)?;
             p.ground_state = Cleared;
-            Ok("mark_clearance_received")
         }
         GroundCommand::StartPushback {
             anchor_id,
@@ -74,7 +96,7 @@ pub(super) fn apply(
         } => {
             rules::start_pushback(p)?;
             let anchor = anchor_with(
-                &rec.anchors,
+                &rec.catalog.anchors,
                 anchor_id,
                 AnchorCapability::PushbackFacing(facing_deg),
             )?;
@@ -88,7 +110,6 @@ pub(super) fn apply(
                 .or_default()
                 .start_pushback(p, anchor, plan);
             p.ground_state = Pushback;
-            Ok("start_pushback")
         }
         GroundCommand::ApproveStartup => {
             rules::approve_startup(p)?;
@@ -96,11 +117,10 @@ pub(super) fn apply(
             if state == Pushback {
                 p.movement_mode = MovementMode::Holding;
             }
-            Ok("approve_startup")
         }
         GroundCommand::SetGroundRoute { anchor_ids } => {
             rules::set_ground_route(p)?;
-            let route = taxi_route(&rec.anchors, anchor_ids)?;
+            let route = taxi_route(&rec.catalog.anchors, anchor_ids)?;
             if matches!(state, Startup | Arrived) {
                 p.draft_ground_route.clear();
                 p.draft_ground_route
@@ -109,9 +129,8 @@ pub(super) fn apply(
                 rec.motions
                     .entry(id.clone())
                     .or_default()
-                    .replace_route(p, &route, &rec.anchors);
+                    .replace_route(p, &route, &rec.catalog.anchors);
             }
-            Ok("set_ground_route")
         }
         GroundCommand::MoveGroundAircraft => {
             let next_state = rules::move_ground(p)?;
@@ -123,8 +142,8 @@ pub(super) fn apply(
             let occupied =
                 || AppError::BadRequest("Occupied anchor within 35 m on the ground route".into());
             if starting {
-                let route = taxi_route(&rec.anchors, &p.draft_ground_route)?;
-                let motion = AircraftMotion::start_taxi(p, &route, &rec.anchors, others)
+                let route = taxi_route(&rec.catalog.anchors, &p.draft_ground_route)?;
+                let motion = AircraftMotion::start_taxi(p, &route, &rec.catalog.anchors, others)
                     .ok_or_else(occupied)?;
                 rec.motions.insert(id.clone(), motion);
                 p.draft_ground_route.clear();
@@ -138,24 +157,22 @@ pub(super) fn apply(
                 }
             }
             p.ground_state = next_state;
-            Ok("move_ground_aircraft")
         }
         GroundCommand::StopGroundAircraft => {
             rules::stop_ground(p)?;
             if let Some(motion) = rec.motions.get_mut(id) {
                 motion.request_stop();
             }
-            Ok("stop_ground_aircraft")
         }
         GroundCommand::MarkDepReady | GroundCommand::MarkShutdown => {
-            let (target_state, target_mode, action) = match command {
+            let (target_state, target_mode) = match command {
                 GroundCommand::MarkDepReady => {
                     rules::mark_dep_ready(p)?;
-                    (DepReady, MovementMode::Holding, "mark_dep_ready")
+                    (DepReady, MovementMode::Holding)
                 }
                 GroundCommand::MarkShutdown => {
                     rules::mark_shutdown(p)?;
-                    (Shutdown, MovementMode::Parked, "mark_shutdown")
+                    (Shutdown, MovementMode::Parked)
                 }
                 _ => unreachable!(),
             };
@@ -166,7 +183,7 @@ pub(super) fn apply(
             p.auto_stopped_for_occupancy = false;
             p.ground_state = target_state;
             p.movement_mode = target_mode;
-            Ok(action)
         }
     }
+    Ok(description)
 }
