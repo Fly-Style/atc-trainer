@@ -20,12 +20,10 @@ const UNSUPPORTED_HTTPS_MSG: &str = "HTTPS is not supported yet. Use an http:// 
 ///
 /// Returns an error for malformed addresses, unsupported schemes (including `https://`), or extra URL parts.
 pub fn host_address(address: &str) -> Result<String, &'static str> {
-    parse_http_origin(address, false)
-        .map(|origin| origin.origin_string())
-        .map_err(|error| match error {
-            HttpError::UnsupportedScheme => UNSUPPORTED_HTTPS_MSG,
-            _ => INVALID_HOST_ADDRESS_MSG,
-        })
+    parse_http_origin(address, false).map_err(|error| match error {
+        HttpError::UnsupportedScheme => UNSUPPORTED_HTTPS_MSG,
+        _ => INVALID_HOST_ADDRESS_MSG,
+    })
 }
 
 /// Requests a student seat using an invitation.
@@ -58,10 +56,10 @@ pub async fn join(address: String, invitation: String) -> Result<JoinStudentResp
             }
             HttpError::UnsupportedScheme => UNSUPPORTED_HTTPS_MSG.into(),
             HttpError::InvalidAddress(_) => INVALID_HOST_ADDRESS_MSG.into(),
-            HttpError::Transport(_) => {
+            HttpError::Request(_) | HttpError::Connect(_) => {
                 "Could not reach the host. Check the address and try again.".into()
             }
-            HttpError::ResponseTooLarge | HttpError::InvalidResponse(_) | HttpError::Parse(_) => {
+            HttpError::ResponseTooLarge | HttpError::Body(_) | HttpError::Parse(_) => {
                 "The host returned an incompatible join response.".into()
             }
         })

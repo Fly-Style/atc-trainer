@@ -417,8 +417,12 @@ version = "0.0.1"
 dependencies = [
  "atc-server",
  "atc-shared",
+ "bytes",
  "futures-util",
  "gpui",
+ "http",
+ "http-body-util",
+ "hyper-util",
  "libc",
  "serde",
  "serde_json",
@@ -429,6 +433,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "toml 1.2.3+spec-1.1.0",
+ "url",
 ]
 
 [[package]]
