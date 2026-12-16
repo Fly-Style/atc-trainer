@@ -2,20 +2,17 @@
 //! a dedicated thread inside the desktop process, no separate server binary.
 
 use std::net::TcpListener;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::{fmt, io};
 
 use atc_server::error::AppError;
-use atc_server::logging::{LogActor, PositionEvent};
-use atc_server::sessions::prefixed_id;
-use atc_server::{build_router, serve, Router, ServerConfig};
+use atc_server::{serve, Router, ServerConfig};
 
 const LOOPBACK_EPHEMERAL_ADDR: &str = "127.0.0.1:0";
-use atc_shared::ids::{PositionId, SessionId, TrainerId, TrainerToken};
-use atc_shared::role::StudentPositionType;
+use atc_shared::ids::{SessionId, TrainerToken};
 use atc_shared::scenario::ResolvedScenario;
 use atc_shared::sector::SectorIdentity;
-use atc_shared::session::{ConnectionState, SessionCatalog, SessionStatus, StudentPosition};
+use atc_shared::session::SessionCatalog;
 use thiserror::Error;
 use tokio::sync::oneshot;
 
@@ -102,62 +99,17 @@ pub fn prepare_with_log_dir(
         log_dir,
         builtin_scenario_toml: None,
     };
-    let (router, state) = build_router(config);
-    let trainer_id = TrainerId::new(prefixed_id("tr_", 6));
-    let trainer_token = state.tokens.issue_trainer(trainer_id.clone());
-    let (name, position_type) = scenario.as_ref().map_or_else(
-        || (identity.name.clone(), StudentPositionType::Gnd),
-        |scenario| (scenario.name.clone(), scenario.student_position_type),
-    );
-    let session = state.registry.create_with_scenario(
-        &state.config,
-        name,
-        trainer_id,
-        identity.clone(),
-        scenario,
-        catalog,
-    )?;
-    let (session_id, join_string, log_path, log, start_log) = {
-        let mut record = session
-            .lock()
-            .map_err(|_| AppError::Internal("session state poisoned".into()))?;
-        // Mirrors http::create_student_position without a self-HTTP round trip.
-        record.student_position = Some(StudentPosition {
-            position_id: PositionId::new(prefixed_id("pos_", 6)),
-            position_type,
-            position_callsign: None,
-            frequency_mhz: None,
-            occupied: false,
-            connection_state: ConnectionState::Disconnected,
-        });
-        record.status = SessionStatus::WaitingForStudent;
-        record.revision = record.revision.saturating_add(1);
-        (
-            record.session_id.clone(),
-            record.session_hash.as_str().to_owned(),
-            record.log.file_path().map(Path::to_path_buf),
-            std::sync::Arc::clone(&record.log),
-            record.session_start_log(),
-        )
-    };
-    log.write_session_started(&start_log);
-    log.write_position_active(
-        LogActor::Instructor,
-        position_type,
-        None,
-        None,
-        PositionEvent::Opened,
-    );
+    let embedded = atc_server::embedded::open(config, identity, scenario, catalog)?;
     Ok(HostStartup {
         info: HostInfo {
             address: format!("http://{addr}"),
-            join_string,
-            session_id,
-            trainer_token,
-            log_path,
+            join_string: embedded.join_string,
+            session_id: embedded.session_id,
+            trainer_token: embedded.trainer_token,
+            log_path: embedded.log_path,
         },
         listener,
-        router,
+        router: embedded.router,
     })
 }
 
@@ -237,6 +189,7 @@ mod tests {
     use crate::transport::ws;
     use atc_shared::ids::SectorId;
     use atc_shared::protocol::{JoinStudentResponse, ServerEvent};
+    use atc_shared::role::StudentPositionType;
     use atc_shared::scenario::ScenarioFile;
     use atc_shared::session::{AtcPosition, SessionState};
     use tokio::time::{timeout, Duration};

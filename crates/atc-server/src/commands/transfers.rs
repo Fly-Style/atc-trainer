@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use atc_shared::aircraft::{LabelControlState, PendingTransfer};
 use atc_shared::ids::AtcCallsign;
 use atc_shared::role::StudentPositionType;
@@ -5,7 +7,10 @@ use atc_shared::rules;
 use atc_shared::session::AtcPosition;
 
 use crate::error::AppError;
+use crate::logging::PositionEvent;
 use crate::sessions::SessionRecord;
+
+use super::CommandLog;
 
 /// Resolve a callsign case-insensitively against the session's authoritative `[ATC]` catalog.
 fn resolve_atc_position<'a>(
@@ -18,7 +23,8 @@ fn resolve_atc_position<'a>(
             "ATC position callsign must not be empty".into(),
         ));
     }
-    rec.atc_positions
+    rec.catalog
+        .atc_positions
         .iter()
         .find(|pos| pos.callsign.as_str().eq_ignore_ascii_case(wanted))
         .ok_or_else(|| AppError::BadRequest(format!("Unknown ATC position {wanted}")))
@@ -59,7 +65,7 @@ fn cancel_pending_transfers_for_offline_neighbors(rec: &mut SessionRecord) {
         }
     }
     for idx in cancelled_indices {
-        let _ = super::queue_aircraft_updated(rec, idx);
+        let _ = rec.queue_aircraft_updated(idx);
     }
 }
 
@@ -71,7 +77,7 @@ fn cancel_pending_transfers_for_offline_neighbors(rec: &mut SessionRecord) {
 pub(super) fn select_position(
     rec: &mut SessionRecord,
     callsign: &str,
-) -> Result<AtcCallsign, AppError> {
+) -> Result<CommandLog, AppError> {
     if rec.student_position.is_none() {
         return Err(AppError::StudentPositionMissing);
     }
@@ -98,11 +104,14 @@ pub(super) fn select_position(
     let neighbors_changed = rec.emulated_neighbors.len() != before_neighbors;
     let emulated_delta = neighbors_changed.then(|| rec.emulated_neighbors.clone());
 
-    rec.queue_session_delta(Some(updated_position), emulated_delta);
+    rec.queue_session_delta(Some(updated_position.clone()), emulated_delta);
     if neighbors_changed {
         cancel_pending_transfers_for_offline_neighbors(rec);
     }
-    Ok(canonical)
+    Ok(CommandLog::Position {
+        position: updated_position,
+        event: PositionEvent::Activated,
+    })
 }
 
 /// Instructor sets the active list of emulated neighbor `[ATC]` positions.
@@ -113,7 +122,7 @@ pub(super) fn select_position(
 pub(super) fn set_emulated_neighbors(
     rec: &mut SessionRecord,
     positions: &[AtcCallsign],
-) -> Result<usize, AppError> {
+) -> Result<CommandLog, AppError> {
     let student_callsign = rec
         .student_position
         .as_ref()
@@ -141,73 +150,76 @@ pub(super) fn set_emulated_neighbors(
     rec.emulated_neighbors.clone_from(&normalized);
     rec.queue_session_delta(None, Some(normalized));
     cancel_pending_transfers_for_offline_neighbors(rec);
-    Ok(count)
+    Ok(CommandLog::Text {
+        callsign: None,
+        message: Cow::Owned(format!("Updated emulated neighbors ({count} online)")),
+    })
 }
 
 /// Student assumes a `Free` aircraft that has no pending transfer.
 pub(super) fn assume_aircraft(
     rec: &mut SessionRecord,
     idx: usize,
-) -> Result<&'static str, AppError> {
+) -> Result<Cow<'static, str>, AppError> {
     let student = &mut rec.aircraft[idx].student;
     rules::assume_aircraft(student)?;
     student.label_control = LabelControlState::Assumed;
     student.transferred_to = None;
-    Ok("assumed")
+    Ok(Cow::Borrowed("Assumed aircraft"))
 }
 
 /// Student releases an `Assumed` aircraft that has no pending transfer back to `Free`.
 pub(super) fn release_aircraft(
     rec: &mut SessionRecord,
     idx: usize,
-) -> Result<&'static str, AppError> {
+) -> Result<Cow<'static, str>, AppError> {
     let student = &mut rec.aircraft[idx].student;
     rules::release_aircraft(student)?;
     student.label_control = LabelControlState::Free;
-    Ok("released")
+    Ok(Cow::Borrowed("Released aircraft"))
 }
 
 /// Student accepts an inbound transfer offer from an emulated neighbor.
 pub(super) fn accept_transfer(
     rec: &mut SessionRecord,
     idx: usize,
-) -> Result<&'static str, AppError> {
+) -> Result<Cow<'static, str>, AppError> {
     let student = &mut rec.aircraft[idx].student;
     let _ = rules::require_pending_inbound(student)?;
     student.label_control = LabelControlState::Assumed;
     student.pending_transfer = None;
     student.transferred_to = None;
-    Ok("transfer accepted")
+    Ok(Cow::Borrowed("Accepted inbound transfer"))
 }
 
 fn clear_pending_inbound(
     rec: &mut SessionRecord,
     idx: usize,
-    ok_msg: &'static str,
-) -> Result<&'static str, AppError> {
+    log_msg: &'static str,
+) -> Result<Cow<'static, str>, AppError> {
     let student = &mut rec.aircraft[idx].student;
     let _ = rules::require_pending_inbound(student)?;
     student.pending_transfer = None;
-    Ok(ok_msg)
+    Ok(Cow::Borrowed(log_msg))
 }
 
 fn clear_pending_outbound(
     rec: &mut SessionRecord,
     idx: usize,
-    ok_msg: &'static str,
-) -> Result<&'static str, AppError> {
+    log_msg: &'static str,
+) -> Result<Cow<'static, str>, AppError> {
     let student = &mut rec.aircraft[idx].student;
     let _ = rules::require_pending_outbound(student)?;
     student.pending_transfer = None;
-    Ok(ok_msg)
+    Ok(Cow::Borrowed(log_msg))
 }
 
 /// Student rejects an inbound transfer offer, restoring prior `label_control` and `transferred_to`.
 pub(super) fn reject_transfer(
     rec: &mut SessionRecord,
     idx: usize,
-) -> Result<&'static str, AppError> {
-    clear_pending_inbound(rec, idx, "transfer rejected")
+) -> Result<Cow<'static, str>, AppError> {
+    clear_pending_inbound(rec, idx, "Rejected inbound transfer")
 }
 
 /// Student initiates an outbound transfer of an `Assumed` aircraft to an active emulated neighbor.
@@ -215,22 +227,24 @@ pub(super) fn initiate_outbound_transfer(
     rec: &mut SessionRecord,
     idx: usize,
     target_position: &str,
-) -> Result<AtcCallsign, AppError> {
+) -> Result<Cow<'static, str>, AppError> {
     let canonical = resolve_emulated_neighbor(&rec.emulated_neighbors, target_position)?.clone();
     let student = &mut rec.aircraft[idx].student;
     rules::initiate_outbound_transfer(student)?;
     student.pending_transfer = Some(PendingTransfer::Outbound {
         to_position: canonical.clone(),
     });
-    Ok(canonical)
+    Ok(Cow::Owned(format!(
+        "Offered outbound transfer to {canonical}"
+    )))
 }
 
 /// Student cancels an outbound transfer offer while keeping the aircraft `Assumed`.
 pub(super) fn cancel_outbound_transfer(
     rec: &mut SessionRecord,
     idx: usize,
-) -> Result<&'static str, AppError> {
-    clear_pending_outbound(rec, idx, "transfer cancelled")
+) -> Result<Cow<'static, str>, AppError> {
+    clear_pending_outbound(rec, idx, "Cancelled outbound transfer")
 }
 
 /// Instructor initiates an inbound transfer from an active emulated neighbor to the student.
@@ -238,43 +252,47 @@ pub(super) fn initiate_inbound_transfer(
     rec: &mut SessionRecord,
     idx: usize,
     from_position: &str,
-) -> Result<AtcCallsign, AppError> {
+) -> Result<Cow<'static, str>, AppError> {
     let canonical = resolve_emulated_neighbor(&rec.emulated_neighbors, from_position)?.clone();
     let student = &mut rec.aircraft[idx].student;
     rules::initiate_inbound_transfer(student)?;
     student.pending_transfer = Some(PendingTransfer::Inbound {
         from_position: canonical.clone(),
     });
-    Ok(canonical)
+    Ok(Cow::Owned(format!(
+        "Offered inbound transfer from {canonical}"
+    )))
 }
 
 /// Instructor cancels an inbound transfer offer, restoring prior `label_control` and `transferred_to`.
 pub(super) fn cancel_inbound_transfer(
     rec: &mut SessionRecord,
     idx: usize,
-) -> Result<&'static str, AppError> {
-    clear_pending_inbound(rec, idx, "inbound transfer cancelled")
+) -> Result<Cow<'static, str>, AppError> {
+    clear_pending_inbound(rec, idx, "Cancelled inbound transfer (inbound transfer cancelled)")
 }
 
 /// Instructor accepts a student's pending outbound transfer on behalf of the target neighbor.
 pub(super) fn accept_outbound_transfer(
     rec: &mut SessionRecord,
     idx: usize,
-) -> Result<AtcCallsign, AppError> {
+) -> Result<Cow<'static, str>, AppError> {
     let student = &mut rec.aircraft[idx].student;
     let target = rules::require_pending_outbound(student)?.clone();
     student.pending_transfer = None;
     student.label_control = LabelControlState::Transferred;
     student.transferred_to = Some(target.clone());
-    Ok(target)
+    Ok(Cow::Owned(format!(
+        "Accepted outbound transfer to {target}"
+    )))
 }
 
 /// Instructor rejects a student's pending outbound transfer; aircraft remains `Assumed`.
 pub(super) fn reject_outbound_transfer(
     rec: &mut SessionRecord,
     idx: usize,
-) -> Result<&'static str, AppError> {
-    clear_pending_outbound(rec, idx, "outbound transfer rejected")
+) -> Result<Cow<'static, str>, AppError> {
+    clear_pending_outbound(rec, idx, "Rejected outbound transfer (outbound transfer rejected)")
 }
 
 #[cfg(test)]
@@ -342,10 +360,11 @@ mod tests {
         ];
 
         Arc::new(Mutex::new(SessionRecord {
-            anchors: Vec::new(),
+            catalog: SessionCatalog {
+                atc_positions,
+                ..SessionCatalog::default()
+            },
             runways: atc_shared::runway::RunwayCatalog::default(),
-            traffic_patterns: Vec::new(),
-            vfr_points: Vec::new(),
             motions: Default::default(),
             session_id: SessionId::new("sess_trf"),
             session_hash: SessionHash::new("join-TRF"),
@@ -354,7 +373,6 @@ mod tests {
             sector_id: SectorId::new("sec_test"),
             sector_name: "UKBU".into(),
             airport_icao: Some("UKBB".into()),
-            atc_positions,
             emulated_neighbors: Vec::new(),
             student_position: Some(StudentPosition {
                 position_id: PositionId::new("pos_trf"),

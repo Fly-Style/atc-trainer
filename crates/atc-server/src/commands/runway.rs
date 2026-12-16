@@ -1,13 +1,16 @@
+use std::borrow::Cow;
+
 use atc_shared::aircraft::{LandingOption, RunwayClearance};
 use atc_shared::performance::AircraftPerformance;
 use atc_shared::rules;
 use atc_shared::{AnchorCapability, GroundAnchorId, GroundState};
 
 use crate::error::AppError;
+use crate::phase::landing_option_label;
 use crate::sessions::SessionRecord;
-use crate::sim::runway::{go_around, Approach, Rollout, TakeoffRoll, DEFAULT_DEPARTURE_CLIMB_FT};
-
-use super::ground::anchor_with;
+use crate::sim::ground::anchor_with;
+use crate::sim::runway::{go_around_plan, Approach, Rollout, DEFAULT_DEPARTURE_CLIMB_FT};
+use crate::sim::{AircraftMotion, MotionStart};
 
 fn bad_request(message: impl Into<String>) -> AppError {
     AppError::BadRequest(message.into())
@@ -19,39 +22,50 @@ fn course(rec: &SessionRecord, runway: &str) -> Result<f64, AppError> {
         .ok_or_else(|| bad_request(format!("Unknown runway designator {runway}")))
 }
 
-/// Start a line-up and takeoff from a `TORA` anchor or after a stop-and-go.
-pub(super) fn takeoff(rec: &mut SessionRecord, idx: usize) -> Result<String, AppError> {
+/// Resolved runway, true course, and aircraft performance shared by IFR/VFR takeoff clearances.
+pub(super) struct TakeoffClearance {
+    pub(super) runway: String,
+    pub(super) course_deg: f64,
+    pub(super) performance: AircraftPerformance,
+}
+
+/// Validate takeoff eligibility at a `TORA` anchor (or post-stop-and-go) and resolve its runway.
+pub(super) fn takeoff_clearance(
+    rec: &SessionRecord,
+    idx: usize,
+) -> Result<TakeoffClearance, AppError> {
     let aircraft = &rec.aircraft[idx];
     let grant = rules::takeoff(&aircraft.physical, &rec.runways)?;
-    let runway = grant.runway.to_string();
-    let course_deg = rec.runways.course_deg(grant.runway);
-    let climb_ft = aircraft
+    Ok(TakeoffClearance {
+        runway: grant.runway.to_string(),
+        course_deg: rec.runways.course_deg(grant.runway),
+        performance: AircraftPerformance::for_model(aircraft.model()),
+    })
+}
+
+/// Start a line-up and takeoff from a `TORA` anchor or after a stop-and-go.
+pub(super) fn takeoff(
+    rec: &mut SessionRecord,
+    idx: usize,
+) -> Result<Cow<'static, str>, AppError> {
+    let clearance = takeoff_clearance(rec, idx)?;
+    let climb_altitude_ft = rec.aircraft[idx]
         .flight_plan
         .cruise_altitude_ft
         .filter(|feet| *feet > 0)
         .map_or(DEFAULT_DEPARTURE_CLIMB_FT, f64::from);
-    let performance = AircraftPerformance::for_model(aircraft.model());
 
-    let aircraft = &mut rec.aircraft[idx];
-    let p = &mut aircraft.physical;
-    let roll = TakeoffRoll::start(p, performance, course_deg, climb_ft);
-    p.active_ground_route.clear();
-    p.draft_ground_route.clear();
-    p.active_ground_leg_speed_kt = None;
-    p.auto_stopped_for_occupancy = false;
-    p.ground_state = GroundState::DepReady;
-    p.runway_clearance = Some(RunwayClearance::Takeoff {
-        runway: runway.clone(),
-    });
-    p.traffic_pattern = None;
-    p.airborne_targets = None;
-    aircraft.draft_path = None;
-    aircraft.active_path = None;
-    rec.motions
-        .entry(aircraft.aircraft_id.clone())
-        .or_default()
-        .start_takeoff(roll);
-    Ok(runway)
+    let runway = clearance.runway.clone();
+    rec.start_motion(
+        idx,
+        MotionStart::Takeoff {
+            runway: clearance.runway,
+            performance: clearance.performance,
+            course_deg: clearance.course_deg,
+            climb_altitude_ft,
+        },
+    );
+    Ok(Cow::Owned(format!("Cleared for takeoff RWY {runway}")))
 }
 
 /// Start an approach to a `TDZ` anchor with a landing option.
@@ -64,48 +78,57 @@ pub(super) fn land(
     idx: usize,
     anchor_id: &GroundAnchorId,
     option: LandingOption,
-) -> Result<String, AppError> {
-    let tdz = anchor_with(&rec.anchors, anchor_id, AnchorCapability::Tdz)?;
+) -> Result<Cow<'static, str>, AppError> {
+    let tdz = anchor_with(&rec.catalog.anchors, anchor_id, AnchorCapability::Tdz)?;
     let designator = rules::land(&rec.aircraft[idx].physical, tdz)?;
     let runway = designator.to_string();
 
     if rec.aircraft[idx].physical.traffic_pattern.is_some() {
-        let aircraft = &mut rec.aircraft[idx];
-        aircraft.physical.runway_clearance = Some(RunwayClearance::Landing {
-            runway: runway.clone(),
-            option,
-        });
-        aircraft.draft_path = None;
-        aircraft.active_path = None;
-        return Ok(runway);
+        let aircraft_id = rec.aircraft[idx].aircraft_id.clone();
+        if let Some(pattern) = rec
+            .motions
+            .get_mut(&aircraft_id)
+            .and_then(AircraftMotion::traffic_pattern_mut)
+        {
+            let aircraft = &mut rec.aircraft[idx];
+            pattern.clear_to_land(&mut aircraft.physical, runway.clone(), option);
+            aircraft.draft_path = None;
+            aircraft.active_path = None;
+        }
+        return Ok(Cow::Owned(format!(
+            "Cleared to land RWY {runway} ({})",
+            landing_option_label(option)
+        )));
     }
 
     let course_deg = rec.runways.course_deg(designator);
-    let aircraft = &mut rec.aircraft[idx];
     let approach = Approach::new(
-        AircraftPerformance::for_model(aircraft.model()),
+        AircraftPerformance::for_model(rec.aircraft[idx].model()),
         tdz,
         course_deg,
         option,
     );
-    aircraft.physical.runway_clearance = Some(RunwayClearance::Landing {
-        runway: runway.clone(),
-        option,
-    });
-    aircraft.physical.airborne_targets = None;
-    aircraft.draft_path = None;
-    aircraft.active_path = None;
-    rec.motions
-        .entry(aircraft.aircraft_id.clone())
-        .or_default()
-        .start_approach(approach);
-    Ok(runway)
+    rec.start_motion(
+        idx,
+        MotionStart::Approach {
+            runway: runway.clone(),
+            option,
+            approach,
+        },
+    );
+    Ok(Cow::Owned(format!(
+        "Cleared to land RWY {runway} ({})",
+        landing_option_label(option)
+    )))
 }
 
 /// Climb out on the landing runway course, or restart `UPWIND` in an active pattern.
 ///
 /// Requires an active landing clearance or an established `BASE-TO-FINAL` pattern leg.
-pub(super) fn trigger_go_around(rec: &mut SessionRecord, idx: usize) -> Result<(), AppError> {
+pub(super) fn trigger_go_around(
+    rec: &mut SessionRecord,
+    idx: usize,
+) -> Result<Cow<'static, str>, AppError> {
     rules::go_around(&rec.aircraft[idx].physical)?;
 
     if rec.aircraft[idx].physical.traffic_pattern.is_some() {
@@ -113,13 +136,13 @@ pub(super) fn trigger_go_around(rec: &mut SessionRecord, idx: usize) -> Result<(
         if let Some(pattern) = rec
             .motions
             .get_mut(&aircraft_id)
-            .and_then(crate::sim::AircraftMotion::traffic_pattern_mut)
+            .and_then(AircraftMotion::traffic_pattern_mut)
         {
             let aircraft = &mut rec.aircraft[idx];
             pattern.restart_upwind(&mut aircraft.physical);
             aircraft.draft_path = None;
             aircraft.active_path = None;
-            return Ok(());
+            return Ok(Cow::Borrowed("Instructed to go around"));
         }
     }
 
@@ -127,37 +150,35 @@ pub(super) fn trigger_go_around(rec: &mut SessionRecord, idx: usize) -> Result<(
         Some(RunwayClearance::Landing { runway, .. }) => course(rec, runway)?,
         _ => f64::from(rec.aircraft[idx].physical.heading_deg),
     };
-    let aircraft = &mut rec.aircraft[idx];
-    let performance = AircraftPerformance::for_model(aircraft.model());
-    let motion = go_around(&mut aircraft.physical, performance, course_deg);
-    aircraft.draft_path = None;
-    aircraft.active_path = None;
-    rec.motions
-        .entry(aircraft.aircraft_id.clone())
-        .or_default()
-        .set_airborne(motion);
-    Ok(())
+    let performance = AircraftPerformance::for_model(rec.aircraft[idx].model());
+    let (motion, targets) = go_around_plan(&rec.aircraft[idx].physical, performance, course_deg);
+    rec.start_motion(
+        idx,
+        MotionStart::Airborne {
+            motion,
+            targets: Some(targets),
+            runway_clearance: None,
+        },
+    );
+    Ok(Cow::Borrowed("Instructed to go around"))
 }
 
 /// Brake to a stop on the runway during an active line-up or takeoff roll.
-pub(super) fn reject_takeoff(rec: &mut SessionRecord, idx: usize) -> Result<(), AppError> {
+pub(super) fn reject_takeoff(
+    rec: &mut SessionRecord,
+    idx: usize,
+) -> Result<Cow<'static, str>, AppError> {
     rules::reject_takeoff(&rec.aircraft[idx].physical)?;
-    let aircraft = &mut rec.aircraft[idx];
-    aircraft.physical.traffic_pattern = None;
-    aircraft.active_path = None;
-    aircraft.draft_path = None;
-    let performance = AircraftPerformance::for_model(aircraft.model());
-    let heading_deg = f64::from(aircraft.physical.heading_deg);
-    rec.motions
-        .entry(aircraft.aircraft_id.clone())
-        .or_default()
-        .start_rollout(Rollout::new(
-            performance,
-            heading_deg,
-            GroundState::TaxiOut,
-            false,
-        ));
-    Ok(())
+    let performance = AircraftPerformance::for_model(rec.aircraft[idx].model());
+    let heading_deg = f64::from(rec.aircraft[idx].physical.heading_deg);
+    rec.start_motion(
+        idx,
+        MotionStart::Rollout {
+            rollout: Rollout::new(performance, heading_deg, GroundState::TaxiOut, false),
+            runway_clearance: None,
+        },
+    );
+    Ok(Cow::Borrowed("Triggered rejected takeoff"))
 }
 
 #[cfg(test)]

@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use atc_shared::ids::{PositionId, TrainerId};
+use atc_shared::ids::TrainerId;
 use atc_shared::protocol::{
     CreateSessionRequest, CreateSessionResponse, CreateStudentPositionRequest,
     CreateStudentPositionResponse, JoinStudentRequest, JoinStudentResponse, StartSessionRequest,
@@ -8,9 +8,7 @@ use atc_shared::protocol::{
 };
 use atc_shared::role::Role;
 use atc_shared::sector::SectorIdentity;
-use atc_shared::session::{
-    ConnectionState, SessionCatalog, SessionState, SessionStatus, StudentPosition,
-};
+use atc_shared::session::{SessionCatalog, SessionState};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::Json;
@@ -110,38 +108,15 @@ pub async fn create_student_position(
         .registry
         .get(session_id.as_str())
         .ok_or(AppError::SessionNotFound)?;
-    let (position_id, log) = {
+    let (position, log) = {
         let mut rec = lock_session(&arc)?;
-        if rec.status == SessionStatus::Ended {
-            return Err(AppError::SessionEnded);
-        }
-        if rec.student_position.is_some() {
-            return Err(AppError::StudentPositionAlreadyExists);
-        }
-        let position_id = PositionId::new(prefixed_id("pos_", 6));
-        rec.student_position = Some(StudentPosition {
-            position_id: position_id.clone(),
-            position_type: req.position_type,
-            position_callsign: None,
-            frequency_mhz: None,
-            occupied: false,
-            connection_state: ConnectionState::Disconnected,
-        });
-        rec.status = SessionStatus::WaitingForStudent;
-        rec.ensure_sim_task(&arc);
-        rec.revision = rec.revision.saturating_add(1);
-        (position_id, Arc::clone(&rec.log))
+        let position = rec.open_student_position(&arc, req.position_type)?;
+        (position, Arc::clone(&rec.log))
     };
-    log.write_position_active(
-        LogActor::Instructor,
-        req.position_type,
-        None,
-        None,
-        PositionEvent::Opened,
-    );
+    log.write_position_active(LogActor::Instructor, &position, PositionEvent::Opened);
     Ok(Json(CreateStudentPositionResponse {
-        position_id,
-        position_type: req.position_type,
+        position_id: position.position_id,
+        position_type: position.position_type,
         status: POSITION_OPEN_RESPONSE.into(),
     }))
 }
@@ -154,61 +129,27 @@ pub async fn join_student(
         .registry
         .find_by_hash(&req.session_hash)
         .ok_or(AppError::InvalidSessionHash)?;
-    let (
-        session_id,
-        position_id,
-        position_type,
-        position_callsign,
-        frequency_mhz,
-        sector_id,
-        sector_name,
-        airport_icao,
-        log,
-    ) = {
+    let (session_id, position, sector_id, sector_name, airport_icao, log) = {
         let mut rec = lock_session(&arc)?;
-        let position = rec
-            .student_position
-            .as_mut()
-            .ok_or(AppError::StudentPositionMissing)?;
-        if position.occupied {
-            return Err(AppError::StudentPositionOccupied);
-        }
-        position.occupied = true;
-        let position_id = position.position_id.clone();
-        let position_type = position.position_type;
-        let position_callsign = position
-            .position_callsign
-            .as_ref()
-            .map(|c| c.as_str().to_owned());
-        let frequency_mhz = position.frequency_mhz.clone();
-        rec.revision = rec.revision.saturating_add(1);
+        let position = rec.occupy_student_position()?;
         (
             rec.session_id.clone(),
-            position_id,
-            position_type,
-            position_callsign,
-            frequency_mhz,
+            position,
             rec.sector_id.clone(),
             rec.sector_name.clone(),
             rec.airport_icao.clone(),
             Arc::clone(&rec.log),
         )
     };
-    log.write_position_active(
-        LogActor::Student,
-        position_type,
-        position_callsign.as_deref(),
-        frequency_mhz.as_deref(),
-        PositionEvent::Joined,
-    );
+    log.write_position_active(LogActor::Student, &position, PositionEvent::Joined);
     let student_token = state
         .tokens
-        .issue_student(session_id.clone(), position_id.clone());
+        .issue_student(session_id.clone(), position.position_id.clone());
     Ok(Json(JoinStudentResponse {
         student_token,
         session_id,
-        position_id,
-        position_type,
+        position_id: position.position_id,
+        position_type: position.position_type,
         sector_id,
         sector_name,
         airport_icao,
@@ -228,13 +169,8 @@ pub async fn start_session(
         .ok_or(AppError::SessionNotFound)?;
     let (status, log, start_log) = {
         let mut rec = lock_session(&arc)?;
-        if rec.student_position.is_none() {
-            return Err(AppError::StudentPositionMissing);
-        }
-        rec.status = SessionStatus::Running;
-        rec.ensure_sim_task(&arc);
-        rec.revision = rec.revision.saturating_add(1);
-        (rec.status, Arc::clone(&rec.log), rec.session_start_log())
+        let start_log = rec.start(&arc)?;
+        (rec.status, Arc::clone(&rec.log), start_log)
     };
     log.write_session_started(&start_log);
     Ok(Json(StartSessionResponse { status }))

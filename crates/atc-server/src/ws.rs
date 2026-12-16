@@ -5,7 +5,6 @@ use atc_shared::protocol::{
     ClientEvent, CommandRejectedPayload, HelloPayload, OutgoingWsEnvelope, ServerEvent, WsEnvelope,
 };
 use atc_shared::role::Role;
-use atc_shared::session::ConnectionState;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
@@ -70,45 +69,11 @@ struct ConnectionGuard {
 
 impl Drop for ConnectionGuard {
     fn drop(&mut self) {
-        let disconnect_log = if let Ok(mut rec) = lock_session(&self.arc) {
-            match &self.subject {
-                TokenSubject::Trainer { trainer_id } => {
-                    if let Some(trainer) = rec
-                        .trainers
-                        .iter_mut()
-                        .find(|trainer| trainer.trainer_id == *trainer_id)
-                    {
-                        trainer.connected = false;
-                    }
-                    None
-                }
-                TokenSubject::Student { .. } => {
-                    let log = Arc::clone(&rec.log);
-                    rec.student_position.as_mut().map(|position| {
-                        position.connection_state = ConnectionState::Disconnected;
-                        (
-                            log,
-                            position.position_type,
-                            position
-                                .position_callsign
-                                .as_ref()
-                                .map(|c| c.as_str().to_owned()),
-                            position.frequency_mhz.clone(),
-                        )
-                    })
-                }
-            }
-        } else {
-            None
-        };
-        if let Some((log, position_type, callsign, frequency)) = disconnect_log {
-            log.write_position_active(
-                LogActor::Student,
-                position_type,
-                callsign.as_deref(),
-                frequency.as_deref(),
-                PositionEvent::Disconnected,
-            );
+        let disconnect_log = lock_session(&self.arc)
+            .ok()
+            .and_then(|mut rec| rec.set_connected(&self.subject, false));
+        if let Some((log, position)) = disconnect_log {
+            log.write_position_active(LogActor::Student, &position, PositionEvent::Disconnected);
         }
     }
 }
@@ -141,43 +106,11 @@ async fn handle_socket(
             return;
         };
         rec.ensure_sim_task(&arc);
-        let connect_log = match &subject {
-            TokenSubject::Trainer { trainer_id } => {
-                if let Some(trainer) = rec
-                    .trainers
-                    .iter_mut()
-                    .find(|trainer| trainer.trainer_id == *trainer_id)
-                {
-                    trainer.connected = true;
-                }
-                None
-            }
-            TokenSubject::Student { .. } => {
-                let log = Arc::clone(&rec.log);
-                rec.student_position.as_mut().map(|position| {
-                    position.connection_state = ConnectionState::Connected;
-                    (
-                        log,
-                        position.position_type,
-                        position
-                            .position_callsign
-                            .as_ref()
-                            .map(|c| c.as_str().to_owned()),
-                        position.frequency_mhz.clone(),
-                    )
-                })
-            }
-        };
+        let connect_log = rec.set_connected(&subject, true);
         (rec.to_state(), connect_log)
     };
-    if let Some((log, position_type, callsign, frequency)) = connect_log {
-        log.write_position_active(
-            LogActor::Student,
-            position_type,
-            callsign.as_deref(),
-            frequency.as_deref(),
-            PositionEvent::Connected,
-        );
+    if let Some((log, position)) = connect_log {
+        log.write_position_active(LogActor::Student, &position, PositionEvent::Connected);
     }
     let snapshot_revision = snapshot.revision;
     let snapshot = ServerEvent::SessionState(Box::new(snapshot));

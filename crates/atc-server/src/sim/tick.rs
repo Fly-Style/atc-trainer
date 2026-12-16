@@ -1,7 +1,6 @@
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-use atc_shared::aircraft::MovementMode;
 use atc_shared::ids::AircraftId;
 use atc_shared::protocol::{AircraftEventPayload, AircraftRemovedPayload, ServerEvent};
 use atc_shared::session::SessionStatus;
@@ -9,13 +8,12 @@ use atc_shared::visibility::ControlledVolume;
 use tokio::task::JoinHandle;
 use tokio::time::{interval_at, Instant, MissedTickBehavior};
 
-use crate::logging::{
-    AircraftPhase, AircraftTelemetry, LogActor, PhaseChangeRecord, PositionTrackSample, SessionLog,
-};
+use crate::logging::{LogActor, PhaseChangeRecord, PositionTrackSample, SessionLog};
+use crate::phase::{AircraftPhase, AircraftTelemetry};
 use crate::sessions::{lock_session, publish_session_events, SessionRecord};
 
 use super::runway;
-use super::{AircraftMotion, TrafficSnapshot};
+use super::TrafficSnapshot;
 
 pub const SIM_TICK_SECS: f64 = 1.0;
 pub const POSITION_TRACK_INTERVAL_SECS: f64 = 10.0;
@@ -84,12 +82,8 @@ pub fn step_session_into_with_logs(
 
     rec.position_track_elapsed_secs += dt_secs;
 
-    let has_pending_work = !rec.motions.is_empty()
-        || rec.aircraft.iter().any(|ac| {
-            ac.active_path.is_some()
-                || (ac.physical.movement_mode == MovementMode::Pushback
-                    && ac.physical.active_pushback.is_some())
-        });
+    let has_pending_work =
+        !rec.motions.is_empty() || rec.aircraft.iter().any(|ac| ac.active_path.is_some());
 
     if has_pending_work {
         snapshots.clear();
@@ -99,53 +93,41 @@ pub fn step_session_into_with_logs(
                 .map(|ac| TrafficSnapshot::from(&ac.physical)),
         );
 
-        let SessionRecord {
-            anchors,
-            runways,
-            student_position,
-            motions,
-            aircraft,
-            revision,
-            ..
-        } = rec;
-        let airport = runways.centroid();
-        let departure_volume =
-            ControlledVolume::for_departures(student_position.as_ref().map(|pos| pos.position_type));
+        let airport = rec.runways.centroid();
+        let departure_volume = ControlledVolume::for_departures(
+            rec.student_position.as_ref().map(|pos| pos.position_type),
+        );
         let mut left_tower_view = false;
 
-        for (idx, ac) in aircraft.iter_mut().enumerate() {
-            let phase_before = AircraftPhase::from_physical(&ac.physical);
-            let needs_pushback_entry = ac.physical.movement_mode == MovementMode::Pushback
-                && ac.physical.active_pushback.is_some()
-                && !motions.contains_key(&ac.aircraft_id);
-            if needs_pushback_entry {
-                motions.insert(ac.aircraft_id.clone(), AircraftMotion::default());
-            }
+        for idx in 0..rec.aircraft.len() {
+            let phase_before = AircraftPhase::from_physical(&rec.aircraft[idx].physical);
+            let aircraft_id = rec.aircraft[idx].aircraft_id.clone();
 
             let mut changed = false;
             let mut remove_motion = false;
-            if let Some(motion) = motions.get_mut(&ac.aircraft_id) {
+            if let Some(motion) = rec.motions.get_mut(&aircraft_id) {
                 let others = snapshots[..idx]
                     .iter()
                     .chain(&snapshots[idx + 1..])
                     .copied();
-                changed = motion.step(&mut ac.physical, anchors, others, dt_secs);
-                if !motion.is_flight_path_active() && ac.active_path.is_some() {
-                    ac.active_path = None;
+                changed = motion.step(&mut rec.aircraft[idx].physical, others, dt_secs);
+                if !motion.is_flight_path_active() && rec.aircraft[idx].active_path.is_some() {
+                    rec.aircraft[idx].active_path = None;
                     changed = true;
                 }
                 remove_motion = motion.is_idle();
-            } else if ac.active_path.is_some() {
-                ac.active_path = None;
+            } else if rec.aircraft[idx].active_path.is_some() {
+                rec.aircraft[idx].active_path = None;
                 changed = true;
             }
 
             if remove_motion {
-                motions.remove(&ac.aircraft_id);
+                rec.motions.remove(&aircraft_id);
             }
 
-            let phase_after = AircraftPhase::from_physical(&ac.physical);
+            let phase_after = AircraftPhase::from_physical(&rec.aircraft[idx].physical);
             if phase_before != phase_after {
+                let ac = &rec.aircraft[idx];
                 logs.phase_changes.push(PhaseChangeRecord {
                     aircraft_id: ac.aircraft_id.clone(),
                     callsign: ac.callsign.clone(),
@@ -155,29 +137,32 @@ pub fn step_session_into_with_logs(
                 });
             }
 
-            if runway::departure_left_controlled_volume(&ac.physical, airport, departure_volume) {
-                motions.remove(&ac.aircraft_id);
+            if runway::departure_left_controlled_volume(
+                &rec.aircraft[idx].physical,
+                airport,
+                departure_volume,
+            ) {
+                rec.motions.remove(&aircraft_id);
                 left_tower_view = true;
-                *revision = revision.saturating_add(1);
+                let revision = rec.next_revision();
                 logs.removals
-                    .push((ac.aircraft_id.clone(), ac.callsign.clone()));
+                    .push((aircraft_id.clone(), rec.aircraft[idx].callsign.clone()));
                 emits.push(PendingSimEmit {
-                    aircraft_id: ac.aircraft_id.clone(),
+                    aircraft_id: aircraft_id.clone(),
                     event: Arc::new(ServerEvent::AircraftRemoved(AircraftRemovedPayload {
-                        aircraft_id: ac.aircraft_id.clone(),
-                        revision: *revision,
+                        aircraft_id,
+                        revision,
                     })),
                     action: ACTION_LEFT_TOWER_VIEW,
                 });
             } else if changed {
-                *revision = revision.saturating_add(1);
-                ac.revision = *revision;
+                let revision = rec.next_revision();
+                rec.aircraft[idx].revision = revision;
+                let aircraft = rec.aircraft[idx].clone();
                 emits.push(PendingSimEmit {
-                    aircraft_id: ac.aircraft_id.clone(),
+                    aircraft_id,
                     event: Arc::new(ServerEvent::AircraftUpdated(Box::new(
-                        AircraftEventPayload {
-                            aircraft: ac.clone(),
-                        },
+                        AircraftEventPayload { aircraft },
                     ))),
                     action: ACTION_SIM_TICK,
                 });
@@ -185,7 +170,7 @@ pub fn step_session_into_with_logs(
         }
 
         if left_tower_view {
-            aircraft.retain(|ac| {
+            rec.aircraft.retain(|ac| {
                 !runway::departure_left_controlled_volume(&ac.physical, airport, departure_volume)
             });
         }

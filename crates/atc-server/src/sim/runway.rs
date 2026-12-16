@@ -14,7 +14,7 @@ use atc_shared::visibility::ControlledVolume;
 
 use super::{
     advance_speed, locate_aircraft, normalize_heading_f32, sanitize_speed, step_airborne,
-    AirborneMotion, AirborneTarget, LocalPlane, TurnDirection,
+    AirborneMotion, AirborneTarget, LocalPlane, MotionNext, TurnDirection,
 };
 
 const FEET_PER_METRE: f64 = 1.0 / 0.3048;
@@ -48,30 +48,27 @@ pub fn departure_left_controlled_volume(
         && !volume.contains(airport, aircraft)
 }
 
-/// Motion that replaces the current runway motion after a tick.
-#[derive(Debug)]
-pub(crate) enum RunwayNext {
-    Stay,
-    Airborne(AirborneMotion),
-    Rollout(Rollout),
-    Idle,
-}
-
-/// Line-up turn and takeoff roll to `V_R`, then the departure climb.
+/// Shared runway line-up turn and takeoff roll to `V_R`, reused by IFR/VFR takeoff rolls,
+/// pattern takeoffs, and touch-and-go re-acceleration rolls.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct TakeoffRoll {
+pub(super) struct LineupRoll {
     performance: AircraftPerformance,
     course_deg: f64,
-    climb_altitude_ft: f64,
 }
 
-impl TakeoffRoll {
-    /// Prepare `aircraft` for a line-up on `course_deg` and a climb to `climb_altitude_ft`.
-    pub fn start(
+impl LineupRoll {
+    pub(super) const fn new(performance: AircraftPerformance, course_deg: f64) -> Self {
+        Self {
+            performance,
+            course_deg,
+        }
+    }
+
+    /// Prepare a stationary aircraft on the runway for line-up or immediate takeoff roll.
+    pub(super) fn prepare(
         aircraft: &mut PhysicalAircraftState,
         performance: AircraftPerformance,
         course_deg: f64,
-        climb_altitude_ft: f64,
     ) -> Self {
         aircraft.ground_speed_kt = 0.0;
         aircraft.movement_mode = if heading_aligned(aircraft, course_deg) {
@@ -79,14 +76,12 @@ impl TakeoffRoll {
         } else {
             MovementMode::Lineup
         };
-        Self {
-            performance,
-            course_deg,
-            climb_altitude_ft,
-        }
+        Self::new(performance, course_deg)
     }
 
-    pub(crate) fn step(&self, aircraft: &mut PhysicalAircraftState, dt_secs: f64) -> RunwayNext {
+    /// Advance line-up alignment (if `MovementMode::Lineup`) or takeoff roll acceleration.
+    /// Returns `true` when the aircraft reaches `V_R` and lifts off into `GroundState::Flight`.
+    pub(super) fn step(&self, aircraft: &mut PhysicalAircraftState, dt_secs: f64) -> bool {
         if aircraft.movement_mode == MovementMode::Lineup {
             let delta = turn_delta_deg(
                 f64::from(aircraft.heading_deg),
@@ -101,9 +96,10 @@ impl TakeoffRoll {
                 aircraft.heading_deg =
                     normalize_heading_f32(f64::from(aircraft.heading_deg) + turn.copysign(delta));
             }
-            return RunwayNext::Stay;
+            return false;
         }
 
+        aircraft.movement_mode = MovementMode::TakeoffRoll;
         let vr = self.performance.vr_kt;
         let (speed, travel_m) = advance_speed(
             sanitize_speed(aircraft.ground_speed_kt),
@@ -116,21 +112,51 @@ impl TakeoffRoll {
         aircraft.heading_deg = normalize_heading_f32(self.course_deg);
         aircraft.ground_speed_kt = speed as f32;
         if speed < vr {
-            return RunwayNext::Stay;
+            return false;
         }
 
         aircraft.ground_state = GroundState::Flight;
         aircraft.movement_mode = MovementMode::Airborne;
         aircraft.air_speed_kt = Some(aircraft.ground_speed_kt);
+        true
+    }
+}
+
+/// Line-up turn and takeoff roll to `V_R`, then the departure climb.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TakeoffRoll {
+    roll: LineupRoll,
+    climb_altitude_ft: f64,
+}
+
+impl TakeoffRoll {
+    /// Prepare `aircraft` for a line-up on `course_deg` and a climb to `climb_altitude_ft`.
+    pub fn start(
+        aircraft: &mut PhysicalAircraftState,
+        performance: AircraftPerformance,
+        course_deg: f64,
+        climb_altitude_ft: f64,
+    ) -> Self {
+        Self {
+            roll: LineupRoll::prepare(aircraft, performance, course_deg),
+            climb_altitude_ft,
+        }
+    }
+
+    pub(crate) fn step(&self, aircraft: &mut PhysicalAircraftState, dt_secs: f64) -> MotionNext {
+        if !self.roll.step(aircraft, dt_secs) {
+            return MotionNext::Stay;
+        }
+
         aircraft.airborne_targets = Some(AirborneTargets {
-            heading_deg: Some(aviation_heading(self.course_deg)),
+            heading_deg: Some(aviation_heading(self.roll.course_deg)),
             turn_direction: TurnDirection::Shortest,
             altitude_ft: Some(self.climb_altitude_ft.round() as i32),
             speed_kt: None,
         });
-        RunwayNext::Airborne(AirborneMotion::with_normal_speed(
-            self.performance,
-            self.course_deg,
+        MotionNext::Airborne(AirborneMotion::with_normal_speed(
+            self.roll.performance,
+            self.roll.course_deg,
             TurnDirection::Shortest,
             self.climb_altitude_ft,
         ))
@@ -215,7 +241,7 @@ impl Approach {
         &mut self,
         aircraft: &mut PhysicalAircraftState,
         dt_secs: f64,
-    ) -> RunwayNext {
+    ) -> MotionNext {
         let ([east, north], along_m, cross_m) = self.track(aircraft);
         let (sin, cos) = self.course_deg.to_radians().sin_cos();
         let to_fix_m = (east + sin * self.final_fix_m).hypot(north + cos * self.final_fix_m);
@@ -229,10 +255,8 @@ impl Approach {
         let opposite = heading_error > 90.0;
         self.on_final |= along_m - self.lookahead_m >= self.final_fix_m
             || (!opposite && to_fix_m <= self.lookahead_m);
-        self.established |= self.on_final
-            && along_m > 0.0
-            && cross_m <= ESTABLISHED_CROSS_TRACK_M
-            && heading_error <= ESTABLISHED_HEADING_DEG;
+        self.established |=
+            is_established_on_final(self.on_final, along_m > 0.0, cross_m, heading_error);
 
         let aim_along_m = if self.on_final {
             (along_m - self.lookahead_m).max(0.0)
@@ -279,7 +303,7 @@ impl Approach {
         );
 
         if !self.on_final || self.track(aircraft).1 > 0.0 {
-            return RunwayNext::Stay;
+            return MotionNext::Stay;
         }
         // At the TDZ, an aircraft that is not established or is too high goes around.
         let lands = matches!(
@@ -288,7 +312,7 @@ impl Approach {
         ) && self.established
             && aircraft.altitude_ft <= TOUCHDOWN_MAX_ALTITUDE_FT;
         if !lands {
-            return RunwayNext::Airborne(go_around(aircraft, self.performance, self.course_deg));
+            return MotionNext::Airborne(go_around(aircraft, self.performance, self.course_deg));
         }
 
         let stop_and_go = self.option == LandingOption::StopAndGo;
@@ -297,14 +321,8 @@ impl Approach {
         } else {
             GroundState::Arrived
         };
-        aircraft.altitude_ft = 0.0;
-        aircraft.vertical_speed_fpm = 0.0;
-        aircraft.air_speed_kt = None;
-        aircraft.airborne_targets = None;
-        aircraft.heading_deg = normalize_heading_f32(self.course_deg);
-        aircraft.ground_state = end_state;
-        aircraft.movement_mode = MovementMode::LandingRoll;
-        RunwayNext::Rollout(Rollout::new(
+        touch_down(aircraft, self.course_deg, end_state);
+        MotionNext::Rollout(Rollout::new(
             self.performance,
             self.course_deg,
             end_state,
@@ -339,7 +357,7 @@ impl Rollout {
         }
     }
 
-    pub(crate) fn step(&self, aircraft: &mut PhysicalAircraftState, dt_secs: f64) -> RunwayNext {
+    pub(crate) fn step(&self, aircraft: &mut PhysicalAircraftState, dt_secs: f64) -> MotionNext {
         let (speed, travel_m) = advance_speed(
             sanitize_speed(aircraft.ground_speed_kt),
             0.0,
@@ -350,15 +368,38 @@ impl Rollout {
         move_along(aircraft, self.course_deg, travel_m);
         aircraft.ground_speed_kt = speed as f32;
         if speed > 0.0 {
-            return RunwayNext::Stay;
+            return MotionNext::Stay;
         }
         aircraft.movement_mode = MovementMode::Holding;
         aircraft.ground_state = self.end_state;
         if !self.keep_clearance {
             aircraft.runway_clearance = None;
         }
-        RunwayNext::Idle
+        MotionNext::Idle
     }
+}
+
+/// Build the go-around climb-out motion and targets for `aircraft` on `course_deg`.
+#[must_use]
+pub(crate) fn go_around_plan(
+    aircraft: &PhysicalAircraftState,
+    performance: AircraftPerformance,
+    course_deg: f64,
+) -> (AirborneMotion, AirborneTargets) {
+    let climb_ft = f64::from(aircraft.altitude_ft.max(0.0)) + GO_AROUND_CLIMB_FT;
+    let targets = AirborneTargets {
+        heading_deg: Some(aviation_heading(course_deg)),
+        turn_direction: TurnDirection::Shortest,
+        altitude_ft: Some(climb_ft.round() as i32),
+        speed_kt: None,
+    };
+    let motion = AirborneMotion::with_normal_speed(
+        performance,
+        course_deg,
+        TurnDirection::Shortest,
+        climb_ft,
+    );
+    (motion, targets)
 }
 
 /// Climb out on `course_deg` to [`GO_AROUND_CLIMB_FT`] above the current altitude.
@@ -368,27 +409,43 @@ pub fn go_around(
     performance: AircraftPerformance,
     course_deg: f64,
 ) -> AirborneMotion {
+    let (motion, targets) = go_around_plan(aircraft, performance, course_deg);
     aircraft.runway_clearance = None;
-    let climb_ft = f64::from(aircraft.altitude_ft.max(0.0)) + GO_AROUND_CLIMB_FT;
-    aircraft.airborne_targets = Some(AirborneTargets {
-        heading_deg: Some(aviation_heading(course_deg)),
-        turn_direction: TurnDirection::Shortest,
-        altitude_ft: Some(climb_ft.round() as i32),
-        speed_kt: None,
-    });
-    AirborneMotion::with_normal_speed(
-        performance,
-        course_deg,
-        TurnDirection::Shortest,
-        climb_ft,
-    )
+    aircraft.airborne_targets = Some(targets);
+    motion
 }
 
 fn glidepath_ft(distance_m: f64) -> f64 {
     distance_m.max(0.0) * GLIDEPATH_DEG.to_radians().tan() * FEET_PER_METRE
 }
 
-fn heading_aligned(aircraft: &PhysicalAircraftState, course_deg: f64) -> bool {
+pub(super) fn is_established_on_final(
+    on_final: bool,
+    before_threshold: bool,
+    cross_track_m: f64,
+    heading_error_deg: f64,
+) -> bool {
+    on_final
+        && before_threshold
+        && cross_track_m <= ESTABLISHED_CROSS_TRACK_M
+        && heading_error_deg <= ESTABLISHED_HEADING_DEG
+}
+
+pub(super) fn touch_down(
+    aircraft: &mut PhysicalAircraftState,
+    course_deg: f64,
+    ground_state: GroundState,
+) {
+    aircraft.altitude_ft = 0.0;
+    aircraft.vertical_speed_fpm = 0.0;
+    aircraft.air_speed_kt = None;
+    aircraft.airborne_targets = None;
+    aircraft.heading_deg = normalize_heading_f32(course_deg);
+    aircraft.ground_state = ground_state;
+    aircraft.movement_mode = MovementMode::LandingRoll;
+}
+
+pub(super) fn heading_aligned(aircraft: &PhysicalAircraftState, course_deg: f64) -> bool {
     turn_delta_deg(
         f64::from(aircraft.heading_deg),
         course_deg,
@@ -398,7 +455,7 @@ fn heading_aligned(aircraft: &PhysicalAircraftState, course_deg: f64) -> bool {
         < 1.0
 }
 
-fn move_along(aircraft: &mut PhysicalAircraftState, course_deg: f64, travel_m: f64) {
+pub(super) fn move_along(aircraft: &mut PhysicalAircraftState, course_deg: f64, travel_m: f64) {
     let (sin, cos) = course_deg.to_radians().sin_cos();
     locate_aircraft(
         LocalPlane::at(aircraft.lat_deg, aircraft.lon_deg),

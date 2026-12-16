@@ -33,13 +33,12 @@ fn aircraft_at(anchor: &GroundAnchor) -> PhysicalAircraftState {
 fn tick(
     motion: &mut AircraftMotion,
     aircraft: &mut PhysicalAircraftState,
-    catalog: &[GroundAnchor],
+    _catalog: &[GroundAnchor],
     others: &[PhysicalAircraftState],
 ) -> bool {
     let before = aircraft.ground_speed_kt;
     let changed = motion.step(
         aircraft,
-        catalog,
         others.iter().map(TrafficSnapshot::from),
         SIM_TICK_SECS,
     );
@@ -177,12 +176,16 @@ fn pushback_tows_tail_first_through_a_rounded_corner_before_completing() {
         aircraft.ground_state = GroundState::Pushback;
         aircraft.movement_mode = MovementMode::Pushback;
         aircraft.heading_deg = 0.0;
-        aircraft.active_pushback = Some(PushbackPlan {
-            anchor_id: GroundAnchorId::new("p"),
-            facing_deg: 90,
-            with_startup,
-        });
         let mut motion = AircraftMotion::default();
+        motion.start_pushback(
+            &mut aircraft,
+            &catalog[1],
+            PushbackPlan {
+                anchor_id: GroundAnchorId::new("p"),
+                facing_deg: 90,
+                with_startup,
+            },
+        );
         let mut reached_cruise = false;
         let mut saw_stand_leg = false;
         let mut saw_turn = false;
@@ -239,14 +242,17 @@ fn pushback_preserves_the_nose_heading_on_a_straight_reverse_leg() {
     ];
     let mut aircraft = aircraft_at(&catalog[0]);
     aircraft.ground_state = GroundState::Pushback;
-    aircraft.movement_mode = MovementMode::Pushback;
     aircraft.heading_deg = 180.0;
-    aircraft.active_pushback = Some(PushbackPlan {
-        anchor_id: catalog[1].id.clone(),
-        facing_deg: 180,
-        with_startup: false,
-    });
     let mut motion = AircraftMotion::default();
+    motion.start_pushback(
+        &mut aircraft,
+        &catalog[1],
+        PushbackPlan {
+            anchor_id: catalog[1].id.clone(),
+            facing_deg: 180,
+            with_startup: false,
+        },
+    );
     for _ in 0..40 {
         let previous_lat = aircraft.lat_deg;
         tick(&mut motion, &mut aircraft, &catalog, &[]);
@@ -283,11 +289,15 @@ fn start_pushback_rebuilds_trajectory_when_plan_changes() {
         tick(&mut motion, &mut aircraft, &catalog, &[]);
     }
 
-    aircraft.active_pushback = Some(PushbackPlan {
-        anchor_id: catalog[2].id.clone(),
-        facing_deg: 180,
-        with_startup: true,
-    });
+    motion.start_pushback(
+        &mut aircraft,
+        &catalog[2],
+        PushbackPlan {
+            anchor_id: catalog[2].id.clone(),
+            facing_deg: 180,
+            with_startup: true,
+        },
+    );
     for _ in 0..60 {
         tick(&mut motion, &mut aircraft, &catalog, &[]);
     }
@@ -439,7 +449,7 @@ fn short_live_route_replacement_stops_immediately_upon_reaching_target() {
     motion.replace_route(&mut aircraft, &[&catalog[2]], &catalog);
     for _ in 0..10 {
         let before = (aircraft.lat_deg, aircraft.lon_deg);
-        if !motion.step(&mut aircraft, &catalog, std::iter::empty(), SIM_TICK_SECS) {
+        if !motion.step(&mut aircraft, std::iter::empty(), SIM_TICK_SECS) {
             break;
         }
         if (aircraft.lat_deg, aircraft.lon_deg) == before {
@@ -668,7 +678,7 @@ fn taxi_sanitizes_invalid_speed_and_shortened_route_without_panicking() {
     aircraft.ground_speed_kt = -5.0;
     aircraft.active_ground_route.truncate(1);
     for _ in 0..30 {
-        motion.step(&mut aircraft, &catalog, std::iter::empty(), SIM_TICK_SECS);
+        motion.step(&mut aircraft, std::iter::empty(), SIM_TICK_SECS);
         assert!(aircraft.ground_speed_kt.is_finite() && aircraft.ground_speed_kt >= 0.0);
         assert!(aircraft.lat_deg.is_finite() && aircraft.lon_deg.is_finite());
         assert!(aircraft.heading_deg.is_finite());
@@ -713,7 +723,7 @@ fn flight_path_advances_across_legs_interpolating_altitude_and_heading() {
     assert!(motion.is_flight_path_active());
 
     // Tick 1: ~72 m north along leg 1 (heading 0°, climbing toward 2000 ft).
-    assert!(motion.step(&mut aircraft, &[], std::iter::empty(), SIM_TICK_SECS));
+    assert!(motion.step(&mut aircraft, std::iter::empty(), SIM_TICK_SECS));
     assert_eq!(aircraft.movement_mode, MovementMode::Airborne);
     assert_eq!(aircraft.ground_speed_kt, 140.0);
     assert_eq!(aircraft.air_speed_kt, Some(140.0));
@@ -724,7 +734,7 @@ fn flight_path_advances_across_legs_interpolating_altitude_and_heading() {
     // Remaining ticks finish leg 1 and turn east (90°) onto leg 2 until arrival at wp2.
     let mut saw_eastbound = false;
     for _ in 0..10 {
-        if !motion.step(&mut aircraft, &[], std::iter::empty(), SIM_TICK_SECS) {
+        if !motion.step(&mut aircraft, std::iter::empty(), SIM_TICK_SECS) {
             break;
         }
         if (aircraft.heading_deg - 90.0).abs() < 0.5 {
@@ -741,7 +751,7 @@ fn flight_path_advances_across_legs_interpolating_altitude_and_heading() {
     assert_eq!(aircraft.air_speed_kt, Some(180.0));
 
     // Subsequent ticks on idle motion emit no changes.
-    assert!(!motion.step(&mut aircraft, &[], std::iter::empty(), SIM_TICK_SECS));
+    assert!(!motion.step(&mut aircraft, std::iter::empty(), SIM_TICK_SECS));
 }
 
 #[test]
@@ -771,11 +781,11 @@ fn flight_path_takes_the_short_leg_across_the_projection_seam() {
     motion.start_flight_path(&aircraft, &path);
 
     let first_leg_secs = path.points[0].lon_deg * METRES_PER_DEGREE / 185.2;
-    motion.step(&mut aircraft, &[], std::iter::empty(), first_leg_secs + 0.5);
+    motion.step(&mut aircraft, std::iter::empty(), first_leg_secs + 0.5);
     assert!(aircraft.lon_deg > 179.999 && aircraft.lon_deg <= 180.0);
     assert_eq!(aircraft.heading_deg, 90.0);
 
-    motion.step(&mut aircraft, &[], std::iter::empty(), SIM_TICK_SECS);
+    motion.step(&mut aircraft, std::iter::empty(), SIM_TICK_SECS);
     assert_eq!(aircraft.lon_deg, -179.999);
     assert!(motion.is_idle());
 }
@@ -794,7 +804,7 @@ fn flight_path_handles_ground_altitude_and_empty_points_cleanly() {
     };
     let mut motion = AircraftMotion::default();
     motion.start_flight_path(&aircraft, &empty);
-    assert!(motion.step(&mut aircraft, &[], std::iter::empty(), SIM_TICK_SECS));
+    assert!(motion.step(&mut aircraft, std::iter::empty(), SIM_TICK_SECS));
     assert!(motion.is_idle());
 
     let to_gnd = FlightPath {
@@ -808,7 +818,7 @@ fn flight_path_handles_ground_altitude_and_empty_points_cleanly() {
         launched: true,
     };
     motion.start_flight_path(&aircraft, &to_gnd);
-    assert!(motion.step(&mut aircraft, &[], std::iter::empty(), SIM_TICK_SECS));
+    assert!(motion.step(&mut aircraft, std::iter::empty(), SIM_TICK_SECS));
     assert!(motion.is_idle());
     assert_eq!(aircraft.altitude_ft, 0.0);
     assert_eq!(aircraft.air_speed_kt, None);

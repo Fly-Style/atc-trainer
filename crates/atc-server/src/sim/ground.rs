@@ -1,13 +1,17 @@
 use atc_shared::aircraft::{MovementMode, PhysicalAircraftState};
 use atc_shared::ground::{
-    append_bounded_corner_fillet, bounded_corner_fillet_polyline, AnchorSpeedClass, GroundAnchor,
-    GroundState, PushbackPlan,
+    append_bounded_corner_fillet, bounded_corner_fillet_polyline, AnchorCapability,
+    AnchorSpeedClass, GroundAnchor, GroundState, PushbackPlan,
 };
+use atc_shared::ids::GroundAnchorId;
+
+use crate::error::AppError;
 
 use super::kinematics::{
     advance_speed, braking_limit, distance, locate_aircraft, normalize_heading_f32, sanitize_speed,
     wrap_longitude, LocalPlane, ARRIVAL_TOLERANCE_M, METRES_PER_SECOND_PER_KNOT,
 };
+use super::MotionNext;
 
 const TAXI_ACCEL_KT_PER_SEC: f64 = 2.5;
 const TAXI_BRAKE_KT_PER_SEC: f64 = 3.5;
@@ -20,6 +24,34 @@ const PUSHBACK_TURN_DEG_PER_SEC: f64 = 12.0;
 const OCCUPIED_SPEED_KT: f32 = 0.1;
 const OCCUPIED_RADIUS_M: f64 = 25.0;
 pub(super) const OCCUPIED_STANDOFF_M: f64 = 35.0;
+
+/// Resolve a ground anchor by case-insensitive ID and assert it supports `capability`.
+pub(crate) fn anchor_with<'a>(
+    catalog: &'a [GroundAnchor],
+    id: &GroundAnchorId,
+    capability: AnchorCapability,
+) -> Result<&'a GroundAnchor, AppError> {
+    let anchor = catalog
+        .iter()
+        .find(|a| a.id.as_str().eq_ignore_ascii_case(id.as_str()))
+        .ok_or_else(|| AppError::BadRequest(format!("Unknown ground anchor {id}")))?;
+    if !anchor.capabilities.contains(&capability) {
+        return Err(AppError::BadRequest(format!(
+            "Anchor {id} does not support {capability:?}"
+        )));
+    }
+    Ok(anchor)
+}
+
+/// Resolve an ordered sequence of taxiway anchor IDs against `catalog`.
+pub(crate) fn taxi_route<'a>(
+    catalog: &'a [GroundAnchor],
+    ids: &[GroundAnchorId],
+) -> Result<Vec<&'a GroundAnchor>, AppError> {
+    ids.iter()
+        .map(|id| anchor_with(catalog, id, AnchorCapability::Taxi))
+        .collect()
+}
 
 /// Lightweight `Copy` traffic view used for start-of-tick occupancy checks without cloning
 /// full `PhysicalAircraftState` records.
@@ -256,7 +288,7 @@ impl TaxiRoute {
         aircraft: &mut PhysicalAircraftState,
         others: impl Iterator<Item = TrafficSnapshot> + Clone,
         dt_secs: f64,
-    ) -> bool {
+    ) -> MotionNext {
         let stop_requested = self.stop_requested;
         let speed = sanitize_speed(aircraft.ground_speed_kt);
         let accelerating_speed = speed + TAXI_ACCEL_KT_PER_SEC * dt_secs;
@@ -318,11 +350,15 @@ impl TaxiRoute {
         if next_speed == 0.0 && (stop_requested || stopped_at_limit) {
             aircraft.movement_mode = MovementMode::Holding;
             aircraft.auto_stopped_for_occupancy = stopped_for_blocker;
+            self.stop_requested = false;
             if arrived {
                 [aircraft.lat_deg, aircraft.lon_deg] = self.final_lat_lon;
             }
+            if aircraft.active_ground_route.is_empty() {
+                return MotionNext::Idle;
+            }
         }
-        true
+        MotionNext::Stay
     }
 }
 
@@ -383,21 +419,13 @@ impl PushbackMotion {
         }
     }
 
-    pub(super) fn matches_plan(&self, plan: &PushbackPlan) -> bool {
-        self.plan
-            .anchor_id
-            .as_str()
-            .eq_ignore_ascii_case(plan.anchor_id.as_str())
-            && self.plan.facing_deg == plan.facing_deg
-    }
-
     pub(super) fn step(
         &mut self,
         aircraft: &mut PhysicalAircraftState,
-        facing: f64,
-        with_startup: bool,
         dt_secs: f64,
-    ) {
+    ) -> MotionNext {
+        let facing = f64::from(self.plan.facing_deg % 360);
+        let with_startup = self.plan.with_startup;
         let remaining = self.trajectory.length() - self.trajectory.progress_m;
         let current = sanitize_speed(aircraft.ground_speed_kt).min(MAX_TOW_SPEED_KT);
         let target = PUSHBACK_SPEED_KT.min(braking_limit(
@@ -421,7 +449,7 @@ impl PushbackMotion {
             self.trajectory.locate(self.plane, aircraft, true);
         }
         if remaining - travel > ARRIVAL_TOLERANCE_M || speed > 0.0 {
-            return;
+            return MotionNext::Stay;
         }
 
         // A plan targeting the current position only needs to finish aligning the aircraft.
@@ -431,7 +459,7 @@ impl PushbackMotion {
             aircraft.heading_deg = normalize_heading_f32(
                 f64::from(aircraft.heading_deg) + turn.clamp(-turn_step, turn_step),
             );
-            return;
+            return MotionNext::Stay;
         }
         [aircraft.lat_deg, aircraft.lon_deg] = self.final_lat_lon;
         aircraft.heading_deg = normalize_heading_f32(facing);
@@ -440,6 +468,7 @@ impl PushbackMotion {
             aircraft.ground_state = GroundState::Startup;
         }
         aircraft.active_pushback = None;
+        MotionNext::Idle
     }
 }
 
