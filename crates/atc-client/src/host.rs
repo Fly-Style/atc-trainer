@@ -8,7 +8,7 @@ use std::{fmt, io};
 use atc_server::error::AppError;
 use atc_server::logging::{LogActor, PositionEvent};
 use atc_server::sessions::prefixed_id;
-use atc_server::{build_router, ServerConfig};
+use atc_server::{build_router, serve, Router, ServerConfig};
 
 const LOOPBACK_EPHEMERAL_ADDR: &str = "127.0.0.1:0";
 use atc_shared::ids::{PositionId, SessionId, TrainerId, TrainerToken};
@@ -16,7 +16,6 @@ use atc_shared::role::StudentPositionType;
 use atc_shared::scenario::ResolvedScenario;
 use atc_shared::sector::SectorIdentity;
 use atc_shared::session::{ConnectionState, SessionCatalog, SessionStatus, StudentPosition};
-use axum::Router;
 use thiserror::Error;
 use tokio::sync::oneshot;
 
@@ -225,7 +224,7 @@ pub fn spawn_with_log_dir(
                     }
                 };
                 let _ = ready.send(Ok(startup.info));
-                let _ = axum::serve(listener, startup.router).await;
+                let _ = serve(listener, startup.router).await;
             });
         })
         .map_err(HostError::Thread)?;
@@ -236,8 +235,8 @@ pub fn spawn_with_log_dir(
 mod tests {
     use super::*;
     use crate::transport::ws;
-    use atc_shared::ids::{SectorId, SessionHash};
-    use atc_shared::protocol::{JoinStudentRequest, JoinStudentResponse, ServerEvent};
+    use atc_shared::ids::SectorId;
+    use atc_shared::protocol::{JoinStudentResponse, ServerEvent};
     use atc_shared::scenario::ScenarioFile;
     use atc_shared::session::{AtcPosition, SessionState};
     use tokio::time::{timeout, Duration};
@@ -258,17 +257,7 @@ mod tests {
     }
 
     async fn join_student(info: &HostInfo) -> JoinStudentResponse {
-        reqwest::Client::new()
-            .post(format!("{}/api/v1/sessions/join-student", info.address))
-            .json(&JoinStudentRequest {
-                session_hash: SessionHash::new(info.join_string.clone()),
-            })
-            .send()
-            .await
-            .unwrap()
-            .error_for_status()
-            .unwrap()
-            .json()
+        crate::transport::session::join(info.address.clone(), info.join_string.clone())
             .await
             .unwrap()
     }
