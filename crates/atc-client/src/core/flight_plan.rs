@@ -3,11 +3,44 @@ use std::fmt::Write as _;
 use atc_shared::aircraft::{AircraftState, FlightRuleType};
 use gpui::{px, Pixels, SharedString};
 
+use crate::core::UiTone;
+
 /// Width of the read-only bottom-right Flight Plan strip.
 pub const FLIGHT_PLAN_WIDTH: Pixels = px(360.0);
 
 /// Placeholder shown when an optional or blank Flight Plan field is absent.
 pub const EMPTY_FIELD: &str = "---";
+
+/// Formatted Flight Plan field paired with whether a non-empty value was present.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FlightPlanField {
+    pub text: SharedString,
+    pub present: bool,
+}
+
+impl FlightPlanField {
+    #[must_use]
+    pub fn present(text: impl Into<SharedString>) -> Self {
+        Self {
+            text: text.into(),
+            present: true,
+        }
+    }
+
+    #[must_use]
+    pub const fn empty() -> Self {
+        Self {
+            text: SharedString::new_static(EMPTY_FIELD),
+            present: false,
+        }
+    }
+}
+
+impl AsRef<str> for FlightPlanField {
+    fn as_ref(&self) -> &str {
+        self.text.as_ref()
+    }
+}
 
 /// Top-bar `[FPL]` toggle button view-model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,13 +53,13 @@ pub struct FlightPlanButtonProps {
 pub struct FlightPlanProps {
     pub callsign: SharedString,
     pub type_and_wake: SharedString,
-    pub adep: SharedString,
-    pub ades: SharedString,
-    pub altn: SharedString,
-    pub rfl: SharedString,
-    pub stand: SharedString,
-    pub route: SharedString,
-    pub remarks: SharedString,
+    pub adep: FlightPlanField,
+    pub ades: FlightPlanField,
+    pub altn: FlightPlanField,
+    pub rfl: FlightPlanField,
+    pub stand: FlightPlanField,
+    pub route: FlightPlanField,
+    pub remarks: FlightPlanField,
     pub flight_rules: FlightRuleType,
 }
 
@@ -38,12 +71,27 @@ impl FlightPlanProps {
             FlightRuleType::Vfr => "VFR",
         }
     }
+
+    #[must_use]
+    pub const fn flight_rules_tone(&self) -> UiTone {
+        match self.flight_rules {
+            FlightRuleType::Ifr => UiTone::Info,
+            FlightRuleType::Vfr => UiTone::Active,
+        }
+    }
 }
 
 /// Read-only view-model for the open Flight Plan strip overlay.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FlightPlanOverlayProps {
     pub plan: Option<FlightPlanProps>,
+}
+
+fn trimmed_field(value: Option<&str>) -> FlightPlanField {
+    match value.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(text) => FlightPlanField::present(SharedString::new(text)),
+        None => FlightPlanField::empty(),
+    }
 }
 
 fn trimmed_or_placeholder(value: Option<&str>) -> SharedString {
@@ -68,14 +116,9 @@ pub(crate) fn format_type_and_wake(aircraft: &AircraftState) -> SharedString {
     SharedString::from(text)
 }
 
-/// Formats filed cruise altitude (`RFL`) for the Flight Plan strip:
-/// - IFR `>= 10_000 ft` -> `FL360` / `FL100`
-/// - Lower IFR or any VFR positive altitude -> `2500 ft` / `8000 ft`
-/// - Missing or non-positive -> `---`
-#[must_use]
-pub fn format_rfl(cruise_altitude_ft: Option<i32>, flight_rules: FlightRuleType) -> SharedString {
+fn format_rfl_field(cruise_altitude_ft: Option<i32>, flight_rules: FlightRuleType) -> FlightPlanField {
     let Some(alt) = cruise_altitude_ft.filter(|&alt| alt > 0) else {
-        return SharedString::new_static(EMPTY_FIELD);
+        return FlightPlanField::empty();
     };
     let mut text = String::with_capacity(10);
     if flight_rules == FlightRuleType::Ifr && alt >= 10_000 {
@@ -83,7 +126,16 @@ pub fn format_rfl(cruise_altitude_ft: Option<i32>, flight_rules: FlightRuleType)
     } else {
         let _ = write!(text, "{alt} ft");
     }
-    SharedString::from(text)
+    FlightPlanField::present(text)
+}
+
+/// Formats filed cruise altitude (`RFL`) for the Flight Plan strip:
+/// - IFR `>= 10_000 ft` -> `FL360` / `FL100`
+/// - Lower IFR or any VFR positive altitude -> `2500 ft` / `8000 ft`
+/// - Missing or non-positive -> `---`
+#[must_use]
+pub fn format_rfl(cruise_altitude_ft: Option<i32>, flight_rules: FlightRuleType) -> SharedString {
+    format_rfl_field(cruise_altitude_ft, flight_rules).text
 }
 
 /// Projects the read-only Flight Plan view-model for `aircraft`.
@@ -93,13 +145,13 @@ pub fn flight_plan_props(aircraft: &AircraftState) -> FlightPlanProps {
     FlightPlanProps {
         callsign: trimmed_or_placeholder(Some(aircraft.callsign.as_str())),
         type_and_wake: format_type_and_wake(aircraft),
-        adep: trimmed_or_placeholder(Some(plan.departure_airfield.as_str())),
-        ades: trimmed_or_placeholder(Some(plan.destination_airfield.as_str())),
-        altn: trimmed_or_placeholder(plan.alternate_airfield.as_deref()),
-        rfl: format_rfl(plan.cruise_altitude_ft, plan.flight_rules),
-        stand: trimmed_or_placeholder(aircraft.physical.stand_label.as_deref()),
-        route: trimmed_or_placeholder(Some(plan.route.as_str())),
-        remarks: trimmed_or_placeholder(Some(plan.remarks.as_str())),
+        adep: trimmed_field(Some(plan.departure_airfield.as_str())),
+        ades: trimmed_field(Some(plan.destination_airfield.as_str())),
+        altn: trimmed_field(plan.alternate_airfield.as_deref()),
+        rfl: format_rfl_field(plan.cruise_altitude_ft, plan.flight_rules),
+        stand: trimmed_field(aircraft.physical.stand_label.as_deref()),
+        route: trimmed_field(Some(plan.route.as_str())),
+        remarks: trimmed_field(Some(plan.remarks.as_str())),
         flight_rules: plan.flight_rules,
     }
 }

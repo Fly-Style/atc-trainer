@@ -1,186 +1,89 @@
-use atc_shared::{
-    aircraft::{FlightRuleType, WakeTurbulenceCategory},
-    ids::AircraftId,
-};
+use atc_shared::ids::AircraftId;
 use gpui::{
     deferred, div, prelude::*, px, rgb, Entity, FontWeight, MouseButton, Pixels, SharedString,
 };
 
 use crate::{
     core::{
-        instructor::transfer::control_accent_rgb,
         lists::{
-            flight_rule_code, ArrivalListProps, ArrivalRow, DepartureListProps, DepartureRow,
-            ListFilter, SidMatch, TrafficListKind, TrafficListsOverlayProps,
+            ActiveListCellEditor, ListCell, ListCellTone, ListColumnId, ListFilter,
+            TrafficListKind, TrafficListPanelProps, TrafficListRow, CELL_EDITOR_WIDTH_PX,
         },
-        student::marks::{CellEditorBodyProps, CellEditorProps, EditableListCell},
+        student::marks::CellEditorBodyProps,
+        workspace::{ListIntent, UserIntent},
+        UiTone,
     },
     ui::{
         text_input::TextInput,
         theme::{
-            AIRCRAFT_SELECTED, ANCHOR_MAIN, BORDER, BUTTON_BG, BUTTON_HOVER, HINT_AMBER_BG,
-            LIST_HEADER_BG, LIST_ROW_HOVER, MUTED, PANEL, PILL_CYAN_BG, ROUTE_AMBER, SELECTED,
-            SID_MISMATCH_CORAL, TEXT,
+            control_accent_rgb, AIRCRAFT_SELECTED, ANCHOR_MAIN, BORDER, BUTTON_BG, BUTTON_HOVER,
+            HINT_AMBER_BG, LIST_HEADER_BG, LIST_ROW_BORDER, LIST_ROW_HOVER, MUTED, ROUTE_AMBER,
+            SELECTED, SID_MISMATCH_CORAL, TEXT,
+        },
+        widgets::{
+            action_button, auto_overlay_shell, badge, close_button, empty_note, overlay_shell,
+            ButtonSize,
         },
         UiDispatcher, UiEvent,
     },
 };
 
-const COL_CALLSIGN: Pixels = px(64.0);
-const COL_ATYP: Pixels = px(36.0);
-const COL_WAKE: Pixels = px(14.0);
-const COL_FR: Pixels = px(14.0);
-const COL_ADES: Pixels = px(38.0);
-const COL_RWY: Pixels = px(32.0);
-const COL_SID: Pixels = px(58.0);
-const COL_CLMB: Pixels = px(38.0);
-const COL_ASSR: Pixels = px(36.0);
-const COL_STS: Pixels = px(36.0);
-const COL_RMK: Pixels = px(64.0);
-const COL_ALT: Pixels = px(38.0);
-const CELL_EDITOR_WIDTH: Pixels = px(190.0);
-
-pub(crate) fn render_departures_overlay(
-    props: &TrafficListsOverlayProps,
-    list: &DepartureListProps,
+pub(crate) fn render_traffic_list_overlay(
+    panel: &TrafficListPanelProps,
+    read_only: bool,
     cell_input: Option<&Entity<TextInput>>,
     dispatch: &UiDispatcher,
 ) -> impl IntoElement {
-    let editor = props
-        .active_editor
-        .as_ref()
-        .filter(|editor| editor.list == TrafficListKind::Departures);
-    let hint = (!props.read_only)
-        .then(|| {
-            props
-                .edit_hint
-                .as_ref()
-                .filter(|(kind, _)| *kind == TrafficListKind::Departures)
-                .map(|(_, text)| text.clone())
-        })
-        .flatten();
-
-    list_shell("departures-overlay")
-        .top(px(12.0))
-        .left(px(12.0))
-        .child(render_list_header(
-            TrafficListKind::Departures,
-            format!("DEPARTURES · {} ({})", props.airport_icao, list.total_count).into(),
-            props.read_only,
-            list.filter,
-            list.collapsed,
-            dispatch,
-        ))
-        .when(!list.collapsed, |panel| {
-            panel
-                .when_some(hint, |panel, text| panel.child(render_edit_hint(text)))
-                .child(render_departures_columns_header(list.show_altitude))
-                .child(render_departures_rows(
-                    &list.rows,
-                    props.read_only,
-                    list.show_altitude,
-                    dispatch,
-                ))
-        })
-        .when_some(editor, |panel, editor| {
-            panel.child(
-                deferred(render_cell_editor(
-                    editor,
-                    cell_input,
-                    editor_left_offset(TrafficListKind::Departures, editor.cell),
-                    false,
-                    dispatch,
-                ))
-                .with_priority(1),
-            )
-        })
-}
-
-pub(crate) fn render_arrivals_overlay(
-    props: &TrafficListsOverlayProps,
-    list: &ArrivalListProps,
-    cell_input: Option<&Entity<TextInput>>,
-    dispatch: &UiDispatcher,
-) -> impl IntoElement {
-    let editor = props
-        .active_editor
-        .as_ref()
-        .filter(|editor| editor.list == TrafficListKind::Arrivals);
-    let hint = (!props.read_only)
-        .then(|| {
-            props
-                .edit_hint
-                .as_ref()
-                .filter(|(kind, _)| *kind == TrafficListKind::Arrivals)
-                .map(|(_, text)| text.clone())
-        })
-        .flatten();
-
-    list_shell("arrivals-overlay")
-        .bottom(px(12.0))
-        .left(px(12.0))
-        .child(render_list_header(
-            TrafficListKind::Arrivals,
-            format!("ARRIVALS · {} ({})", props.airport_icao, list.total_count).into(),
-            props.read_only,
-            list.filter,
-            list.collapsed,
-            dispatch,
-        ))
-        .when(!list.collapsed, |panel| {
-            panel
-                .when_some(hint, |panel, text| panel.child(render_edit_hint(text)))
-                .child(render_arrivals_columns_header(list.show_altitude))
-                .child(render_arrivals_rows(
-                    &list.rows,
-                    props.read_only,
-                    list.show_altitude,
-                    dispatch,
-                ))
-        })
-        .when_some(editor, |panel, editor| {
-            panel.child(
-                deferred(render_cell_editor(
-                    editor,
-                    cell_input,
-                    editor_left_offset(TrafficListKind::Arrivals, editor.cell),
-                    true,
-                    dispatch,
-                ))
-                .with_priority(1),
-            )
-        })
-}
-
-fn list_shell(id: &'static str) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
+    let (shell_id, open_above) = match panel.kind {
+        TrafficListKind::Departures => ("departures-overlay", false),
+        TrafficListKind::Arrivals => ("arrivals-overlay", true),
+    };
+    let shell = auto_overlay_shell(shell_id)
         .absolute()
-        .flex()
-        .flex_col()
-        .occlude()
-        .rounded_sm()
-        .border_1()
-        .border_color(rgb(BORDER))
-        .bg(rgb(PANEL))
-        .shadow_md()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+        .left(px(12.0))
+        .shadow_md();
+    let positioned = if open_above {
+        shell.bottom(px(12.0))
+    } else {
+        shell.top(px(12.0))
+    };
+
+    positioned
+        .child(render_list_header(panel, read_only, dispatch))
+        .when(!panel.collapsed, |container| {
+            container
+                .when_some(panel.edit_hint.as_ref(), |container, text| {
+                    container.child(render_edit_hint(text.clone()))
+                })
+                .child(render_columns_header(&panel.columns))
+                .child(render_list_rows(panel, dispatch))
+        })
+        .when_some(panel.active_editor.as_ref(), |container, editor| {
+            container.child(
+                deferred(render_cell_editor(
+                    editor,
+                    cell_input,
+                    open_above,
+                    dispatch,
+                ))
+                .with_priority(1),
+            )
+        })
+}
+
+fn list_tag(kind: TrafficListKind) -> &'static str {
+    match kind {
+        TrafficListKind::Departures => "dep",
+        TrafficListKind::Arrivals => "arr",
+    }
 }
 
 fn render_list_header(
-    kind: TrafficListKind,
-    title: SharedString,
+    panel: &TrafficListPanelProps,
     read_only: bool,
-    filter: ListFilter,
-    collapsed: bool,
     dispatch: &UiDispatcher,
 ) -> impl IntoElement {
-    let tag = match kind {
-        TrafficListKind::Departures => "dep",
-        TrafficListKind::Arrivals => "arr",
-    };
+    let tag = list_tag(panel.kind);
     div()
         .flex()
         .items_center()
@@ -200,23 +103,9 @@ fn render_list_header(
                         .text_xs()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(TEXT))
-                        .child(title),
+                        .child(panel.title.clone()),
                 )
-                .when(read_only, |bar| {
-                    bar.child(
-                        div()
-                            .px(px(5.0))
-                            .py(px(1.0))
-                            .rounded_sm()
-                            .border_1()
-                            .border_color(rgb(ANCHOR_MAIN))
-                            .bg(rgb(PILL_CYAN_BG))
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(ANCHOR_MAIN))
-                            .child("READ-ONLY"),
-                    )
-                }),
+                .when(read_only, |bar| bar.child(badge("READ-ONLY", UiTone::Info))),
         )
         .child(
             div()
@@ -224,32 +113,31 @@ fn render_list_header(
                 .items_center()
                 .gap_1()
                 .child(filter_pill(
-                    (tag, 0),
+                    (tag, 0usize),
                     "ALL",
-                    filter == ListFilter::All,
-                    kind,
+                    panel.filter == ListFilter::All,
+                    panel.kind,
                     ListFilter::All,
                     dispatch,
                 ))
                 .child(filter_pill(
-                    (tag, 1),
+                    (tag, 1usize),
                     "MINE",
-                    filter == ListFilter::Mine,
-                    kind,
+                    panel.filter == ListFilter::Mine,
+                    panel.kind,
                     ListFilter::Mine,
                     dispatch,
                 ))
                 .child(header_icon_button(
-                    (tag, 2),
-                    if collapsed { "▸" } else { "▾" },
-                    UiEvent::ToggleTrafficListCollapsed(kind),
+                    (tag, 2usize),
+                    if panel.collapsed { "▸" } else { "▾" },
+                    UserIntent::List(ListIntent::ToggleCollapsed(panel.kind)),
                     dispatch,
                 ))
-                .child(header_icon_button(
-                    (tag, 3),
-                    "×",
-                    UiEvent::CloseTrafficList(kind),
-                    dispatch,
+                .child(close_button(
+                    (tag, 3usize),
+                    true,
+                    dispatch.intent_callback(UserIntent::List(ListIntent::Close(panel.kind))),
                 )),
         )
 }
@@ -262,34 +150,27 @@ fn filter_pill(
     filter: ListFilter,
     dispatch: &UiDispatcher,
 ) -> impl IntoElement {
-    div()
-        .id(id)
-        .px(px(5.0))
-        .py(px(1.0))
-        .rounded_sm()
-        .border_1()
-        .text_xs()
-        .cursor_pointer()
-        .when(active, |pill| {
-            pill.bg(rgb(SELECTED))
-                .border_color(rgb(AIRCRAFT_SELECTED))
-                .text_color(rgb(AIRCRAFT_SELECTED))
-                .font_weight(FontWeight::SEMIBOLD)
-        })
-        .when(!active, |pill| {
-            pill.bg(rgb(BUTTON_BG))
-                .border_color(rgb(BORDER))
-                .text_color(rgb(MUTED))
-                .hover(|style| style.bg(rgb(BUTTON_HOVER)).text_color(rgb(TEXT)))
-        })
-        .on_click(dispatch.callback(UiEvent::SetTrafficListFilter { kind, filter }))
-        .child(label)
+    let tone = if active {
+        UiTone::Active
+    } else {
+        UiTone::Muted
+    };
+    action_button(
+        id,
+        label,
+        tone,
+        true,
+        ButtonSize::Compact,
+        false,
+        dispatch.intent_callback(UserIntent::List(ListIntent::SetFilter { kind, filter })),
+    )
+    .when(active, |pill| pill.font_weight(FontWeight::SEMIBOLD))
 }
 
 fn header_icon_button(
     id: (&'static str, usize),
     label: &'static str,
-    event: UiEvent,
+    intent: UserIntent,
     dispatch: &UiDispatcher,
 ) -> impl IntoElement {
     div()
@@ -304,7 +185,7 @@ fn header_icon_button(
         .text_color(rgb(MUTED))
         .cursor_pointer()
         .hover(|style| style.bg(rgb(BUTTON_BG)).text_color(rgb(TEXT)))
-        .on_click(dispatch.callback(event))
+        .on_click(dispatch.intent_callback(intent))
         .child(label)
 }
 
@@ -320,36 +201,7 @@ fn render_edit_hint(hint: SharedString) -> impl IntoElement {
         .child(hint)
 }
 
-fn render_departures_columns_header(show_altitude: bool) -> impl IntoElement {
-    columns_header_row()
-        .child(col_header("CALLSIGN", COL_CALLSIGN))
-        .child(col_header("ATYP", COL_ATYP))
-        .child(col_header("W", COL_WAKE))
-        .child(col_header("FR", COL_FR))
-        .child(col_header("ADES", COL_ADES))
-        .child(col_header("RWY", COL_RWY))
-        .child(col_header("SID", COL_SID))
-        .child(col_header("CLMB", COL_CLMB))
-        .child(col_header("aSSR", COL_ASSR))
-        .child(col_header("STS", COL_STS))
-        .child(col_header("RMK", COL_RMK))
-        .when(show_altitude, |row| row.child(col_header("ALT", COL_ALT)))
-}
-
-fn render_arrivals_columns_header(show_altitude: bool) -> impl IntoElement {
-    columns_header_row()
-        .child(col_header("CALLSIGN", COL_CALLSIGN))
-        .child(col_header("ATYP", COL_ATYP))
-        .child(col_header("W", COL_WAKE))
-        .child(col_header("FR", COL_FR))
-        .child(col_header("RWY", COL_RWY))
-        .child(col_header("aSSR", COL_ASSR))
-        .child(col_header("STS", COL_STS))
-        .child(col_header("RMK", COL_RMK))
-        .when(show_altitude, |row| row.child(col_header("ALT", COL_ALT)))
-}
-
-fn columns_header_row() -> gpui::Div {
+fn render_columns_header(columns: &[ListColumnId]) -> impl IntoElement {
     div()
         .flex()
         .items_center()
@@ -360,367 +212,121 @@ fn columns_header_row() -> gpui::Div {
         .border_b_1()
         .border_color(rgb(BORDER))
         .child(div().w(px(5.0)).flex_shrink_0())
+        .children(columns.iter().copied().map(|col| {
+            div()
+                .w(col.width())
+                .flex_shrink_0()
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(MUTED))
+                .truncate()
+                .child(col.label())
+        }))
 }
 
-fn col_header(label: &'static str, width: Pixels) -> impl IntoElement {
+fn render_list_rows(panel: &TrafficListPanelProps, dispatch: &UiDispatcher) -> impl IntoElement {
+    let rows_id = match panel.kind {
+        TrafficListKind::Departures => "departures-rows",
+        TrafficListKind::Arrivals => "arrivals-rows",
+    };
     div()
+        .id(rows_id)
+        .flex()
+        .flex_col()
+        .max_h(px(f32::from(panel.max_rows_height_px)))
+        .overflow_y_scroll()
+        .when(panel.rows.is_empty(), |container| {
+            container.child(empty_note(panel.empty_label))
+        })
+        .children(panel.rows.iter().enumerate().map(|(index, row)| {
+            render_list_row(panel.kind, index, row, dispatch)
+        }))
+}
+
+fn render_list_row(
+    kind: TrafficListKind,
+    index: usize,
+    row: &TrafficListRow,
+    dispatch: &UiDispatcher,
+) -> impl IntoElement {
+    let accent = control_accent_rgb(row.control_state);
+    let row_prefix = match kind {
+        TrafficListKind::Departures => "dep-row",
+        TrafficListKind::Arrivals => "arr-row",
+    };
+    row_container(
+        (row_prefix, index),
+        &row.aircraft_id,
+        row.selected,
+        accent,
+        dispatch,
+    )
+    .children(row.cells.iter().map(|cell| {
+        render_list_cell(kind, index, &row.aircraft_id, accent, cell, dispatch)
+    }))
+}
+
+fn render_list_cell(
+    kind: TrafficListKind,
+    row_index: usize,
+    aircraft_id: &AircraftId,
+    accent: u32,
+    cell: &ListCell,
+    dispatch: &UiDispatcher,
+) -> impl IntoElement {
+    let color = list_cell_color(cell.tone, accent);
+    let width = cell.column.width();
+    let Some(edit_target) = cell.edit else {
+        return div()
+            .id((cell.column.id_prefix(kind), row_index))
+            .w(width)
+            .flex_shrink_0()
+            .text_xs()
+            .when(cell.bold, |el| el.font_weight(FontWeight::SEMIBOLD))
+            .text_color(rgb(color))
+            .truncate()
+            .child(cell.text.clone());
+    };
+
+    let aircraft_id = aircraft_id.clone();
+    let dispatch = dispatch.clone();
+    div()
+        .id((cell.column.id_prefix(kind), row_index))
         .w(width)
         .flex_shrink_0()
+        .px(px(2.0))
+        .rounded_sm()
         .text_xs()
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(MUTED))
+        .text_color(rgb(color))
         .truncate()
-        .child(label)
-}
-
-fn render_departures_rows(
-    rows: &[DepartureRow],
-    read_only: bool,
-    show_altitude: bool,
-    dispatch: &UiDispatcher,
-) -> impl IntoElement {
-    div()
-        .id("departures-rows")
-        .flex()
-        .flex_col()
-        .max_h(px(240.0))
-        .overflow_y_scroll()
-        .when(rows.is_empty(), |container| {
-            container.child(empty_rows_placeholder("No departures"))
+        .cursor_pointer()
+        .hover(|style| style.bg(rgb(BUTTON_HOVER)))
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            cx.stop_propagation();
+            dispatch.emit_intent(
+                UserIntent::List(ListIntent::OpenCellEditor {
+                    list: kind,
+                    aircraft_id: aircraft_id.clone(),
+                    cell: edit_target,
+                }),
+                window,
+                cx,
+            );
         })
-        .children(rows.iter().enumerate().map(|(index, row)| {
-            render_departure_row(index, row, read_only, show_altitude, dispatch)
-        }))
+        .child(cell.text.clone())
 }
 
-fn render_arrivals_rows(
-    rows: &[ArrivalRow],
-    read_only: bool,
-    show_altitude: bool,
-    dispatch: &UiDispatcher,
-) -> impl IntoElement {
-    div()
-        .id("arrivals-rows")
-        .flex()
-        .flex_col()
-        .max_h(px(180.0))
-        .overflow_y_scroll()
-        .when(rows.is_empty(), |container| {
-            container.child(empty_rows_placeholder("No arrivals"))
-        })
-        .children(rows.iter().enumerate().map(|(index, row)| {
-            render_arrival_row(index, row, read_only, show_altitude, dispatch)
-        }))
-}
-
-fn empty_rows_placeholder(text: &'static str) -> impl IntoElement {
-    div()
-        .px_3()
-        .py_2()
-        .text_xs()
-        .text_color(rgb(MUTED))
-        .child(text)
-}
-
-#[expect(
-    clippy::too_many_lines,
-    reason = "Legacy departure row renderer; scheduled for split in post-Phase 5 cleanup (#148)."
-)]
-fn render_departure_row(
-    index: usize,
-    row: &DepartureRow,
-    read_only: bool,
-    show_altitude: bool,
-    dispatch: &UiDispatcher,
-) -> impl IntoElement {
-    let accent = control_accent_rgb(row.control_state);
-    let is_vfr = row.flight_rules == FlightRuleType::Vfr;
-    let rwy_text = opt_cell_text(row.assigned_runway.as_deref(), "---");
-    let rwy_color = if row.assigned_runway.is_some() {
-        AIRCRAFT_SELECTED
-    } else {
-        MUTED
-    };
-    let (sid_text, sid_color): (SharedString, u32) = match row.sid_match {
-        SidMatch::Vfr => (SharedString::new_static("VFR"), MUTED),
-        SidMatch::Mismatch => (
-            opt_cell_text(row.assigned_sid.as_deref(), "---"),
-            SID_MISMATCH_CORAL,
-        ),
-        SidMatch::Valid | SidMatch::Unverified => match &row.assigned_sid {
-            Some(sid) => (sid.clone().into(), AIRCRAFT_SELECTED),
-            None => (SharedString::new_static("---"), MUTED),
-        },
-    };
-    let climb_text = opt_cell_text(row.climb_label.as_deref(), "---");
-    let climb_color = if row.climb_label.is_some() {
-        ANCHOR_MAIN
-    } else {
-        MUTED
-    };
-    let assr_text = opt_cell_text(row.assigned_squawk.as_deref(), "----");
-    let assr_color = if row.assigned_squawk.is_some() {
-        ROUTE_AMBER
-    } else {
-        MUTED
-    };
-    let sts_label = row.status.short_label();
-    let sts_text = SharedString::new_static(sts_label.unwrap_or("---"));
-    let sts_color = if sts_label.is_some() {
-        AIRCRAFT_SELECTED
-    } else {
-        MUTED
-    };
-    let rmk_text = opt_cell_text(row.scratchpad.as_deref(), "---");
-    let rmk_color = if row.scratchpad.is_some() {
-        TEXT
-    } else {
-        MUTED
-    };
-
-    row_container(
-        ("dep-row", index),
-        &row.aircraft_id,
-        row.selected,
-        accent,
-        dispatch,
-    )
-    .child(static_cell(
-        row.callsign.clone().into(),
-        COL_CALLSIGN,
-        accent,
-        true,
-    ))
-    .child(static_cell(
-        row.aircraft_type.clone().into(),
-        COL_ATYP,
-        TEXT,
-        false,
-    ))
-    .child(static_cell(
-        row.wake.as_code().into(),
-        COL_WAKE,
-        wake_color(row.wake),
-        true,
-    ))
-    .child(static_cell(
-        flight_rule_code(row.flight_rules).into(),
-        COL_FR,
-        flight_rule_color(row.flight_rules),
-        true,
-    ))
-    .child(static_cell(row.ades.clone().into(), COL_ADES, TEXT, false))
-    .child(editable_cell(
-        EditableCellSpec {
-            id: ("dep-rwy", index),
-            text: rwy_text,
-            width: COL_RWY,
-            color: rwy_color,
-            interactive: !read_only,
-            list: TrafficListKind::Departures,
-            aircraft_id: &row.aircraft_id,
-            cell: EditableListCell::Runway,
-        },
-        dispatch,
-    ))
-    .child(editable_cell(
-        EditableCellSpec {
-            id: ("dep-sid", index),
-            text: sid_text,
-            width: COL_SID,
-            color: sid_color,
-            interactive: !read_only && !is_vfr,
-            list: TrafficListKind::Departures,
-            aircraft_id: &row.aircraft_id,
-            cell: EditableListCell::Sid,
-        },
-        dispatch,
-    ))
-    .child(editable_cell(
-        EditableCellSpec {
-            id: ("dep-clmb", index),
-            text: climb_text,
-            width: COL_CLMB,
-            color: climb_color,
-            interactive: !read_only && !is_vfr,
-            list: TrafficListKind::Departures,
-            aircraft_id: &row.aircraft_id,
-            cell: EditableListCell::Climb,
-        },
-        dispatch,
-    ))
-    .child(editable_cell(
-        EditableCellSpec {
-            id: ("dep-assr", index),
-            text: assr_text,
-            width: COL_ASSR,
-            color: assr_color,
-            interactive: !read_only,
-            list: TrafficListKind::Departures,
-            aircraft_id: &row.aircraft_id,
-            cell: EditableListCell::Squawk,
-        },
-        dispatch,
-    ))
-    .child(editable_cell(
-        EditableCellSpec {
-            id: ("dep-sts", index),
-            text: sts_text,
-            width: COL_STS,
-            color: sts_color,
-            interactive: !read_only,
-            list: TrafficListKind::Departures,
-            aircraft_id: &row.aircraft_id,
-            cell: EditableListCell::Status,
-        },
-        dispatch,
-    ))
-    .child(editable_cell(
-        EditableCellSpec {
-            id: ("dep-rmk", index),
-            text: rmk_text,
-            width: COL_RMK,
-            color: rmk_color,
-            interactive: !read_only,
-            list: TrafficListKind::Departures,
-            aircraft_id: &row.aircraft_id,
-            cell: EditableListCell::Remarks,
-        },
-        dispatch,
-    ))
-    .when(show_altitude, |el| {
-        let (text, color) = match row.altitude_label.as_deref() {
-            Some(alt) => (SharedString::from(alt.to_owned()), ANCHOR_MAIN),
-            None => (SharedString::new_static("GND"), MUTED),
-        };
-        el.child(static_cell(text, COL_ALT, color, false))
-    })
-}
-
-fn render_arrival_row(
-    index: usize,
-    row: &ArrivalRow,
-    read_only: bool,
-    show_altitude: bool,
-    dispatch: &UiDispatcher,
-) -> impl IntoElement {
-    let accent = control_accent_rgb(row.control_state);
-    let rwy_text = opt_cell_text(row.assigned_runway.as_deref(), "---");
-    let rwy_color = if row.assigned_runway.is_some() {
-        AIRCRAFT_SELECTED
-    } else {
-        MUTED
-    };
-    let assr_text = opt_cell_text(row.assigned_squawk.as_deref(), "----");
-    let assr_color = if row.assigned_squawk.is_some() {
-        ROUTE_AMBER
-    } else {
-        MUTED
-    };
-    let sts_label = row.status.short_label();
-    let sts_text = SharedString::new_static(sts_label.unwrap_or("---"));
-    let sts_color = if sts_label.is_some() {
-        AIRCRAFT_SELECTED
-    } else {
-        MUTED
-    };
-    let rmk_text = opt_cell_text(row.scratchpad.as_deref(), "---");
-    let rmk_color = if row.scratchpad.is_some() {
-        TEXT
-    } else {
-        MUTED
-    };
-
-    row_container(
-        ("arr-row", index),
-        &row.aircraft_id,
-        row.selected,
-        accent,
-        dispatch,
-    )
-    .child(static_cell(
-        row.callsign.clone().into(),
-        COL_CALLSIGN,
-        accent,
-        true,
-    ))
-    .child(static_cell(
-        row.aircraft_type.clone().into(),
-        COL_ATYP,
-        TEXT,
-        false,
-    ))
-    .child(static_cell(
-        row.wake.as_code().into(),
-        COL_WAKE,
-        wake_color(row.wake),
-        true,
-    ))
-    .child(static_cell(
-        flight_rule_code(row.flight_rules).into(),
-        COL_FR,
-        flight_rule_color(row.flight_rules),
-        true,
-    ))
-    .child(editable_cell(
-        EditableCellSpec {
-            id: ("arr-rwy", index),
-            text: rwy_text,
-            width: COL_RWY,
-            color: rwy_color,
-            interactive: !read_only,
-            list: TrafficListKind::Arrivals,
-            aircraft_id: &row.aircraft_id,
-            cell: EditableListCell::Runway,
-        },
-        dispatch,
-    ))
-    .child(editable_cell(
-        EditableCellSpec {
-            id: ("arr-assr", index),
-            text: assr_text,
-            width: COL_ASSR,
-            color: assr_color,
-            interactive: !read_only,
-            list: TrafficListKind::Arrivals,
-            aircraft_id: &row.aircraft_id,
-            cell: EditableListCell::Squawk,
-        },
-        dispatch,
-    ))
-    .child(editable_cell(
-        EditableCellSpec {
-            id: ("arr-sts", index),
-            text: sts_text,
-            width: COL_STS,
-            color: sts_color,
-            interactive: !read_only,
-            list: TrafficListKind::Arrivals,
-            aircraft_id: &row.aircraft_id,
-            cell: EditableListCell::Status,
-        },
-        dispatch,
-    ))
-    .child(editable_cell(
-        EditableCellSpec {
-            id: ("arr-rmk", index),
-            text: rmk_text,
-            width: COL_RMK,
-            color: rmk_color,
-            interactive: !read_only,
-            list: TrafficListKind::Arrivals,
-            aircraft_id: &row.aircraft_id,
-            cell: EditableListCell::Remarks,
-        },
-        dispatch,
-    ))
-    .when(show_altitude, |el| {
-        let (text, color) = match row.altitude_label.as_deref() {
-            Some(alt) => (SharedString::from(alt.to_owned()), ANCHOR_MAIN),
-            None => (SharedString::new_static("GND"), MUTED),
-        };
-        el.child(static_cell(text, COL_ALT, color, false))
-    })
+const fn list_cell_color(tone: ListCellTone, control_accent: u32) -> u32 {
+    match tone {
+        ListCellTone::ControlAccent => control_accent,
+        ListCellTone::Primary => TEXT,
+        ListCellTone::Muted => MUTED,
+        ListCellTone::Selected => AIRCRAFT_SELECTED,
+        ListCellTone::Cyan => ANCHOR_MAIN,
+        ListCellTone::Amber => ROUTE_AMBER,
+        ListCellTone::Coral => SID_MISMATCH_CORAL,
+    }
 }
 
 fn row_container(
@@ -743,7 +349,7 @@ fn row_container(
         .px(px(6.0))
         .py(px(3.0))
         .border_b_1()
-        .border_color(rgb(0x21_25_26))
+        .border_color(rgb(LIST_ROW_BORDER))
         .cursor_pointer()
         .when(selected, |row| row.bg(rgb(SELECTED)))
         .when(!selected, |row| {
@@ -751,14 +357,14 @@ fn row_container(
         })
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
             cx.stop_propagation();
-            left_dispatch.emit(UiEvent::SelectListRow(left_id.clone()), window, cx);
+            left_dispatch.emit_intent(UserIntent::SelectAircraft(Some(left_id.clone())), window, cx);
         })
         .on_mouse_down(MouseButton::Right, move |event, window, cx| {
             cx.stop_propagation();
-            right_dispatch.emit(
-                UiEvent::RightClickListRow {
-                    aircraft_id: right_id.clone(),
-                    position: event.position,
+            right_dispatch.emit_intent(
+                UserIntent::OpenAircraftMenu {
+                    aircraft_id: Some(right_id.clone()),
+                    anchor: event.position,
                 },
                 window,
                 cx,
@@ -775,118 +381,52 @@ fn row_container(
         )
 }
 
-fn static_cell(text: SharedString, width: Pixels, color: u32, bold: bool) -> impl IntoElement {
-    div()
-        .w(width)
-        .flex_shrink_0()
-        .text_xs()
-        .when(bold, |el| el.font_weight(FontWeight::SEMIBOLD))
-        .text_color(rgb(color))
-        .truncate()
-        .child(text)
-}
-
-struct EditableCellSpec<'a> {
-    id: (&'static str, usize),
-    text: SharedString,
-    width: Pixels,
-    color: u32,
-    interactive: bool,
-    list: TrafficListKind,
-    aircraft_id: &'a AircraftId,
-    cell: EditableListCell,
-}
-
-fn editable_cell(spec: EditableCellSpec<'_>, dispatch: &UiDispatcher) -> impl IntoElement {
-    let base = div()
-        .id(spec.id)
-        .w(spec.width)
-        .flex_shrink_0()
-        .px(px(2.0))
-        .rounded_sm()
-        .text_xs()
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(spec.color))
-        .truncate()
-        .child(spec.text);
-
-    if spec.interactive {
-        let aircraft_id = spec.aircraft_id.clone();
-        let list = spec.list;
-        let cell = spec.cell;
-        let dispatch = dispatch.clone();
-        base.cursor_pointer()
-            .hover(|style| style.bg(rgb(BUTTON_HOVER)))
-            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                cx.stop_propagation();
-                dispatch.emit(
-                    UiEvent::OpenListCellEditor {
-                        list,
-                        aircraft_id: aircraft_id.clone(),
-                        cell,
-                    },
-                    window,
-                    cx,
-                );
-            })
-    } else {
-        base
-    }
-}
-
 fn render_cell_editor(
-    props: &CellEditorProps,
+    active: &ActiveListCellEditor,
     cell_input: Option<&Entity<TextInput>>,
-    left_offset: Pixels,
     open_above: bool,
     dispatch: &UiDispatcher,
 ) -> impl IntoElement {
-    let popover = div()
-        .id("traffic-list-cell-editor")
-        .absolute()
-        .left(left_offset)
-        .w(CELL_EDITOR_WIDTH)
-        .flex()
-        .flex_col()
-        .occlude()
-        .rounded_sm()
-        .border_1()
-        .border_color(rgb(BORDER))
-        .bg(rgb(PANEL))
-        .shadow_md()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
-        .on_mouse_down_out({
-            let dispatch = dispatch.clone();
-            move |_, window, cx| dispatch.emit(UiEvent::DismissListCellEditor, window, cx)
-        })
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .px_2()
-                .py(px(4.0))
-                .border_b_1()
-                .border_color(rgb(BORDER))
-                .child(
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(MUTED))
-                        .truncate()
-                        .child(format!("{} · {}", props.callsign, props.title)),
-                )
-                .child(header_icon_button(
-                    ("cell-editor-close", 0),
-                    "×",
-                    UiEvent::DismissListCellEditor,
-                    dispatch,
-                )),
-        )
-        .child(render_cell_editor_body(&props.body, cell_input, dispatch));
+    let props = &active.editor;
+    let left_offset: Pixels = px(f32::from(active.left_offset_px));
+    let popover = overlay_shell(
+        "traffic-list-cell-editor",
+        px(f32::from(CELL_EDITOR_WIDTH_PX)),
+    )
+    .absolute()
+    .left(left_offset)
+    .shadow_md()
+    .on_mouse_down_out({
+        let dispatch = dispatch.clone();
+        move |_, window, cx| {
+            dispatch.emit_intent(UserIntent::List(ListIntent::DismissCellEditor), window, cx)
+        }
+    })
+    .child(
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .px_2()
+            .py(px(4.0))
+            .border_b_1()
+            .border_color(rgb(BORDER))
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(MUTED))
+                    .truncate()
+                    .child(format!("{} · {}", props.callsign, props.title)),
+            )
+            .child(close_button(
+                "cell-editor-close",
+                true,
+                dispatch.intent_callback(UserIntent::List(ListIntent::DismissCellEditor)),
+            )),
+    )
+    .child(render_cell_editor_body(&props.body, cell_input, dispatch));
 
     if open_above {
         popover.bottom_full().mb_1()
@@ -931,9 +471,9 @@ pub(super) fn render_cell_editor_body(
                         row.text_color(rgb(TEXT))
                             .hover(|style| style.bg(rgb(BUTTON_HOVER)))
                     })
-                    .on_click(
-                        dispatch.callback(UiEvent::ChooseListCellOption(option.value.clone())),
-                    )
+                    .on_click(dispatch.intent_callback(UserIntent::List(
+                        ListIntent::ChooseCellOption(option.value.clone()),
+                    )))
                     .child(option.label.clone())
                     .when_some(option.detail.as_ref(), |row, detail| {
                         row.child(div().text_color(rgb(MUTED)).child(detail.clone()))
@@ -970,7 +510,9 @@ pub(super) fn render_cell_editor_body(
                         row.text_color(rgb(TEXT))
                             .hover(|style| style.bg(rgb(BUTTON_HOVER)))
                     })
-                    .on_click(dispatch.callback(UiEvent::ChooseListStatusOption(option.status)))
+                    .on_click(dispatch.intent_callback(UserIntent::List(
+                        ListIntent::ChooseStatusOption(option.status),
+                    )))
                     .child(option.label)
             })),
         CellEditorBodyProps::TextInput { error } => div()
@@ -994,79 +536,27 @@ pub(super) fn render_cell_editor_body(
                     .items_center()
                     .justify_end()
                     .gap_1()
+                    .child(action_button(
+                        "cell-editor-clear",
+                        "Clear",
+                        UiTone::Muted,
+                        true,
+                        ButtonSize::Compact,
+                        false,
+                        dispatch.intent_callback(UserIntent::List(ListIntent::ClearCellValue)),
+                    ))
                     .child(
-                        div()
-                            .id("cell-editor-clear")
-                            .px_2()
-                            .py(px(3.0))
-                            .rounded_sm()
-                            .border_1()
-                            .border_color(rgb(BORDER))
-                            .bg(rgb(BUTTON_BG))
-                            .text_xs()
-                            .text_color(rgb(MUTED))
-                            .cursor_pointer()
-                            .hover(|style| style.bg(rgb(BUTTON_HOVER)).text_color(rgb(TEXT)))
-                            .on_click(dispatch.callback(UiEvent::ClearListCellValue))
-                            .child("Clear"),
-                    )
-                    .child(
-                        div()
-                            .id("cell-editor-apply")
-                            .px_2()
-                            .py(px(3.0))
-                            .rounded_sm()
-                            .border_1()
-                            .border_color(rgb(AIRCRAFT_SELECTED))
-                            .bg(rgb(SELECTED))
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(AIRCRAFT_SELECTED))
-                            .cursor_pointer()
-                            .on_click(dispatch.callback(UiEvent::SubmitListCellInput))
-                            .child("Apply"),
+                        action_button(
+                            "cell-editor-apply",
+                            "Apply",
+                            UiTone::Active,
+                            true,
+                            ButtonSize::Compact,
+                            false,
+                            dispatch.callback(UiEvent::SubmitListCellInput),
+                        )
+                        .font_weight(FontWeight::SEMIBOLD),
                     ),
             ),
-    }
-}
-
-fn opt_cell_text(value: Option<&str>, placeholder: &'static str) -> SharedString {
-    match value {
-        Some(text) => text.to_owned().into(),
-        None => SharedString::new_static(placeholder),
-    }
-}
-
-const fn wake_color(wake: WakeTurbulenceCategory) -> u32 {
-    match wake {
-        WakeTurbulenceCategory::Medium => TEXT,
-        WakeTurbulenceCategory::Light
-        | WakeTurbulenceCategory::Heavy
-        | WakeTurbulenceCategory::Super => ROUTE_AMBER,
-    }
-}
-
-const fn flight_rule_color(rules: FlightRuleType) -> u32 {
-    match rules {
-        FlightRuleType::Ifr => MUTED,
-        FlightRuleType::Vfr => ANCHOR_MAIN,
-    }
-}
-
-fn editor_left_offset(list: TrafficListKind, cell: EditableListCell) -> Pixels {
-    match list {
-        TrafficListKind::Departures => match cell {
-            EditableListCell::Runway => px(185.0),
-            EditableListCell::Sid => px(220.0),
-            EditableListCell::Climb => px(270.0),
-            EditableListCell::Squawk => px(300.0),
-            EditableListCell::Status | EditableListCell::Remarks => px(300.0),
-        },
-        TrafficListKind::Arrivals => match cell {
-            EditableListCell::Runway | EditableListCell::Sid | EditableListCell::Climb => px(130.0),
-            EditableListCell::Squawk | EditableListCell::Status | EditableListCell::Remarks => {
-                px(155.0)
-            }
-        },
     }
 }

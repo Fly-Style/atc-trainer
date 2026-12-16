@@ -1,13 +1,15 @@
-use gpui::{div, prelude::*, px, rgb, FontWeight, MouseButton, SharedString};
+use gpui::{div, prelude::*, px, rgb, FontWeight, SharedString};
 
 use crate::{
-    core::student::runways::{RunwayPickerProps, RunwayUse, RUNWAY_PICKER_WIDTH},
+    core::{
+        student::runways::{RunwayPickerProps, RunwayUse, RUNWAY_PICKER_WIDTH},
+        workspace::UserIntent,
+        UiTone,
+    },
     ui::{
-        theme::{
-            AIRCRAFT_SELECTED, ANCHOR_MAIN, BORDER, BUTTON_BG, BUTTON_HOVER, MUTED, PANEL,
-            PILL_CYAN_BG, SELECTED, TEXT,
-        },
-        UiDispatcher, UiEvent,
+        theme::{BORDER, MUTED, TEXT},
+        widgets::{action_button, empty_note, overlay_shell, popover_header, ButtonSize},
+        UiDispatcher,
     },
 };
 
@@ -15,29 +17,21 @@ pub(crate) fn render_runway_picker(
     props: &RunwayPickerProps,
     dispatch: &UiDispatcher,
 ) -> impl IntoElement {
-    div()
-        .id("runway-in-use-popover")
+    overlay_shell("runway-in-use-popover", RUNWAY_PICKER_WIDTH)
         .absolute()
         .top_full()
         .left_0()
         .mt_1()
-        .w(RUNWAY_PICKER_WIDTH)
-        .flex()
-        .flex_col()
-        .occlude()
-        .rounded_sm()
-        .border_1()
-        .border_color(rgb(BORDER))
-        .bg(rgb(PANEL))
         .shadow_md()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
         .on_mouse_down_out({
             let dispatch = dispatch.clone();
-            move |_, window, cx| dispatch.emit(UiEvent::DismissRunwayPicker, window, cx)
+            move |_, window, cx| dispatch.emit_intent(UserIntent::DismissRunwayPicker, window, cx)
         })
-        .child(render_header(props.header.clone(), dispatch))
+        .child(popover_header(
+            props.header.clone(),
+            "runway-picker-close",
+            dispatch.intent_callback(UserIntent::DismissRunwayPicker),
+        ))
         .child(render_rows(props, dispatch))
         .child(
             div()
@@ -51,41 +45,6 @@ pub(crate) fn render_runway_picker(
         )
 }
 
-fn render_header(header: SharedString, dispatch: &UiDispatcher) -> impl IntoElement {
-    div()
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap_2()
-        .px_3()
-        .py_2()
-        .border_b_1()
-        .border_color(rgb(BORDER))
-        .child(
-            div()
-                .text_xs()
-                .text_color(rgb(MUTED))
-                .truncate()
-                .child(header),
-        )
-        .child(
-            div()
-                .id("runway-picker-close")
-                .w(px(20.0))
-                .h(px(20.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_sm()
-                .text_sm()
-                .text_color(rgb(MUTED))
-                .cursor_pointer()
-                .hover(|button| button.bg(rgb(BUTTON_BG)).text_color(rgb(TEXT)))
-                .on_click(dispatch.callback(UiEvent::DismissRunwayPicker))
-                .child("×"),
-        )
-}
-
 fn render_rows(props: &RunwayPickerProps, dispatch: &UiDispatcher) -> impl IntoElement {
     div()
         .id("runway-picker-rows")
@@ -95,14 +54,7 @@ fn render_rows(props: &RunwayPickerProps, dispatch: &UiDispatcher) -> impl IntoE
         .overflow_y_scroll()
         .py_1()
         .when(props.rows.is_empty(), |list| {
-            list.child(
-                div()
-                    .px_3()
-                    .py_2()
-                    .text_xs()
-                    .text_color(rgb(MUTED))
-                    .child("No runways published for this airport."),
-            )
+            list.child(empty_note("No runways published for this airport."))
         })
         .children(props.rows.iter().map(|row| {
             div()
@@ -141,7 +93,7 @@ fn render_rows(props: &RunwayPickerProps, dispatch: &UiDispatcher) -> impl IntoE
                             ("rwy-dep", row.index),
                             "DEP",
                             row.dep_active,
-                            (SELECTED, AIRCRAFT_SELECTED),
+                            UiTone::Active,
                             row.name.clone(),
                             RunwayUse::Dep,
                             dispatch,
@@ -150,7 +102,7 @@ fn render_rows(props: &RunwayPickerProps, dispatch: &UiDispatcher) -> impl IntoE
                             ("rwy-arr", row.index),
                             "ARR",
                             row.arr_active,
-                            (PILL_CYAN_BG, ANCHOR_MAIN),
+                            UiTone::Info,
                             row.name.clone(),
                             RunwayUse::Arr,
                             dispatch,
@@ -163,35 +115,20 @@ fn toggle_pill(
     id: (&'static str, usize),
     label: &'static str,
     active: bool,
-    active_colors: (u32, u32),
+    active_tone: UiTone,
     runway: SharedString,
     kind: RunwayUse,
     dispatch: &UiDispatcher,
 ) -> impl IntoElement {
-    let base = div()
-        .id(id)
-        .w(px(44.0))
-        .py(px(2.0))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded_sm()
-        .border_1()
-        .text_xs()
-        .cursor_pointer()
-        .on_click(dispatch.callback(UiEvent::ToggleActiveRunway { runway, kind }))
-        .child(label);
-
-    if active {
-        let (bg, accent) = active_colors;
-        base.bg(rgb(bg))
-            .border_color(rgb(accent))
-            .text_color(rgb(accent))
-            .font_weight(FontWeight::SEMIBOLD)
-    } else {
-        base.bg(rgb(BUTTON_BG))
-            .border_color(rgb(BORDER))
-            .text_color(rgb(MUTED))
-            .hover(|button| button.bg(rgb(BUTTON_HOVER)).text_color(rgb(TEXT)))
-    }
+    action_button(
+        id,
+        label,
+        if active { active_tone } else { UiTone::Muted },
+        true,
+        ButtonSize::Compact,
+        false,
+        dispatch.intent_callback(UserIntent::ToggleActiveRunway { runway, kind }),
+    )
+    .w(px(44.0))
+    .when(active, |el| el.font_weight(FontWeight::SEMIBOLD))
 }

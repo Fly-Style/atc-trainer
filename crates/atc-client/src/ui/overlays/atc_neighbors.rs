@@ -1,15 +1,17 @@
-use gpui::{div, prelude::*, px, rgb, Entity, FontWeight, MouseButton, SharedString};
+use gpui::{div, prelude::*, px, rgb, Entity, FontWeight, SharedString};
 
 use crate::{
-    core::instructor::transfer::{
-        AtcNeighborGroup, AtcNeighborRow, AtcNeighborsPopoverProps, ATC_NEIGHBORS_WIDTH,
+    core::{
+        instructor::transfer::{
+            AtcNeighborGroup, AtcNeighborRow, AtcNeighborsPopoverProps, ATC_NEIGHBORS_WIDTH,
+        },
+        workspace::{AtcNeighborsIntent, UserIntent},
     },
     ui::{
         text_input::TextInput,
-        theme::{
-            AIRCRAFT_SELECTED, BORDER, BUTTON_BG, LIST_ROW_HOVER, MUTED, PANEL, SELECTED, TEXT,
-        },
-        UiDispatcher, UiEvent,
+        theme::{AIRCRAFT_SELECTED, BORDER, LIST_ROW_HOVER, MUTED, SELECTED, TEXT},
+        widgets::{empty_note, overlay_shell, popover_header},
+        UiDispatcher,
     },
 };
 
@@ -18,29 +20,27 @@ pub(crate) fn render_atc_neighbors_popover(
     filter_input: Option<&Entity<TextInput>>,
     dispatch: &UiDispatcher,
 ) -> impl IntoElement {
-    div()
-        .id("atc-neighbors-popover")
+    overlay_shell("atc-neighbors-popover", ATC_NEIGHBORS_WIDTH)
         .absolute()
         .top_full()
         .left_0()
         .mt_1()
-        .w(ATC_NEIGHBORS_WIDTH)
-        .flex()
-        .flex_col()
-        .occlude()
-        .rounded_sm()
-        .border_1()
-        .border_color(rgb(BORDER))
-        .bg(rgb(PANEL))
         .shadow_md()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
         .on_mouse_down_out({
             let dispatch = dispatch.clone();
-            move |_, window, cx| dispatch.emit(UiEvent::DismissAtcNeighbors, window, cx)
+            move |_, window, cx| {
+                dispatch.emit_intent(
+                    UserIntent::AtcNeighbors(AtcNeighborsIntent::Dismiss),
+                    window,
+                    cx,
+                )
+            }
         })
-        .child(render_header(props.header.clone(), dispatch))
+        .child(popover_header(
+            props.header.clone(),
+            "atc-neighbors-close",
+            dispatch.intent_callback(UserIntent::AtcNeighbors(AtcNeighborsIntent::Dismiss)),
+        ))
         .child(render_rows(props, dispatch))
         .when_some(filter_input, |popover, input| {
             popover.child(
@@ -53,41 +53,6 @@ pub(crate) fn render_atc_neighbors_popover(
                     .child(input.clone()),
             )
         })
-}
-
-fn render_header(header: SharedString, dispatch: &UiDispatcher) -> impl IntoElement {
-    div()
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap_2()
-        .px_3()
-        .py_2()
-        .border_b_1()
-        .border_color(rgb(BORDER))
-        .child(
-            div()
-                .text_xs()
-                .text_color(rgb(MUTED))
-                .truncate()
-                .child(header),
-        )
-        .child(
-            div()
-                .id("atc-neighbors-close")
-                .w(px(20.0))
-                .h(px(20.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_sm()
-                .text_sm()
-                .text_color(rgb(MUTED))
-                .cursor_pointer()
-                .hover(|button| button.bg(rgb(BUTTON_BG)).text_color(rgb(TEXT)))
-                .on_click(dispatch.callback(UiEvent::DismissAtcNeighbors))
-                .child("×"),
-        )
 }
 
 fn render_rows(props: &AtcNeighborsPopoverProps, dispatch: &UiDispatcher) -> impl IntoElement {
@@ -106,14 +71,7 @@ fn render_rows(props: &AtcNeighborsPopoverProps, dispatch: &UiDispatcher) -> imp
         .overflow_y_scroll()
         .py_1()
         .when(props.rows.is_empty(), |list| {
-            list.child(
-                div()
-                    .px_3()
-                    .py_2()
-                    .text_xs()
-                    .text_color(rgb(MUTED))
-                    .child(empty_label),
-            )
+            list.child(empty_note(empty_label))
         })
         .children(props.rows.iter().enumerate().map(|(index, row)| {
             let group_break = prev_group.is_some_and(|prev| prev != row.group);
@@ -161,7 +119,9 @@ fn render_station_row(
                 .when(!row.active, |el| {
                     el.hover(|style| style.bg(rgb(LIST_ROW_HOVER)))
                 })
-                .on_click(dispatch.callback(UiEvent::ToggleEmulatedNeighbor(row.callsign.clone())))
+                .on_click(dispatch.intent_callback(UserIntent::AtcNeighbors(
+                    AtcNeighborsIntent::ToggleEmulated(row.callsign.clone()),
+                )))
         })
         .child(
             div()

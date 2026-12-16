@@ -1,13 +1,17 @@
 use gpui::{div, prelude::*, px, rgb};
 
 use crate::{
-    core::instructor::route::{waypoint_number_label, RouteAnchorRow, RouteBoxProps, RouteLegSpeed},
-    ui::{
-        theme::{
-            AIRCRAFT_SELECTED, ANCHOR_MAIN, BORDER, BUTTON_BG, BUTTON_DISABLED, BUTTON_HOVER,
-            MUTED, ROUTE_AMBER, SELECTED, TEXT,
+    core::{
+        instructor::route::{
+            waypoint_number_label, RouteAnchorRow, RouteBoxProps, RouteLegSpeed,
         },
-        UiDispatcher, UiEvent,
+        workspace::{RouteIntent, UserIntent},
+        UiTone,
+    },
+    ui::{
+        theme::{AIRCRAFT_SELECTED, ANCHOR_MAIN, MUTED, ROUTE_AMBER, SELECTED, TEXT},
+        widgets::{action_button, ButtonSize},
+        UiDispatcher,
     },
 };
 
@@ -34,7 +38,7 @@ pub(crate) fn render_route_box(props: &RouteBoxProps, dispatch: &UiDispatcher) -
                     "+ Pick",
                     props.can_edit,
                     props.picking,
-                    UiEvent::ToggleRoutePicking,
+                    UserIntent::Route(RouteIntent::TogglePicking),
                     dispatch,
                 ))
                 .child(route_action_button(
@@ -42,7 +46,7 @@ pub(crate) fn render_route_box(props: &RouteBoxProps, dispatch: &UiDispatcher) -
                     "Undo",
                     props.can_undo,
                     false,
-                    UiEvent::UndoRouteAnchor,
+                    UserIntent::Route(RouteIntent::UndoAnchor),
                     dispatch,
                 ))
                 .child(route_action_button(
@@ -50,7 +54,7 @@ pub(crate) fn render_route_box(props: &RouteBoxProps, dispatch: &UiDispatcher) -
                     "Clear",
                     props.can_clear,
                     false,
-                    UiEvent::ClearRoute,
+                    UserIntent::Route(RouteIntent::Clear),
                     dispatch,
                 )),
         )
@@ -62,37 +66,18 @@ fn route_action_button(
     label: &'static str,
     enabled: bool,
     active: bool,
-    event: UiEvent,
+    intent: UserIntent,
     dispatch: &UiDispatcher,
 ) -> gpui::Stateful<gpui::Div> {
-    let (bg, border, text_color) = if active {
-        (SELECTED, AIRCRAFT_SELECTED, TEXT)
-    } else if enabled {
-        (BUTTON_BG, BORDER, TEXT)
-    } else {
-        (BUTTON_DISABLED, BORDER, MUTED)
-    };
-    div()
-        .id(id)
-        .flex_1()
-        .flex()
-        .items_center()
-        .justify_center()
-        .py_1()
-        .px_2()
-        .rounded_sm()
-        .text_xs()
-        .bg(rgb(bg))
-        .border_1()
-        .border_color(rgb(border))
-        .text_color(rgb(text_color))
-        .when(enabled, |button| {
-            button
-                .cursor_pointer()
-                .when(!active, |button| button.hover(|style| style.bg(rgb(BUTTON_HOVER))))
-                .on_click(dispatch.callback(event))
-        })
-        .child(label)
+    action_button(
+        id,
+        label,
+        if active { UiTone::Active } else { UiTone::Neutral },
+        enabled,
+        ButtonSize::Regular,
+        true,
+        dispatch.intent_callback(intent),
+    )
 }
 
 fn render_route_list(props: &RouteBoxProps) -> impl IntoElement {

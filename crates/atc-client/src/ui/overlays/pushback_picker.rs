@@ -1,6 +1,9 @@
-use crate::core::instructor::pushback::{
-    PushbackPopoverProps, HEADING_GAP, HEADING_HEADER, HEADING_HEIGHT, HEADING_PADDING,
-    HEADING_WIDTH,
+use crate::core::{
+    instructor::pushback::{
+        PushbackPopoverProps, HEADING_GAP, HEADING_HEADER, HEADING_HEIGHT, HEADING_PADDING,
+        HEADING_WIDTH,
+    },
+    workspace::{PushbackIntent, UserIntent},
 };
 use crate::ui::{
     theme::{ANCHOR_HOVERED, BORDER, MUTED, PANEL, SELECTED},
@@ -81,10 +84,12 @@ pub(crate) fn render_pushback_picker(
                                 .cursor_pointer()
                                 .hover(|style| style.bg(rgb(SELECTED)))
                                 .child(label.clone())
-                                .on_click(dispatch.callback(UiEvent::ChoosePushbackHeading {
-                                    target_index: props.target_index,
-                                    heading,
-                                }))
+                                .on_click(dispatch.intent_callback(UserIntent::Pushback(
+                                    PushbackIntent::ChooseHeading {
+                                        target_index: props.target_index,
+                                        heading,
+                                    },
+                                )))
                         })),
                 ),
         )

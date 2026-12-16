@@ -1,14 +1,14 @@
-use atc_shared::aircraft::FlightRuleType;
-use gpui::{div, prelude::*, px, rgb, FontWeight, MouseButton, Pixels, SharedString};
+use gpui::{div, prelude::*, px, rgb, FontWeight, Pixels};
 
 use crate::{
-    core::flight_plan::{FlightPlanOverlayProps, FlightPlanProps, EMPTY_FIELD, FLIGHT_PLAN_WIDTH},
+    core::{
+        flight_plan::{FlightPlanField, FlightPlanOverlayProps, FlightPlanProps, FLIGHT_PLAN_WIDTH},
+        workspace::UserIntent,
+    },
     ui::{
-        theme::{
-            AIRCRAFT_SELECTED, ANCHOR_MAIN, BORDER, BUTTON_BG, MUTED, PANEL, PILL_CYAN_BG,
-            SELECTED, TEXT,
-        },
-        UiDispatcher, UiEvent,
+        theme::{BORDER, MUTED, TEXT},
+        widgets::{badge, close_button, empty_note, overlay_shell},
+        UiDispatcher,
     },
 };
 
@@ -17,23 +17,11 @@ pub(crate) fn render_flight_plan_overlay(
     right_offset: Pixels,
     dispatch: &UiDispatcher,
 ) -> impl IntoElement {
-    div()
-        .id("flight-plan-strip")
+    overlay_shell("flight-plan-strip", FLIGHT_PLAN_WIDTH)
         .absolute()
         .bottom(px(12.0))
         .right(right_offset)
-        .w(FLIGHT_PLAN_WIDTH)
         .max_w_full()
-        .flex()
-        .flex_col()
-        .occlude()
-        .rounded_sm()
-        .border_1()
-        .border_color(rgb(BORDER))
-        .bg(rgb(PANEL))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
         .child(render_header(props.plan.as_ref(), dispatch))
         .child(render_body(props.plan.as_ref()))
 }
@@ -73,10 +61,6 @@ fn render_header(plan: Option<&FlightPlanProps>, dispatch: &UiDispatcher) -> imp
                 .gap_2()
                 .flex_shrink_0()
                 .when_some(plan, |right, fpl| {
-                    let (pill_bg, pill_border, pill_text) = match fpl.flight_rules {
-                        FlightRuleType::Ifr => (PILL_CYAN_BG, ANCHOR_MAIN, ANCHOR_MAIN),
-                        FlightRuleType::Vfr => (SELECTED, AIRCRAFT_SELECTED, AIRCRAFT_SELECTED),
-                    };
                     right
                         .child(
                             div()
@@ -84,46 +68,19 @@ fn render_header(plan: Option<&FlightPlanProps>, dispatch: &UiDispatcher) -> imp
                                 .text_color(rgb(MUTED))
                                 .child(fpl.type_and_wake.clone()),
                         )
-                        .child(
-                            div()
-                                .px(px(6.0))
-                                .py(px(1.0))
-                                .rounded_sm()
-                                .border_1()
-                                .bg(rgb(pill_bg))
-                                .border_color(rgb(pill_border))
-                                .text_xs()
-                                .text_color(rgb(pill_text))
-                                .child(fpl.flight_rules_label()),
-                        )
+                        .child(badge(fpl.flight_rules_label(), fpl.flight_rules_tone()))
                 })
-                .child(
-                    div()
-                        .id("flight-plan-close")
-                        .w(px(20.0))
-                        .h(px(20.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded_sm()
-                        .text_sm()
-                        .text_color(rgb(MUTED))
-                        .cursor_pointer()
-                        .hover(|button| button.bg(rgb(BUTTON_BG)).text_color(rgb(TEXT)))
-                        .on_click(dispatch.callback(UiEvent::CloseFlightPlan))
-                        .child("×"),
-                ),
+                .child(close_button(
+                    "flight-plan-close",
+                    false,
+                    dispatch.intent_callback(UserIntent::CloseFlightPlan),
+                )),
         )
 }
 
 fn render_body(plan: Option<&FlightPlanProps>) -> impl IntoElement {
     let Some(fpl) = plan else {
-        return div()
-            .px_3()
-            .py_2()
-            .text_xs()
-            .text_color(rgb(MUTED))
-            .child("Select an aircraft to view its flight plan.");
+        return empty_note("Select an aircraft to view its flight plan.");
     };
 
     div()
@@ -156,12 +113,8 @@ fn render_body(plan: Option<&FlightPlanProps>) -> impl IntoElement {
         )
 }
 
-fn summary_field(label: &'static str, value: &SharedString) -> impl IntoElement {
-    let value_color = if value.as_ref() == EMPTY_FIELD {
-        MUTED
-    } else {
-        TEXT
-    };
+fn summary_field(label: &'static str, field: &FlightPlanField) -> impl IntoElement {
+    let value_color = if field.present { TEXT } else { MUTED };
     div()
         .flex_1()
         .min_w_0()
@@ -175,15 +128,15 @@ fn summary_field(label: &'static str, value: &SharedString) -> impl IntoElement 
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(value_color))
                 .truncate()
-                .child(value.clone()),
+                .child(field.text.clone()),
         )
 }
 
-fn detail_line(label: &'static str, value: &SharedString, primary_text: bool) -> impl IntoElement {
-    let value_color = if !primary_text || value.as_ref() == EMPTY_FIELD {
-        MUTED
-    } else {
+fn detail_line(label: &'static str, field: &FlightPlanField, primary_text: bool) -> impl IntoElement {
+    let value_color = if primary_text && field.present {
         TEXT
+    } else {
+        MUTED
     };
     div()
         .flex()
@@ -202,6 +155,6 @@ fn detail_line(label: &'static str, value: &SharedString, primary_text: bool) ->
                 .flex_1()
                 .min_w_0()
                 .text_color(rgb(value_color))
-                .child(value.clone()),
+                .child(field.text.clone()),
         )
 }

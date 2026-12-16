@@ -12,12 +12,13 @@ use gpui::{
 use crate::{
     core::{
         instructor::pushback::OutsideClickButton,
-        map::{
-            anchors::{visible_anchors, AnchorFilter},
-            traffic::{self, AircraftHit, LabelDrag, LabelInteractionOutcome, TrafficLayout},
-        },
+        map::traffic::{self, AircraftHit, LabelDrag, LabelInteractionOutcome, TrafficLayout},
+        pointer::{self, MapButton, MapClick, MapHover, MapPress as PointerPress, PressOutcome},
         view_model::WorkspaceViewModel,
-        workspace::{KeyCommand, WorkspaceConfig, WorkspaceIntent, WorkspaceState},
+        workspace::{
+            KeyCommand, ListIntent, UserIntent, VectorIntent, WorkspaceConfig, WorkspaceIntent,
+            WorkspaceState,
+        },
     },
     transport::session::host_address,
     ui::{
@@ -82,7 +83,7 @@ impl WorkspaceController {
 
     pub(super) fn dispatch(
         &mut self,
-        intent: WorkspaceIntent,
+        intent: impl Into<WorkspaceIntent>,
         mut window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
@@ -98,193 +99,53 @@ impl WorkspaceController {
         }
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "Legacy UI event bridge; scheduled for split in post-Phase 5 cleanup (#148)."
-    )]
     fn handle_ui_event(&mut self, event: UiEvent, window: &mut Window, cx: &mut Context<Self>) {
-        use WorkspaceIntent as Intent;
         let map = self.canvas_bounds.get();
         let intent = match event {
-            UiEvent::OpenSector => Intent::OpenSectorRequested,
-            UiEvent::LoadScenario => Intent::LoadScenarioRequested,
-            UiEvent::ClearScenario => Intent::ClearScenario,
-            UiEvent::FitAirport => Intent::FitAirport(map),
-            UiEvent::SelectAirport(index) => Intent::SelectAirport(index),
-            UiEvent::HostSession => Intent::HostSessionRequested,
-            UiEvent::ShowJoinForm => Intent::ShowJoinForm,
-            UiEvent::CloseJoinForm => Intent::CloseJoinForm,
-            UiEvent::SelectLoginPosition(callsign) => Intent::SelectLoginPosition(callsign),
-            UiEvent::ConfirmPositionLogin => Intent::ConfirmPositionLogin,
-            UiEvent::CopyAddress => Intent::CopyHostAddress,
-            UiEvent::CopyInvitation => Intent::CopyHostJoinString,
-            UiEvent::CancelPushback => Intent::CancelPushback,
-            UiEvent::CancelLanding => Intent::CancelLanding,
-            UiEvent::CancelVectoring => Intent::CancelVectoring,
+            UiEvent::Intent(intent) => intent,
+            UiEvent::FitAirport => UserIntent::FitAirport(map),
             UiEvent::SubmitAirborneInput => {
                 self.submit_airborne_input(Some(window), cx);
                 return;
             }
-            UiEvent::ToggleRoutePicking => Intent::ToggleRoutePicking,
-            UiEvent::UndoRouteAnchor => Intent::UndoRouteAnchor,
-            UiEvent::ClearRoute => Intent::ClearRoute,
-            UiEvent::CloseControlPanel => Intent::SelectAircraft(None),
-            UiEvent::ControlPanelAction(action) => {
-                if self.state.has_vectorable_selection() {
-                    self.dispatch(
-                        WorkspaceIntent::UpdateVectorCursor {
-                            cursor: Some(window.mouse_position()),
-                        },
-                        Some(window),
-                        cx,
-                    );
-                }
-                Intent::ControlPanelAction(action)
-            }
-            UiEvent::ToggleAtcNeighbors => Intent::ToggleAtcNeighbors,
-            UiEvent::DismissAtcNeighbors => Intent::DismissAtcNeighbors,
-            UiEvent::ToggleEmulatedNeighbor(callsign) => Intent::ToggleEmulatedNeighbor(callsign),
-            UiEvent::ToggleTransfersHud => Intent::ToggleTransfersHud,
-            UiEvent::CloseTransfersHud => Intent::CloseTransfersHud,
-            UiEvent::TransferHudAction {
-                aircraft_id,
-                action,
-            } => Intent::TransferHudAction {
-                aircraft_id,
-                action,
-            },
-            UiEvent::ToggleRunwayPicker => Intent::ToggleRunwayPicker,
-            UiEvent::DismissRunwayPicker => Intent::DismissRunwayPicker,
-            UiEvent::ToggleActiveRunway { runway, kind } => {
-                Intent::ToggleActiveRunway { runway, kind }
-            }
-            UiEvent::ToggleTrafficList(kind) => Intent::ToggleTrafficList(kind),
-            UiEvent::CloseTrafficList(kind) => Intent::CloseTrafficList(kind),
-            UiEvent::ToggleTrafficListCollapsed(kind) => Intent::ToggleTrafficListCollapsed(kind),
-            UiEvent::ToggleFlightPlan => Intent::ToggleFlightPlan,
-            UiEvent::ToggleAirspaceMenu => Intent::ToggleAirspaceMenu,
-            UiEvent::DismissAirspaceMenu => Intent::DismissAirspaceMenu,
-            UiEvent::ToggleAirspaceLayer(layer) => Intent::ToggleAirspaceLayer(layer),
-            UiEvent::OpenFlightPlan => Intent::OpenFlightPlan,
-            UiEvent::CloseFlightPlan => Intent::CloseFlightPlan,
-            UiEvent::SetTrafficListFilter { kind, filter } => {
-                Intent::SetTrafficListFilter { kind, filter }
-            }
-            UiEvent::SelectListRow(aircraft_id) => Intent::SelectAircraft(Some(aircraft_id)),
-            UiEvent::RightClickListRow {
-                aircraft_id,
-                position,
-            } => Intent::OpenAircraftMenu {
-                aircraft_id: Some(aircraft_id),
-                anchor: position,
-            },
-            UiEvent::OpenListCellEditor {
-                list,
-                aircraft_id,
-                cell,
-            } => Intent::OpenListCellEditor {
-                list,
-                aircraft_id,
-                cell,
-            },
-            UiEvent::DismissListCellEditor => Intent::DismissListCellEditor,
-            UiEvent::ChooseListCellOption(value) => Intent::ChooseListCellOption(value),
-            UiEvent::ChooseListStatusOption(status) => Intent::ChooseListStatusOption(status),
             UiEvent::SubmitListCellInput => {
                 self.submit_list_cell_input(Some(window), cx);
                 return;
             }
-            UiEvent::ClearListCellValue => Intent::ClearListCellValue,
-            UiEvent::DismissAircraftMenu => Intent::DismissAircraftMenu,
-            UiEvent::ChooseAircraftMenuAction(action) => {
-                if self.state.has_vectorable_selection() {
-                    self.dispatch(
-                        WorkspaceIntent::UpdateVectorCursor {
-                            cursor: Some(window.mouse_position()),
-                        },
-                        Some(window),
-                        cx,
-                    );
-                }
-                Intent::ChooseAircraftMenuAction(action)
+            UiEvent::SubmitJoin => {
+                self.submit_join_inputs(Some(window), cx);
+                return;
             }
-            UiEvent::ChooseStudentMenuAction(action) => Intent::ChooseStudentMenuAction(action),
-            UiEvent::ChoosePushbackHeading {
-                target_index,
-                heading,
-            } => Intent::ChoosePushbackHeading {
-                target_index,
-                heading,
-            },
+            UiEvent::ControlPanelAction(action) => {
+                if let Some(sync) =
+                    pointer::cursor_sync_before_action(&self.state, window.mouse_position())
+                {
+                    self.dispatch(sync, Some(window), cx);
+                }
+                UserIntent::ControlPanelAction(action)
+            }
+            UiEvent::ChooseAircraftMenuAction(action) => {
+                if let Some(sync) =
+                    pointer::cursor_sync_before_action(&self.state, window.mouse_position())
+                {
+                    self.dispatch(sync, Some(window), cx);
+                }
+                UserIntent::ChooseAircraftMenuAction(action)
+            }
             UiEvent::PushbackPopoverOutsideClick { position, button } => {
                 let button = match button {
                     MouseButton::Left => OutsideClickButton::Left,
                     MouseButton::Right => OutsideClickButton::Right,
                     _ => OutsideClickButton::Other,
                 };
-                Intent::PushbackPopoverOutsideClick {
-                    in_map: map.contains(&position),
-                    button,
-                    hit_pushback_anchor: (button == OutsideClickButton::Left)
-                        .then(|| self.state.pushback_anchor_at(position, map))
-                        .flatten(),
-                }
-            }
-            UiEvent::SubmitJoin => {
-                self.submit_join_inputs(Some(window), cx);
-                return;
+                pointer::decide_pushback_outside_click(&self.state, position, map, button)
             }
             UiEvent::MapMouseDown {
                 position,
-                button: MouseButton::Right,
+                button,
                 control_pressed,
             } => {
-                // On macOS, AppKit converts Ctrl+Left-click into MouseButton::Right (and may clear
-                // modifiers.control on the synthesized event). Whenever Ctrl-hold vectoring is
-                // active or Ctrl is held, commit the heading vector instead of cancelling/opening menu.
-                let commit_vector = self.state.is_ctrl_hold_vectoring()
-                    || ((control_pressed || window.modifiers().control)
-                        && (self.state.is_vectoring() || self.state.has_vectorable_selection()));
-                if commit_vector {
-                    if !self.state.is_vectoring() {
-                        self.dispatch(
-                            WorkspaceIntent::ControlKeyChanged {
-                                pressed: true,
-                                cursor: Some(position),
-                            },
-                            Some(window),
-                            cx,
-                        );
-                    }
-                    self.dispatch(
-                        WorkspaceIntent::ClickVectorMap {
-                            cursor: position,
-                            map_bounds: map,
-                        },
-                        Some(window),
-                        cx,
-                    );
-                    return;
-                }
-                let aircraft_id =
-                    self.traffic_layout
-                        .borrow()
-                        .hit_test(position)
-                        .map(|hit| match hit {
-                            AircraftHit::Label(label) => label.aircraft_id.clone(),
-                            AircraftHit::Silhouette(id) => id.clone(),
-                        });
-                Intent::OpenAircraftMenu {
-                    aircraft_id,
-                    anchor: position,
-                }
-            }
-            UiEvent::MapMouseDown {
-                position,
-                control_pressed,
-                ..
-            } => {
-                self.mouse_down_left(position, control_pressed, window, cx);
+                self.map_mouse_down(position, button, control_pressed, window, cx);
                 return;
             }
             UiEvent::MapMouseMove {
@@ -305,21 +166,28 @@ impl WorkspaceController {
             }
             UiEvent::MapHoverChanged { hovered } => {
                 if !hovered {
-                    self.traffic_layout.borrow_mut().update_hover(None);
+                    let mut layout = self.traffic_layout.borrow_mut();
+                    let changed = layout.update_hover(None) | layout.update_hovered_anchor(None);
+                    drop(layout);
                     // Only clear the vector cursor when the pointer actually leaves the map bounds,
                     // not when hovering an occluded child overlay (context menu / control panel).
-                    if !map.contains(&window.mouse_position())
-                        && (self.state.is_vectoring() || self.state.has_vectorable_selection())
-                    {
-                        self.dispatch(
-                            WorkspaceIntent::UpdateVectorCursor { cursor: None },
-                            Some(window),
-                            cx,
+                    if !map.contains(&window.mouse_position()) {
+                        let outcome = pointer::decide_hover(
+                            &self.state,
+                            MapHover {
+                                position: None,
+                                map_bounds: map,
+                                control: window.modifiers().control,
+                            },
                         );
-                        return;
+                        if let Some(update) = outcome.vector_update {
+                            self.dispatch(update.into_intent(), Some(window), cx);
+                        }
+                    }
+                    if changed {
+                        cx.notify();
                     }
                 }
-                cx.notify();
                 return;
             }
             UiEvent::MapScrollWheel { position, delta_y } => {
@@ -328,7 +196,7 @@ impl WorkspaceController {
                 }
                 let cursor = position - map.origin;
                 cx.stop_propagation();
-                Intent::ZoomCamera {
+                UserIntent::ZoomCamera {
                     factor: (delta_y * 0.005).exp(),
                     cursor: [cursor.x.into(), cursor.y.into()],
                     map_bounds: map,
@@ -347,7 +215,7 @@ impl WorkspaceController {
             return;
         };
         let value = input.read(cx).value().to_owned();
-        self.dispatch(WorkspaceIntent::SubmitAirborneInput(value), window, cx);
+        self.dispatch(UserIntent::SubmitAirborneInput(value), window, cx);
     }
 
     pub(super) fn submit_list_cell_input(
@@ -359,7 +227,7 @@ impl WorkspaceController {
             return;
         };
         let value = input.read(cx).value().to_owned();
-        self.dispatch(WorkspaceIntent::SubmitListCellInput(value), window, cx);
+        self.dispatch(UserIntent::List(ListIntent::SubmitCellInput(value)), window, cx);
     }
 
     pub(super) fn submit_join_inputs(
@@ -370,99 +238,104 @@ impl WorkspaceController {
         let Some(inputs) = &self.join_inputs else {
             return;
         };
-        let intent = WorkspaceIntent::SubmitJoin {
+        let intent = UserIntent::SubmitJoin {
             address_result: host_address(inputs.address.read(cx).value()),
             raw_invitation: inputs.invitation.read(cx).value().to_owned(),
         };
         self.dispatch(intent, window, cx);
     }
 
-    fn picking_pushback(&self) -> bool {
-        self.state
-            .role()
-            .instructor()
-            .is_some_and(|role| role.interaction.pushback_selection().is_some())
-    }
-
-    fn picking_landing(&self) -> bool {
-        self.state
-            .role()
-            .instructor()
-            .is_some_and(|role| role.interaction.picking_landing())
-    }
-
-    fn picking_route(&self) -> bool {
-        self.state
-            .role()
-            .instructor()
-            .is_some_and(|role| role.interaction.picking_route())
-    }
-
-    fn mouse_down_left(
+    fn map_mouse_down(
         &mut self,
         position: Point<Pixels>,
+        button: MouseButton,
         control_pressed: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.focus.focus(window);
-        self.cancel_map_press();
-        if control_pressed && !self.state.is_vectoring() && self.state.has_vectorable_selection() {
-            self.dispatch(
-                WorkspaceIntent::ControlKeyChanged {
-                    pressed: true,
-                    cursor: Some(position),
-                },
-                Some(window),
-                cx,
-            );
+        let map = self.canvas_bounds.get();
+        let mapped_button = match button {
+            MouseButton::Left => MapButton::Left,
+            MouseButton::Right => MapButton::Right,
+            _ => MapButton::Other,
+        };
+        if mapped_button == MapButton::Left {
+            self.focus.focus(window);
+            self.cancel_map_press();
         }
-        if self.state.is_vectoring() {
-            self.dispatch(
-                WorkspaceIntent::ClickVectorMap {
-                    cursor: position,
-                    map_bounds: self.canvas_bounds.get(),
-                },
-                Some(window),
-                cx,
-            );
-            return;
-        }
-        let on_route_anchor = self.picking_route()
-            && self
-                .state
-                .route_anchor_at(position, self.canvas_bounds.get(), AnchorFilter::All)
-                .is_some();
-        if self.picking_pushback() || self.picking_landing() || on_route_anchor {
-            self.map_press = Some(MapPress {
-                start: position,
-                last_pan: None,
-                aircraft: None,
-            });
-            return;
-        }
-        let layout = self.traffic_layout.borrow();
-        match layout.hit_test(position) {
-            Some(AircraftHit::Label(label)) => {
-                let offset = label.bounds.origin - label.aircraft_center;
-                self.label_drag = Some(LabelDrag::begin(
-                    label.aircraft_id.clone(),
-                    position,
-                    [offset.x.into(), offset.y.into()],
-                ));
+        let (hit_aircraft, hit_label, label_drag_seed) = {
+            let layout = self.traffic_layout.borrow();
+            match layout.hit_test(position) {
+                Some(AircraftHit::Label(label)) => {
+                    let offset = label.bounds.origin - label.aircraft_center;
+                    (
+                        Some(label.aircraft_id.clone()),
+                        true,
+                        Some((label.aircraft_id.clone(), [offset.x.into(), offset.y.into()])),
+                    )
+                }
+                Some(AircraftHit::Silhouette(id)) => (Some(id.clone()), false, None),
+                None => (None, false, None),
             }
-            hit if self.state.airport_bounds.is_some() => {
-                let aircraft = match hit {
-                    Some(AircraftHit::Silhouette(id)) => Some(id.clone()),
-                    _ => None,
-                };
+        };
+        let outcome = pointer::decide_press(
+            &self.state,
+            PointerPress {
+                button: mapped_button,
+                position,
+                map_bounds: map,
+                hit_aircraft,
+                hit_label,
+                control: control_pressed || window.modifiers().control,
+            },
+        );
+        match outcome {
+            PressOutcome::CommitVector { enter_ctrl_hold } => {
+                if enter_ctrl_hold {
+                    self.dispatch(
+                        UserIntent::Vector(VectorIntent::ControlKeyChanged {
+                            pressed: true,
+                            cursor: Some(position),
+                        }),
+                        Some(window),
+                        cx,
+                    );
+                }
+                self.dispatch(
+                    UserIntent::Vector(VectorIntent::ClickMap {
+                        cursor: position,
+                        map_bounds: map,
+                    }),
+                    Some(window),
+                    cx,
+                );
+            }
+            PressOutcome::OpenMenu {
+                aircraft_id,
+                anchor,
+            } => {
+                self.dispatch(
+                    UserIntent::OpenAircraftMenu {
+                        aircraft_id,
+                        anchor,
+                    },
+                    Some(window),
+                    cx,
+                );
+            }
+            PressOutcome::StartLabelDrag => {
+                if let Some((aircraft_id, offset)) = label_drag_seed {
+                    self.label_drag = Some(LabelDrag::begin(aircraft_id, position, offset));
+                }
+            }
+            PressOutcome::StartMapPress { aircraft } => {
                 self.map_press = Some(MapPress {
                     start: position,
                     last_pan: None,
                     aircraft,
                 });
             }
-            _ => {}
+            PressOutcome::Ignore => {}
         }
     }
 
@@ -476,41 +349,21 @@ impl WorkspaceController {
     ) {
         if !dragging {
             self.cancel_map_press();
-            if self.state.is_vectoring() || self.state.has_vectorable_selection() {
-                if control_pressed && !self.state.is_vectoring() {
-                    self.dispatch(
-                        WorkspaceIntent::ControlKeyChanged {
-                            pressed: true,
-                            cursor: Some(position),
-                        },
-                        Some(window),
-                        cx,
-                    );
-                } else if !control_pressed && self.state.is_ctrl_hold_vectoring() {
-                    self.dispatch(
-                        WorkspaceIntent::ControlKeyChanged {
-                            pressed: false,
-                            cursor: Some(position),
-                        },
-                        Some(window),
-                        cx,
-                    );
-                } else {
-                    self.dispatch(
-                        WorkspaceIntent::UpdateVectorCursor {
-                            cursor: Some(position),
-                        },
-                        Some(window),
-                        cx,
-                    );
-                }
+            let outcome = pointer::decide_hover(
+                &self.state,
+                MapHover {
+                    position: Some(position),
+                    map_bounds: self.canvas_bounds.get(),
+                    control: control_pressed,
+                },
+            );
+            if let Some(update) = outcome.vector_update {
+                self.dispatch(update.into_intent(), Some(window), cx);
             }
-            let hover_changed = self
-                .traffic_layout
-                .borrow_mut()
-                .update_hover(Some(position));
-            if hover_changed || !visible_anchors(self.state.airport(), self.state.role()).is_empty()
-            {
+            let mut layout = self.traffic_layout.borrow_mut();
+            let hover_changed = layout.update_hover(Some(position))
+                | layout.update_hovered_anchor(outcome.hovered_anchor);
+            if hover_changed {
                 cx.notify();
             }
             return;
@@ -532,7 +385,7 @@ impl WorkspaceController {
                 let previous = press.last_pan.replace(position).unwrap_or(press.start);
                 let delta = position - previous;
                 self.dispatch(
-                    WorkspaceIntent::PanCamera {
+                    UserIntent::PanCamera {
                         delta: [delta.x.into(), delta.y.into()],
                         map_bounds: self.canvas_bounds.get(),
                     },
@@ -555,31 +408,18 @@ impl WorkspaceController {
                 cx.notify();
             }
             if let LabelInteractionOutcome::Clicked(id) = drag.finish() {
-                self.dispatch(WorkspaceIntent::SelectAircraft(Some(id)), None, cx);
+                self.dispatch(UserIntent::SelectAircraft(Some(id)), None, cx);
             }
         } else if let Some(press) = self.map_press.take() {
             if press.last_pan.is_none() && !traffic::crossed_drag_threshold(press.start, position) {
-                let map = self.canvas_bounds.get();
-                let intent = if self.picking_pushback() {
-                    WorkspaceIntent::ClickPushbackMap {
-                        hit_anchor: self.state.pushback_anchor_at(position, map),
-                    }
-                } else if self.picking_landing() {
-                    WorkspaceIntent::ClickLandingMap {
-                        hit_tdz_anchor: self.state.tdz_anchor_at(position, map),
-                    }
-                } else if self.picking_route() {
-                    WorkspaceIntent::ClickRouteMap {
-                        hit_taxi_anchor: self.state.route_anchor_at(
-                            position,
-                            map,
-                            AnchorFilter::TaxiOnly,
-                        ),
+                let intent = pointer::decide_click(
+                    &self.state,
+                    MapClick {
+                        position,
+                        map_bounds: self.canvas_bounds.get(),
                         hit_aircraft: press.aircraft,
-                    }
-                } else {
-                    WorkspaceIntent::SelectAircraft(press.aircraft)
-                };
+                    },
+                );
                 self.dispatch(intent, None, cx);
             }
         }
@@ -596,46 +436,29 @@ impl WorkspaceController {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.state.is_vectoring() || self.state.has_vectorable_selection() {
-            self.dispatch(
-                WorkspaceIntent::ControlKeyChanged {
-                    pressed: event.modifiers.control,
-                    cursor: Some(window.mouse_position()),
-                },
-                Some(window),
-                cx,
-            );
+        if let Some(update) = pointer::decide_modifiers_change(
+            &self.state,
+            event.modifiers.control,
+            window.mouse_position(),
+        ) {
+            self.dispatch(update.into_intent(), Some(window), cx);
         }
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
-        if self.state.is_vectoring()
-            && self.airborne_input.is_none()
-            && !key.modifiers.platform
-            && !key.modifiers.alt
-        {
-            let turn = match key.key.as_str() {
-                "l" => Some(TurnDirection::Left),
-                "r" => Some(TurnDirection::Right),
-                "a" => Some(TurnDirection::Shortest),
-                _ => None,
-            };
-            if let Some(direction) = turn {
-                self.dispatch(
-                    WorkspaceIntent::Key(
-                        KeyCommand::VectorTurn(direction),
-                        self.canvas_bounds.get(),
-                    ),
-                    Some(window),
-                    cx,
-                );
-                return;
-            }
-        }
         let command = match key.key.as_str() {
             "enter" => KeyCommand::Enter,
             "escape" => KeyCommand::Escape,
+            "l" if !key.modifiers.platform && !key.modifiers.alt => {
+                KeyCommand::VectorTurn(TurnDirection::Left)
+            }
+            "r" if !key.modifiers.platform && !key.modifiers.alt => {
+                KeyCommand::VectorTurn(TurnDirection::Right)
+            }
+            "a" if !key.modifiers.platform && !key.modifiers.alt => {
+                KeyCommand::VectorTurn(TurnDirection::Shortest)
+            }
             _ => {
                 if key.modifiers.control || key.modifiers.platform || key.modifiers.alt {
                     return;
@@ -654,7 +477,7 @@ impl WorkspaceController {
             }
         };
         self.dispatch(
-            WorkspaceIntent::Key(command, self.canvas_bounds.get()),
+            UserIntent::Key(command, self.canvas_bounds.get()),
             Some(window),
             cx,
         );
@@ -674,20 +497,20 @@ impl Render for WorkspaceController {
             .on_modifiers_changed(cx.listener(Self::modifiers_changed))
             .on_key_down(cx.listener(Self::key_down))
             .on_action(cx.listener(|controller, _: &OpenSector, window, cx| {
-                controller.dispatch(WorkspaceIntent::OpenSectorRequested, Some(window), cx);
+                controller.dispatch(UserIntent::OpenSectorRequested, Some(window), cx);
             }))
             .on_action(cx.listener(|controller, _: &FitAirport, window, cx| {
                 controller.dispatch(
-                    WorkspaceIntent::FitAirport(controller.canvas_bounds.get()),
+                    UserIntent::FitAirport(controller.canvas_bounds.get()),
                     Some(window),
                     cx,
                 );
             }))
             .on_action(cx.listener(|controller, _: &NextAirport, window, cx| {
-                controller.dispatch(WorkspaceIntent::NextAirport, Some(window), cx);
+                controller.dispatch(UserIntent::NextAirport, Some(window), cx);
             }))
             .on_action(cx.listener(|controller, _: &PreviousAirport, window, cx| {
-                controller.dispatch(WorkspaceIntent::PreviousAirport, Some(window), cx);
+                controller.dispatch(UserIntent::PreviousAirport, Some(window), cx);
             }))
             .on_action(|_: &CloseWindow, window, _| window.remove_window())
             .flex()

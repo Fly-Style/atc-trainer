@@ -19,8 +19,8 @@ use crate::{
     core::{
         map::traffic::TrafficLayout,
         workspace::{
-            ConnectWebSocketEffect, FileKind, HostStartedPayload, StartHostEffect, WorkspaceEffect,
-            WorkspaceIntent,
+            AtcNeighborsIntent, ConnectWebSocketEffect, FileKind, HostStartedPayload, RuntimeEvent,
+            StartHostEffect, UserIntent, WorkspaceEffect,
         },
     },
     host, sector,
@@ -46,8 +46,8 @@ impl WorkspaceController {
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
+        use RuntimeEvent as Event;
         use WorkspaceEffect as Effect;
-        use WorkspaceIntent as Intent;
         match effect {
             Effect::PromptSectorFile => {
                 Self::prompt_file(FileKind::Sector, "Open sector (.isc)", cx);
@@ -80,7 +80,7 @@ impl WorkspaceController {
                 cx.spawn(async move |this, cx| {
                     let result = load.await;
                     let _ = this.update(cx, |controller, cx| {
-                        controller.dispatch(Intent::SectorLoaded { file_name, result }, None, cx);
+                        controller.dispatch(Event::SectorLoaded { file_name, result }, None, cx);
                     });
                 })
                 .detach();
@@ -96,7 +96,7 @@ impl WorkspaceController {
                 cx.spawn(async move |this, cx| {
                     let result = load.await;
                     let _ = this.update(cx, |controller, cx| {
-                        controller.dispatch(Intent::ScenarioLoaded(result), None, cx);
+                        controller.dispatch(Event::ScenarioLoaded(result), None, cx);
                     });
                 })
                 .detach();
@@ -164,7 +164,11 @@ impl WorkspaceController {
                 let input = cx.new(|cx| TextInput::new(placeholder, cx));
                 let subscription = cx.observe(&input, |controller, input, cx| {
                     let query = input.read(cx).value().to_owned();
-                    controller.dispatch(WorkspaceIntent::SetAtcNeighborsFilter(query), None, cx);
+                    controller.dispatch(
+                        UserIntent::AtcNeighbors(AtcNeighborsIntent::SetFilter(query)),
+                        None,
+                        cx,
+                    );
                 });
                 self.atc_filter_input = Some((input, subscription));
             }
@@ -196,7 +200,7 @@ impl WorkspaceController {
         session_log_dir: Option<PathBuf>,
         cx: &mut Context<Self>,
     ) {
-        use WorkspaceIntent as Intent;
+        use RuntimeEvent as Event;
         let start = cx.background_executor().spawn(async move {
             host::spawn_with_log_dir(
                 identity,
@@ -227,7 +231,7 @@ impl WorkspaceController {
                 Err(error) => Err(format!("Could not start the session server. {error}")),
             };
             let _ = this.update(cx, |controller, cx| {
-                controller.dispatch(Intent::HostStarted(result), None, cx);
+                controller.dispatch(Event::HostStarted(result), None, cx);
             });
         })
         .detach();
@@ -240,10 +244,10 @@ impl WorkspaceController {
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
-        use WorkspaceIntent as Intent;
+        use RuntimeEvent as Event;
         let Some(window) = window else {
             self.dispatch(
-                Intent::JoinCompleted {
+                Event::JoinCompleted {
                     address,
                     result: Err("The join form is unavailable.".into()),
                 },
@@ -256,7 +260,7 @@ impl WorkspaceController {
             Ok(runtime) => runtime,
             Err(error) => {
                 let result = Err(format!("Could not start the network runtime. {error}"));
-                self.dispatch(Intent::JoinCompleted { address, result }, Some(window), cx);
+                self.dispatch(Event::JoinCompleted { address, result }, Some(window), cx);
                 return;
             }
         };
@@ -267,7 +271,7 @@ impl WorkspaceController {
                 .unwrap_or_else(|_| Err("The join request stopped unexpectedly.".into()))
                 .map(Box::new);
             let _ = this.update_in(cx, |controller, window, cx| {
-                controller.dispatch(Intent::JoinCompleted { address, result }, Some(window), cx);
+                controller.dispatch(Event::JoinCompleted { address, result }, Some(window), cx);
             });
         })
         .detach();
@@ -288,7 +292,7 @@ impl WorkspaceController {
             };
             let _ = this.update(cx, |controller, cx| {
                 controller.dispatch(
-                    WorkspaceIntent::FilePickerFinished { kind, result },
+                    RuntimeEvent::FilePickerFinished { kind, result },
                     None,
                     cx,
                 );
@@ -304,14 +308,14 @@ impl WorkspaceController {
         session_id: SessionId,
         cx: &mut Context<Self>,
     ) {
-        use WorkspaceIntent as Intent;
+        use RuntimeEvent as Event;
         self.ws_handle = None;
         self.ws_task = None;
         let runtime = match &self.http_runtime {
             Ok(runtime) => runtime,
             Err(error) => {
                 let error = Some(format!("Could not start the network runtime. {error}"));
-                self.dispatch(Intent::WebSocketDisconnected { error }, None, cx);
+                self.dispatch(Event::WebSocketDisconnected { error }, None, cx);
                 return;
             }
         };
@@ -329,7 +333,7 @@ impl WorkspaceController {
                                 _close: close,
                                 commands,
                             });
-                            controller.dispatch(Intent::WebSocketConnected, None, cx);
+                            controller.dispatch(Event::WebSocketConnected, None, cx);
                         })
                         .is_err()
                     {
@@ -339,7 +343,7 @@ impl WorkspaceController {
                         if this
                             .update(cx, |controller, cx| {
                                 controller.dispatch(
-                                    Intent::ServerEventReceived(Box::new(event)),
+                                    Event::ServerEventReceived(Box::new(event)),
                                     None,
                                     cx,
                                 );
@@ -357,7 +361,7 @@ impl WorkspaceController {
             let _ = this.update(cx, |controller, cx| {
                 controller.ws_handle = None;
                 controller.ws_task = None;
-                controller.dispatch(Intent::WebSocketDisconnected { error }, None, cx);
+                controller.dispatch(Event::WebSocketDisconnected { error }, None, cx);
             });
         }));
     }
@@ -374,7 +378,7 @@ impl WorkspaceController {
             None => Err("Connect to a session to send trainer commands.".into()),
         };
         if let Err(error) = result {
-            self.dispatch(WorkspaceIntent::CommandSendFailed(error), None, cx);
+            self.dispatch(RuntimeEvent::CommandSendFailed(error), None, cx);
         }
     }
 
@@ -390,7 +394,7 @@ impl WorkspaceController {
             None => Err("Connect to a session to send student commands.".into()),
         };
         if let Err(error) = result {
-            self.dispatch(WorkspaceIntent::CommandSendFailed(error), None, cx);
+            self.dispatch(RuntimeEvent::CommandSendFailed(error), None, cx);
         }
     }
 }

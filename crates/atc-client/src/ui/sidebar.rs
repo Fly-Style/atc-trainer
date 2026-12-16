@@ -1,8 +1,8 @@
 use super::{
-    theme::{BORDER, MUTED, PANEL, SELECTED},
-    UiDispatcher, UiEvent,
+    theme::{BORDER, MUTED, PANEL, SELECTED, SIDEBAR_ROW_HOVER},
+    UiDispatcher,
 };
-use crate::core::view_model::SidebarProps;
+use crate::core::{view_model::SidebarProps, workspace::UserIntent};
 use gpui::{div, prelude::*, px, rgb, ScrollHandle};
 
 pub(super) fn render_sidebar(
@@ -40,9 +40,9 @@ pub(super) fn render_sidebar(
                         .text_sm()
                         .cursor_pointer()
                         .when(index == props.selected, |row| row.bg(rgb(SELECTED)))
-                        .hover(|row| row.bg(rgb(0x30_3a_37)))
+                        .hover(|row| row.bg(rgb(SIDEBAR_ROW_HOVER)))
                         .child(airport.id.clone())
-                        .on_click(dispatch.callback(UiEvent::SelectAirport(index)))
+                        .on_click(dispatch.intent_callback(UserIntent::SelectAirport(index)))
                 })),
         )
 }

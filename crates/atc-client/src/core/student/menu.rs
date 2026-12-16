@@ -12,7 +12,7 @@ use crate::{
     core::{
         instructor::transfer::short_position_tag,
         lists::{format_climb_altitude, ListBucket},
-        menu::{menu_bounds, neighbor_frequency, MenuRow, MenuTone},
+        menu::{menu_bounds, neighbor_frequency, MenuRow, UiTone},
         role::StudentInteraction,
         student::{
             marks::{
@@ -97,7 +97,7 @@ fn append_mark_rows(
     let student: &StudentAircraftState = &aircraft.student;
     if student.label_control != LabelControlState::Assumed {
         rows.push(
-            MenuRow::item("Edit Marks", MenuTone::Muted, None)
+            MenuRow::item("Edit Marks", UiTone::Muted, None)
                 .with_detail(Some(SharedString::new_static(ASSUME_TO_EDIT_CUE)))
                 .with_section_break(true),
         );
@@ -112,9 +112,9 @@ fn append_mark_rows(
             MenuRow::item(
                 label,
                 if open {
-                    MenuTone::AccentGreen
+                    UiTone::Active
                 } else {
-                    MenuTone::Normal
+                    UiTone::Neutral
                 },
                 Some(StudentMenuAction::ToggleMarkEditor(cell)),
             )
@@ -152,11 +152,11 @@ fn append_mark_rows(
             .unwrap_or("---");
         if is_vfr {
             rows.push(
-                MenuRow::item("SID", MenuTone::Muted, None)
+                MenuRow::item("SID", UiTone::Muted, None)
                     .with_detail(Some(SharedString::new_static("VFR"))),
             );
             rows.push(
-                MenuRow::item("Climb (CLMB)", MenuTone::Muted, None)
+                MenuRow::item("Climb (CLMB)", UiTone::Muted, None)
                     .with_detail(Some(SharedString::new_static("VFR"))),
             );
         } else {
@@ -216,24 +216,24 @@ pub fn student_menu_rows(
         Some(PendingTransfer::Inbound { from_position }) => vec![
             MenuRow::item(
                 format!("Accept Transfer (← {from_position})"),
-                MenuTone::AccentGreen,
+                UiTone::Active,
                 Some(StudentMenuAction::AcceptTransfer),
             ),
             MenuRow::item(
                 "Reject Transfer",
-                MenuTone::Normal,
+                UiTone::Neutral,
                 Some(StudentMenuAction::RejectTransfer),
             ),
         ],
         Some(PendingTransfer::Outbound { to_position }) => vec![MenuRow::item(
             format!("Cancel Transfer (→ {to_position})"),
-            MenuTone::AccentAmber,
+            UiTone::Warning,
             Some(StudentMenuAction::CancelTransfer),
         )],
         None => match student.label_control {
             LabelControlState::Free => vec![MenuRow::item(
                 "Assume",
-                MenuTone::AccentGreen,
+                UiTone::Active,
                 Some(StudentMenuAction::Assume),
             )],
             LabelControlState::Assumed => {
@@ -242,7 +242,7 @@ pub fn student_menu_rows(
                 );
                 if emulated_neighbors.is_empty() {
                     rows.push(
-                        MenuRow::item("Transfer to ▸", MenuTone::Muted, None)
+                        MenuRow::item("Transfer to ▸", UiTone::Muted, None)
                             .with_detail(Some(SharedString::new_static("No online neighbors"))),
                     );
                 } else {
@@ -252,7 +252,7 @@ pub fn student_menu_rows(
                         } else {
                             "Transfer to ▸"
                         },
-                        MenuTone::AccentCyan,
+                        UiTone::Info,
                         Some(StudentMenuAction::ToggleTransferSubmenu),
                     ));
                     if transfer_submenu_open {
@@ -260,7 +260,7 @@ pub fn student_menu_rows(
                             rows.push(
                                 MenuRow::item(
                                     format!("→ {neighbor}"),
-                                    MenuTone::Normal,
+                                    UiTone::Neutral,
                                     Some(StudentMenuAction::InitiateTransfer(neighbor.clone())),
                                 )
                                 .with_detail(neighbor_frequency(atc_positions, neighbor))
@@ -271,7 +271,7 @@ pub fn student_menu_rows(
                 }
                 rows.push(MenuRow::item(
                     "Release",
-                    MenuTone::Normal,
+                    UiTone::Neutral,
                     Some(StudentMenuAction::Release),
                 ));
                 rows
@@ -281,7 +281,7 @@ pub fn student_menu_rows(
                     Some(pos) => format!("Transferred → {pos}").into(),
                     None => SharedString::new_static("Transferred"),
                 };
-                vec![MenuRow::item(label, MenuTone::Muted, None)]
+                vec![MenuRow::item(label, UiTone::Muted, None)]
             }
         },
     };
@@ -294,7 +294,7 @@ pub fn student_menu_rows(
     rows.push(
         MenuRow::item(
             "View Flight Plan",
-            MenuTone::Normal,
+            UiTone::Neutral,
             Some(StudentMenuAction::ViewFlightPlan),
         )
         .with_section_break(true),

@@ -1,6 +1,6 @@
 use gpui::{div, prelude::*, px, rgb, SharedString};
 
-use crate::core::view_model::JoinScreenProps;
+use crate::core::{view_model::JoinScreenProps, workspace::UserIntent};
 
 use super::{
     theme::{error_banner, toolbar_button, BORDER, MUTED, PANEL},
@@ -60,7 +60,7 @@ pub(super) fn render_join_screen(
                     .when(!busy, |buttons| {
                         buttons.child(
                             toolbar_button("back", "Back")
-                                .on_click(dispatch.callback(UiEvent::CloseJoinForm)),
+                                .on_click(dispatch.intent_callback(UserIntent::CloseJoinForm)),
                         )
                     }),
             ),
@@ -85,7 +85,7 @@ pub(super) fn render_join_screen(
                         },
                     )
                     .when(!busy, |button| {
-                        button.on_click(dispatch.callback(UiEvent::OpenSector))
+                        button.on_click(dispatch.intent_callback(UserIntent::OpenSectorRequested))
                     }),
                 ),
             ),

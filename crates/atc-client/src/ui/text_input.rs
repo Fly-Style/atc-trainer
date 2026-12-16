@@ -9,7 +9,7 @@ use gpui::{
     SharedString, TextRun, UTF16Selection, Window,
 };
 
-use super::theme::{BORDER, MUTED, TEXT};
+use super::theme::{BORDER, INPUT_BG, INPUT_FOCUS_BORDER, INPUT_SELECTION, MUTED, TEXT};
 
 pub(crate) struct TextInput {
     focus: FocusHandle,
@@ -333,7 +333,7 @@ impl Render for TextInput {
                             point(x1.min(x2), bounds.top()),
                             point(x1.max(x2), bounds.bottom()),
                         ),
-                        rgb(0x33_59_4d),
+                        rgb(INPUT_SELECTION),
                     ));
                 }
                 let _ = line.paint(origin, bounds.size.height, window, cx);
@@ -380,8 +380,8 @@ impl Render for TextInput {
             .py_1()
             .border_1()
             .border_color(rgb(BORDER))
-            .focus(|input| input.border_color(rgb(0x62_92_84)))
-            .bg(rgb(0x10_13_13))
+            .focus(|input| input.border_color(rgb(INPUT_FOCUS_BORDER)))
+            .bg(rgb(INPUT_BG))
             .child(div().overflow_hidden().child(line))
     }
 }

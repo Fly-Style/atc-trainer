@@ -6,8 +6,7 @@ use crate::ui::theme::{
 use crate::{
     core::map::{
         anchors::{
-            anchor_marker_style, anchor_tooltip, map_anchor_at, supports_pushback,
-            supports_runway_landing, supports_taxi, AnchorFilter, AnchorMarkerShape,
+            anchor_marker_style, anchor_tooltip, map_anchor_at, AnchorFilter, AnchorMarkerShape,
             AnchorMarkerStyle, AnchorPaintMode, AnchorStroke, AnchorTone,
         },
         traffic::{dot_bounds, label_placement},
@@ -29,42 +28,9 @@ pub(super) fn paint_anchors(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let hovered = match mode {
-        AnchorPaintMode::Normal => map_anchor_at(
-            anchors,
-            &project,
-            window.mouse_position(),
-            bounds,
-            AnchorFilter::All,
-        ),
-        AnchorPaintMode::PickingPushback {
-            selected_target: None,
-        } => map_anchor_at(
-            anchors,
-            &project,
-            window.mouse_position(),
-            bounds,
-            AnchorFilter::PushbackOnly,
-        ),
-        // Suppress map hover detection and tooltips while the heading popover is open.
-        AnchorPaintMode::PickingPushback {
-            selected_target: Some(_),
-        } => None,
-        AnchorPaintMode::PickingRoute => map_anchor_at(
-            anchors,
-            &project,
-            window.mouse_position(),
-            bounds,
-            AnchorFilter::TaxiOnly,
-        ),
-        AnchorPaintMode::PickingLanding => map_anchor_at(
-            anchors,
-            &project,
-            window.mouse_position(),
-            bounds,
-            AnchorFilter::TdzOnly,
-        ),
-    };
+    let hovered = mode
+        .hover_filter()
+        .and_then(|filter| map_anchor_at(anchors, &project, window.mouse_position(), bounds, filter));
 
     let mut paint_one = |anchor: &Anchor, emphasized: bool| {
         let center = project(anchor.position);
@@ -77,44 +43,18 @@ pub(super) fn paint_anchors(
         }
     };
 
-    match mode {
-        AnchorPaintMode::Normal => {
-            for anchor in anchors {
-                paint_one(anchor, false);
-            }
+    let filter = mode.filter();
+    if filter == AnchorFilter::All {
+        for anchor in anchors {
+            paint_one(anchor, false);
         }
-        AnchorPaintMode::PickingPushback { .. } => {
-            // Paint dimmed non-pushback anchors first so highlighted targets always stay on top.
-            for anchor in anchors.iter().filter(|anchor| !supports_pushback(anchor)) {
-                paint_one(anchor, false);
-            }
-            for anchor in anchors.iter().filter(|anchor| supports_pushback(anchor)) {
-                paint_one(anchor, false);
-            }
+    } else {
+        // Paint dimmed non-matching anchors first so valid targets always stay on top.
+        for anchor in anchors.iter().filter(|anchor| !filter.matches(anchor)) {
+            paint_one(anchor, false);
         }
-        AnchorPaintMode::PickingRoute => {
-            // Paint dimmed non-taxi anchors first so taxi-capable targets always stay on top.
-            for anchor in anchors.iter().filter(|anchor| !supports_taxi(anchor)) {
-                paint_one(anchor, false);
-            }
-            for anchor in anchors.iter().filter(|anchor| supports_taxi(anchor)) {
-                paint_one(anchor, false);
-            }
-        }
-        AnchorPaintMode::PickingLanding => {
-            // Paint dimmed non-TDZ anchors first so valid TDZ landing targets stay on top.
-            for anchor in anchors
-                .iter()
-                .filter(|anchor| !supports_runway_landing(anchor))
-            {
-                paint_one(anchor, false);
-            }
-            for anchor in anchors
-                .iter()
-                .filter(|anchor| supports_runway_landing(anchor))
-            {
-                paint_one(anchor, false);
-            }
+        for anchor in anchors.iter().filter(|anchor| filter.matches(anchor)) {
+            paint_one(anchor, false);
         }
     }
 

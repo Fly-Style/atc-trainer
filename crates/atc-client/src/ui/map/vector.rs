@@ -1,7 +1,5 @@
 use gpui::{point, px, rgb, rgba, Bounds, PathBuilder, Pixels, Point, Window};
 
-use atc_shared::pattern::PatternDirection;
-
 use crate::{
     core::instructor::vectoring::VectorOverlayModel,
     ui::theme::{AIRCRAFT_SELECTED, VECTOR_ORANGE},
@@ -44,14 +42,8 @@ pub(super) fn paint_heading_vector(
     }
 
     // Optional curved turn-direction arc from current heading to target heading.
-    if let Some(turn_dir) = overlay.effective_turn {
-        paint_turn_arc(
-            origin,
-            overlay.current_heading_deg,
-            f32::from(overlay.target_heading_deg % 360),
-            turn_dir,
-            window,
-        );
+    if let Some(sweep_deg) = overlay.turn_sweep_deg {
+        paint_turn_arc(origin, overlay.current_heading_deg, sweep_deg, window);
     }
 
     // Solid orange vector line from aircraft to mouse cursor.
@@ -109,19 +101,9 @@ pub(super) fn paint_heading_vector(
 fn paint_turn_arc(
     origin: Point<Pixels>,
     current_deg: f32,
-    target_deg: f32,
-    turn_dir: PatternDirection,
+    sweep_deg: f32,
     window: &mut Window,
 ) {
-    let cw = atc_shared::geo::clockwise_angle_deg(f64::from(current_deg), f64::from(target_deg))
-        as f32;
-    let sweep_deg = match turn_dir {
-        PatternDirection::Right => cw,
-        PatternDirection::Left => cw - 360.0,
-    };
-    if sweep_deg.abs() < 3.0 {
-        return;
-    }
     let steps = ((sweep_deg.abs() / 12.0).ceil() as usize).clamp(4, 32);
     let mut arc = PathBuilder::stroke(px(1.6));
     for i in 0..=steps {

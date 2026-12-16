@@ -106,7 +106,10 @@ impl WorkspaceState {
             }
             KeyCommand::VectorTurn(direction) => {
                 if let Some(instructor) = self.role.instructor_mut() {
-                    if instructor.interaction.vector_trigger().is_some() {
+                    if !instructor.atc_neighbors_open
+                        && instructor.interaction.airborne_editor.is_none()
+                        && instructor.interaction.vector_trigger().is_some()
+                    {
                         transition.changed =
                             instructor.interaction.set_vector_turn_direction(direction);
                     }

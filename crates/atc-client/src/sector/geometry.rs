@@ -3,10 +3,20 @@ use std::{collections::HashMap, path::Path};
 use super::{
     color::{classify_geo_line, lookup_color, rgb},
     package::{malformed, records},
+    projection::AirportProjection,
     Fill, Line, SectorError,
 };
 
-pub(super) fn parse_lines(path: &Path, contents: &str) -> Result<Vec<Line>, SectorError> {
+/// Parses airport linework directly into projected local metre coordinates.
+///
+/// When `existing` is `None`, the first valid line's start coordinate defines the
+/// airport's [`AirportProjection`]. Returns `None` if the file contains no matching lines.
+pub(super) fn parse_lines(
+    path: &Path,
+    contents: &str,
+    existing: Option<AirportProjection>,
+) -> Result<Option<(AirportProjection, Vec<Line>)>, SectorError> {
+    let mut projection = existing;
     let mut lines = Vec::new();
     for (number, record) in records(contents) {
         let mut fields = record.split(';').map(str::trim);
@@ -23,20 +33,24 @@ pub(super) fn parse_lines(path: &Path, contents: &str) -> Result<Vec<Line>, Sect
             continue;
         };
         let error = || malformed(path, number, "GEO coordinate");
+        let start_geo = coordinates(lat1, lon1).ok_or_else(error)?;
+        let end_geo = coordinates(lat2, lon2).ok_or_else(error)?;
+        let proj = *projection.get_or_insert_with(|| AirportProjection::from_origin(start_geo));
         lines.push(Line {
-            start: coordinates(lat1, lon1).ok_or_else(error)?,
-            end: coordinates(lat2, lon2).ok_or_else(error)?,
+            start: proj.project(start_geo),
+            end: proj.project(end_geo),
             color,
             runway,
         });
     }
-    Ok(lines)
+    Ok(projection.filter(|_| !lines.is_empty()).map(|proj| (proj, lines)))
 }
 
 pub(super) fn parse_fills(
     path: &Path,
     contents: &str,
     colors: &HashMap<String, u32>,
+    projection: AirportProjection,
 ) -> Result<Vec<Fill>, SectorError> {
     let mut fills = Vec::new();
     let mut current: Option<(usize, Fill)> = None;
@@ -63,10 +77,9 @@ pub(super) fn parse_fills(
         match (f0, f1, f2, f3) {
             (Some(lat), Some(lon), None, None) => {
                 if let Some((_, fill)) = &mut current {
-                    fill.vertices.push(
-                        coordinates(lat, lon)
-                            .ok_or_else(|| malformed(path, number, "TFL coordinate"))?,
-                    );
+                    let geo = coordinates(lat, lon)
+                        .ok_or_else(|| malformed(path, number, "TFL coordinate"))?;
+                    fill.vertices.push(projection.project(geo));
                 } else {
                     return Err(malformed(path, number, "TFL vertex without a polygon"));
                 }

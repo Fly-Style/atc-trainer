@@ -132,23 +132,6 @@ pub const fn control_visual_state(student: &StudentAircraftState) -> ControlVisu
     }
 }
 
-/// Returns the RGB accent color for a given [`ControlVisualState`].
-///
-/// Matches the Phase 4 specification:
-/// - `Free`: neutral `#e0e4e1`
-/// - `Assumed`: green `#71daa1`
-/// - `PendingInbound`: amber `#ffc15c`
-/// - `PendingOutbound` / `Transferred`: cyan `#67cde8`
-#[must_use]
-pub const fn control_accent_rgb(state: ControlVisualState) -> u32 {
-    match state {
-        ControlVisualState::Free => 0x00e0_e4e1,
-        ControlVisualState::Assumed => 0x0071_daa1,
-        ControlVisualState::PendingInbound => 0x00ff_c15c,
-        ControlVisualState::PendingOutbound | ControlVisualState::Transferred => 0x0067_cde8,
-    }
-}
-
 /// Shortens an `[ATC]` callsign into a compact map-label transfer suffix.
 ///
 /// Examples:
@@ -587,21 +570,13 @@ mod tests {
     }
 
     #[test]
-    fn formats_compact_transfer_badges_and_accent_colors() {
+    fn formats_compact_transfer_badges_and_visual_states() {
         let mut student = StudentAircraftState::default();
         assert_eq!(control_visual_state(&student), ControlVisualState::Free);
-        assert_eq!(
-            control_accent_rgb(control_visual_state(&student)),
-            0x00e0_e4e1
-        );
         assert_eq!(transfer_badge(&student), None);
 
         student.label_control = LabelControlState::Assumed;
         assert_eq!(control_visual_state(&student), ControlVisualState::Assumed);
-        assert_eq!(
-            control_accent_rgb(control_visual_state(&student)),
-            0x0071_daa1
-        );
         assert_eq!(transfer_badge(&student), None);
 
         student.pending_transfer = Some(PendingTransfer::Inbound {
@@ -610,10 +585,6 @@ mod tests {
         assert_eq!(
             control_visual_state(&student),
             ControlVisualState::PendingInbound
-        );
-        assert_eq!(
-            control_accent_rgb(control_visual_state(&student)),
-            0x00ff_c15c
         );
         assert_eq!(transfer_badge(&student).as_deref(), Some("←DEL"));
 
@@ -624,10 +595,6 @@ mod tests {
             control_visual_state(&student),
             ControlVisualState::PendingOutbound
         );
-        assert_eq!(
-            control_accent_rgb(control_visual_state(&student)),
-            0x0067_cde8
-        );
         assert_eq!(transfer_badge(&student).as_deref(), Some("→TWR1"));
 
         student.pending_transfer = None;
@@ -636,10 +603,6 @@ mod tests {
         assert_eq!(
             control_visual_state(&student),
             ControlVisualState::Transferred
-        );
-        assert_eq!(
-            control_accent_rgb(control_visual_state(&student)),
-            0x0067_cde8
         );
         assert_eq!(transfer_badge(&student).as_deref(), Some("→TWR2"));
     }

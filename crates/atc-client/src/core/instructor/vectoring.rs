@@ -6,7 +6,7 @@ use atc_shared::{
     protocol::TrainerCommand,
     rules,
 };
-use gpui::{Bounds, Pixels, Point, SharedString};
+use gpui::{point, px, Bounds, Pixels, Point, SharedString};
 use thiserror::Error;
 
 use crate::{
@@ -80,6 +80,10 @@ pub struct VectorOverlayModel {
     pub current_heading_deg: f32,
     pub target_heading_deg: u16,
     pub effective_turn: Option<PatternDirection>,
+    /// Signed arc sweep in degrees (`+` right/CW, `-` left/CCW) when an arc should be drawn.
+    pub turn_sweep_deg: Option<f32>,
+    /// Local overlay origin (clamped inside the map viewport) for the readout badge.
+    pub badge_position: Point<Pixels>,
     pub badge_text: SharedString,
 }
 
@@ -224,7 +228,29 @@ pub(crate) fn compute_cursor_vector(
         Some(PatternDirection::Right) => " R",
         None => "",
     };
+    let turn_sweep_deg = effective_turn.and_then(|turn_dir| {
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "angular sweep in degrees (-360..=360) fits comfortably in f32"
+        )]
+        let cw = clockwise_angle_deg(
+            f64::from(aircraft.physical.heading_deg),
+            f64::from(target_heading_deg % 360),
+        ) as f32;
+        let sweep = match turn_dir {
+            PatternDirection::Right => cw,
+            PatternDirection::Left => cw - 360.0,
+        };
+        (sweep.abs() >= 3.0).then_some(sweep)
+    });
     let badge_text = format!("{target_heading_deg:03}°{turn_tag} · {distance_nm:.1}NM").into();
+    let local_x = f32::from(cursor.x - map_bounds.origin.x);
+    let local_y = f32::from(cursor.y - map_bounds.origin.y);
+    let max_x = (f32::from(map_bounds.size.width) - 136.0).max(4.0);
+    let badge_position = point(
+        px((local_x - 62.0).clamp(4.0, max_x)),
+        px((local_y - 36.0).max(4.0)),
+    );
 
     Some(VectorOverlayModel {
         origin,
@@ -232,6 +258,8 @@ pub(crate) fn compute_cursor_vector(
         current_heading_deg: aircraft.physical.heading_deg,
         target_heading_deg,
         effective_turn,
+        turn_sweep_deg,
+        badge_position,
         badge_text,
     })
 }

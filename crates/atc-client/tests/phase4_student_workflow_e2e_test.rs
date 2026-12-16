@@ -20,7 +20,8 @@ use atc_client::core::student::marks::{EditableListCell, ASSUME_TO_EDIT_HINT};
 use atc_client::core::student::menu::{self as student_menu, StudentMenuAction};
 use atc_client::core::visibility::AircraftVisibilityPolicy;
 use atc_client::core::workspace::{
-    HostStartedPayload, WorkspaceConfig, WorkspaceEffect, WorkspaceIntent, WorkspaceState,
+    AtcNeighborsIntent, HostStartedPayload, ListIntent, RuntimeEvent, UserIntent, WorkspaceConfig,
+    WorkspaceEffect, WorkspaceState,
 };
 use atc_client::host;
 use atc_client::sector;
@@ -224,16 +225,16 @@ impl DualSessionHarness {
 
         // Drive instructor WorkspaceState into the live hosted session.
         let mut instructor_workspace = WorkspaceState::new(WorkspaceConfig::default());
-        instructor_workspace.apply(WorkspaceIntent::StartSectorLoad(instructor_manifest));
-        instructor_workspace.apply(WorkspaceIntent::SectorLoaded {
+        instructor_workspace.apply(RuntimeEvent::StartSectorLoad(instructor_manifest));
+        instructor_workspace.apply(RuntimeEvent::SectorLoaded {
             file_name: "UKBU.isc".into(),
             result: Ok(Box::new(instructor_sector)),
         });
-        instructor_workspace.apply(WorkspaceIntent::ScenarioLoaded(Ok((
+        instructor_workspace.apply(RuntimeEvent::ScenarioLoaded(Ok((
             airport_idx,
             Box::new(resolved),
         ))));
-        instructor_workspace.apply(WorkspaceIntent::HostStarted(Ok(Box::new(
+        instructor_workspace.apply(RuntimeEvent::HostStarted(Ok(Box::new(
             HostStartedPayload {
                 address: info.address.clone(),
                 join_string: info.join_string.clone(),
@@ -241,29 +242,29 @@ impl DualSessionHarness {
                 trainer_token: info.trainer_token.as_str().to_owned(),
             },
         ))));
-        instructor_workspace.apply(WorkspaceIntent::WebSocketConnected);
-        instructor_workspace.apply(WorkspaceIntent::ServerEventReceived(Box::new(
+        instructor_workspace.apply(RuntimeEvent::WebSocketConnected);
+        instructor_workspace.apply(RuntimeEvent::ServerEventReceived(Box::new(
             ServerEvent::SessionState(instructor_snapshot),
         )));
 
         // Drive student WorkspaceState into the post-join Position Login screen.
         let mut student_workspace = WorkspaceState::new(WorkspaceConfig::default());
-        student_workspace.apply(WorkspaceIntent::StartSectorLoad(student_manifest));
-        student_workspace.apply(WorkspaceIntent::SectorLoaded {
+        student_workspace.apply(RuntimeEvent::StartSectorLoad(student_manifest));
+        student_workspace.apply(RuntimeEvent::SectorLoaded {
             file_name: "UKBU.isc".into(),
             result: Ok(Box::new(student_sector)),
         });
-        student_workspace.apply(WorkspaceIntent::ShowJoinForm);
-        student_workspace.apply(WorkspaceIntent::SubmitJoin {
+        student_workspace.apply(UserIntent::ShowJoinForm);
+        student_workspace.apply(UserIntent::SubmitJoin {
             address_result: Ok(normalized_address),
             raw_invitation: info.join_string,
         });
-        student_workspace.apply(WorkspaceIntent::JoinCompleted {
+        student_workspace.apply(RuntimeEvent::JoinCompleted {
             address: info.address,
             result: Ok(Box::new(admission)),
         });
-        student_workspace.apply(WorkspaceIntent::WebSocketConnected);
-        student_workspace.apply(WorkspaceIntent::ServerEventReceived(Box::new(
+        student_workspace.apply(RuntimeEvent::WebSocketConnected);
+        student_workspace.apply(RuntimeEvent::ServerEventReceived(Box::new(
             ServerEvent::SessionState(student_snapshot),
         )));
 
@@ -313,15 +314,15 @@ impl DualSessionHarness {
             recv_event(&mut self.student_ws),
         );
         self.instructor_workspace
-            .apply(WorkspaceIntent::ServerEventReceived(Box::new(
+            .apply(RuntimeEvent::ServerEventReceived(Box::new(
                 instructor_ev.clone(),
             )));
         self.student_workspace
-            .apply(WorkspaceIntent::ServerEventReceived(Box::new(student_ev)));
+            .apply(RuntimeEvent::ServerEventReceived(Box::new(student_ev)));
         instructor_ev
     }
 
-    async fn apply_student_command_intent(&mut self, intent: WorkspaceIntent) -> ServerEvent {
+    async fn apply_student_command_intent(&mut self, intent: UserIntent) -> ServerEvent {
         let transition = self.student_workspace.apply(intent);
         let command = transition
             .effects
@@ -335,7 +336,7 @@ impl DualSessionHarness {
         self.sync_paired_event().await
     }
 
-    async fn apply_instructor_command_intent(&mut self, intent: WorkspaceIntent) -> ServerEvent {
+    async fn apply_instructor_command_intent(&mut self, intent: UserIntent) -> ServerEvent {
         let transition = self.instructor_workspace.apply(intent);
         let command = transition
             .effects
@@ -389,7 +390,7 @@ async fn phase4_student_ground_workflow_end_to_end() {
     );
 
     let login_ev = harness
-        .apply_student_command_intent(WorkspaceIntent::ConfirmPositionLogin)
+        .apply_student_command_intent(UserIntent::ConfirmPositionLogin)
         .await;
     assert!(matches!(login_ev, ServerEvent::SessionUpdated(_)));
     assert!(
@@ -436,6 +437,7 @@ async fn phase4_student_ground_workflow_end_to_end() {
         student_airport,
         harness.student_workspace.aircraft(),
         harness.student_workspace.visibility_policy(),
+        atc_shared::session::DEFAULT_TRANSITION_ALTITUDE_FT,
     )
     .map(|item| item.aircraft_id().clone())
     .collect();
@@ -447,6 +449,7 @@ async fn phase4_student_ground_workflow_end_to_end() {
         instructor_airport,
         harness.instructor_workspace.aircraft(),
         harness.instructor_workspace.visibility_policy(),
+        atc_shared::session::DEFAULT_TRANSITION_ALTITUDE_FT,
     )
     .map(|item| item.aircraft_id().clone())
     .collect();
@@ -489,11 +492,11 @@ async fn phase4_student_ground_workflow_end_to_end() {
     // -------------------------------------------------------------------------
     let blocked = harness
         .student_workspace
-        .apply(WorkspaceIntent::OpenListCellEditor {
+        .apply(UserIntent::List(ListIntent::OpenCellEditor {
             list: TrafficListKind::Departures,
             aircraft_id: AircraftId::new("ac_002"),
             cell: EditableListCell::Status,
-        });
+        }));
     assert!(blocked.effects.is_empty());
     let list_hint = match harness.student_workspace.role() {
         ClientRole::Student(StudentRoleState::Admitted { interaction, .. }) => interaction
@@ -536,12 +539,12 @@ async fn phase4_student_ground_workflow_end_to_end() {
     // Student assumes ac_002 via the right-click context menu.
     harness
         .student_workspace
-        .apply(WorkspaceIntent::OpenAircraftMenu {
+        .apply(UserIntent::OpenAircraftMenu {
             aircraft_id: Some(AircraftId::new("ac_002")),
             anchor: point(px(160.0), px(160.0)),
         });
     let assumed_ev = harness
-        .apply_student_command_intent(WorkspaceIntent::ChooseStudentMenuAction(
+        .apply_student_command_intent(UserIntent::ChooseStudentMenuAction(
             StudentMenuAction::Assume,
         ))
         .await;
@@ -554,27 +557,27 @@ async fn phase4_student_ground_workflow_end_to_end() {
     // Set RWY = 36R.
     harness
         .student_workspace
-        .apply(WorkspaceIntent::OpenListCellEditor {
+        .apply(UserIntent::List(ListIntent::OpenCellEditor {
             list: TrafficListKind::Departures,
             aircraft_id: AircraftId::new("ac_002"),
             cell: EditableListCell::Runway,
-        });
+        }));
     harness
-        .apply_student_command_intent(WorkspaceIntent::ChooseListCellOption(Some("36R".into())))
+        .apply_student_command_intent(UserIntent::List(ListIntent::ChooseCellOption(Some("36R".into()))))
         .await;
 
     // Assign a 18L SID (KEDUB1L) while RWY is 36R -> verify SidMatch::Mismatch.
     harness
         .student_workspace
-        .apply(WorkspaceIntent::OpenListCellEditor {
+        .apply(UserIntent::List(ListIntent::OpenCellEditor {
             list: TrafficListKind::Departures,
             aircraft_id: AircraftId::new("ac_002"),
             cell: EditableListCell::Sid,
-        });
+        }));
     harness
-        .apply_student_command_intent(WorkspaceIntent::ChooseListCellOption(Some(
+        .apply_student_command_intent(UserIntent::List(ListIntent::ChooseCellOption(Some(
             "KEDUB1L".into(),
-        )))
+        ))))
         .await;
     let selected_ac2 = AircraftId::new("ac_002");
     let mismatched_lists = lists::build_lists(&ListQuery {
@@ -605,66 +608,66 @@ async fn phase4_student_ground_workflow_end_to_end() {
     // Switch SID to SLV1D -> SidMatch::Valid.
     harness
         .student_workspace
-        .apply(WorkspaceIntent::OpenListCellEditor {
+        .apply(UserIntent::List(ListIntent::OpenCellEditor {
             list: TrafficListKind::Departures,
             aircraft_id: AircraftId::new("ac_002"),
             cell: EditableListCell::Sid,
-        });
+        }));
     harness
-        .apply_student_command_intent(WorkspaceIntent::ChooseListCellOption(Some("SLV1D".into())))
+        .apply_student_command_intent(UserIntent::List(ListIntent::ChooseCellOption(Some("SLV1D".into()))))
         .await;
 
     // Set CLMB = 5000, aSSR = 4321, STS = Cleared.
     harness
         .student_workspace
-        .apply(WorkspaceIntent::OpenListCellEditor {
+        .apply(UserIntent::List(ListIntent::OpenCellEditor {
             list: TrafficListKind::Departures,
             aircraft_id: AircraftId::new("ac_002"),
             cell: EditableListCell::Climb,
-        });
+        }));
     harness
-        .apply_student_command_intent(WorkspaceIntent::SubmitListCellInput("5000".into()))
+        .apply_student_command_intent(UserIntent::List(ListIntent::SubmitCellInput("5000".into())))
         .await;
 
     harness
         .student_workspace
-        .apply(WorkspaceIntent::OpenListCellEditor {
+        .apply(UserIntent::List(ListIntent::OpenCellEditor {
             list: TrafficListKind::Departures,
             aircraft_id: AircraftId::new("ac_002"),
             cell: EditableListCell::Squawk,
-        });
+        }));
     harness
-        .apply_student_command_intent(WorkspaceIntent::SubmitListCellInput("4321".into()))
+        .apply_student_command_intent(UserIntent::List(ListIntent::SubmitCellInput("4321".into())))
         .await;
 
     harness
         .student_workspace
-        .apply(WorkspaceIntent::OpenListCellEditor {
+        .apply(UserIntent::List(ListIntent::OpenCellEditor {
             list: TrafficListKind::Departures,
             aircraft_id: AircraftId::new("ac_002"),
             cell: EditableListCell::Status,
-        });
+        }));
     harness
-        .apply_student_command_intent(WorkspaceIntent::ChooseListStatusOption(
+        .apply_student_command_intent(UserIntent::List(ListIntent::ChooseStatusOption(
             StudentStatus::Cleared,
-        ))
+        )))
         .await;
 
     // 9-char scratchpad rejected client-side; 8-char scratchpad accepted and synced via map menu.
     harness
         .student_workspace
-        .apply(WorkspaceIntent::OpenAircraftMenu {
+        .apply(UserIntent::OpenAircraftMenu {
             aircraft_id: Some(AircraftId::new("ac_002")),
             anchor: point(px(120.), px(120.)),
         });
     harness
         .student_workspace
-        .apply(WorkspaceIntent::ChooseStudentMenuAction(
+        .apply(UserIntent::ChooseStudentMenuAction(
             StudentMenuAction::ToggleMarkEditor(EditableListCell::Remarks),
         ));
     let too_long = harness
         .student_workspace
-        .apply(WorkspaceIntent::SubmitListCellInput("VIA TWY A".into()));
+        .apply(UserIntent::List(ListIntent::SubmitCellInput("VIA TWY A".into())));
     assert!(
         !too_long
             .effects
@@ -673,11 +676,11 @@ async fn phase4_student_ground_workflow_end_to_end() {
         "9-char scratchpad must be rejected client-side before sending a command"
     );
     harness
-        .apply_student_command_intent(WorkspaceIntent::SubmitListCellInput("TWY A 36".into()))
+        .apply_student_command_intent(UserIntent::List(ListIntent::SubmitCellInput("TWY A 36".into())))
         .await;
     harness
         .student_workspace
-        .apply(WorkspaceIntent::DismissAircraftMenu);
+        .apply(UserIntent::DismissAircraftMenu);
 
     // Instructor reflects every student mark live in ControlPanelProps & read-only DEP list.
     let instructor_ac2 = harness.instructor_aircraft("ac_002");
@@ -717,22 +720,22 @@ async fn phase4_student_ground_workflow_end_to_end() {
     // Instructor cannot mutate student marks via list cell editing (strictly read-only).
     let instructor_edit = harness
         .instructor_workspace
-        .apply(WorkspaceIntent::OpenListCellEditor {
+        .apply(UserIntent::List(ListIntent::OpenCellEditor {
             list: TrafficListKind::Departures,
             aircraft_id: AircraftId::new("ac_002"),
             cell: EditableListCell::Remarks,
-        });
+        }));
     assert!(instructor_edit.effects.is_empty());
 
     // Flight Plan strip projects read-only filed data cleanly for both roles (IFR + VFR).
     harness
         .student_workspace
-        .apply(WorkspaceIntent::SelectAircraft(Some(AircraftId::new(
+        .apply(UserIntent::SelectAircraft(Some(AircraftId::new(
             "ac_001",
         ))));
     harness
         .student_workspace
-        .apply(WorkspaceIntent::ToggleFlightPlan);
+        .apply(UserIntent::ToggleFlightPlan);
     assert!(harness.student_workspace.flight_plan_open());
     let student_fpl = flight_plan::flight_plan_overlay_props(
         harness.student_workspace.flight_plan_open(),
@@ -754,7 +757,7 @@ async fn phase4_student_ground_workflow_end_to_end() {
 
     harness
         .instructor_workspace
-        .apply(WorkspaceIntent::OpenFlightPlan);
+        .apply(UserIntent::OpenFlightPlan);
     let vfr_fpl = flight_plan::flight_plan_overlay_props(
         harness.instructor_workspace.flight_plan_open(),
         Some(harness.instructor_aircraft("ac_004")),
@@ -776,12 +779,12 @@ async fn phase4_student_ground_workflow_end_to_end() {
     // MarkClearanceReceived via instructor context menu.
     harness
         .instructor_workspace
-        .apply(WorkspaceIntent::OpenAircraftMenu {
+        .apply(UserIntent::OpenAircraftMenu {
             aircraft_id: Some(AircraftId::new("ac_002")),
             anchor: point(px(180.0), px(180.0)),
         });
     harness
-        .apply_instructor_command_intent(WorkspaceIntent::ChooseAircraftMenuAction(MenuAction::Run(
+        .apply_instructor_command_intent(UserIntent::ChooseAircraftMenuAction(MenuAction::Run(
             AircraftAction::ClearanceReceived,
         )))
         .await;
@@ -842,11 +845,11 @@ async fn phase4_student_ground_workflow_end_to_end() {
 
     harness
         .instructor_workspace
-        .apply(WorkspaceIntent::SelectAircraft(Some(AircraftId::new(
+        .apply(UserIntent::SelectAircraft(Some(AircraftId::new(
             "ac_002",
         ))));
     harness
-        .apply_instructor_command_intent(WorkspaceIntent::ControlPanelAction(
+        .apply_instructor_command_intent(UserIntent::ControlPanelAction(
             ControlPanelAction::Run(AircraftAction::Move),
         ))
         .await;
@@ -901,9 +904,9 @@ async fn phase4_student_ground_workflow_end_to_end() {
     // -------------------------------------------------------------------------
     for callsign in ["UKBB_DEL", "UKBB_1_TWR"] {
         let ev = harness
-            .apply_instructor_command_intent(WorkspaceIntent::ToggleEmulatedNeighbor(
+            .apply_instructor_command_intent(UserIntent::AtcNeighbors(AtcNeighborsIntent::ToggleEmulated(
                 AtcCallsign::new(callsign),
-            ))
+            )))
             .await;
         assert!(matches!(ev, ServerEvent::SessionUpdated(_)));
     }
@@ -940,12 +943,12 @@ async fn phase4_student_ground_workflow_end_to_end() {
     // 5a. Inbound transfer Accept: UKBB_1_TWR -> student on arrived ac_005.
     harness
         .instructor_workspace
-        .apply(WorkspaceIntent::OpenAircraftMenu {
+        .apply(UserIntent::OpenAircraftMenu {
             aircraft_id: Some(AircraftId::new("ac_005")),
             anchor: point(px(200.0), px(200.0)),
         });
     harness
-        .apply_instructor_command_intent(WorkspaceIntent::ChooseAircraftMenuAction(MenuAction::Run(
+        .apply_instructor_command_intent(UserIntent::ChooseAircraftMenuAction(MenuAction::Run(
             AircraftAction::InitiateInboundTransfer(AtcCallsign::new("UKBB_1_TWR")),
         )))
         .await;
@@ -977,12 +980,12 @@ async fn phase4_student_ground_workflow_end_to_end() {
 
     harness
         .student_workspace
-        .apply(WorkspaceIntent::OpenAircraftMenu {
+        .apply(UserIntent::OpenAircraftMenu {
             aircraft_id: Some(AircraftId::new("ac_005")),
             anchor: point(px(200.0), px(200.0)),
         });
     harness
-        .apply_student_command_intent(WorkspaceIntent::ChooseStudentMenuAction(
+        .apply_student_command_intent(UserIntent::ChooseStudentMenuAction(
             StudentMenuAction::AcceptTransfer,
         ))
         .await;
@@ -998,12 +1001,12 @@ async fn phase4_student_ground_workflow_end_to_end() {
     // 5b. Outbound transfer Accept: student -> UKBB_1_TWR on departure ac_002.
     harness
         .student_workspace
-        .apply(WorkspaceIntent::OpenAircraftMenu {
+        .apply(UserIntent::OpenAircraftMenu {
             aircraft_id: Some(AircraftId::new("ac_002")),
             anchor: point(px(210.0), px(210.0)),
         });
     harness
-        .apply_student_command_intent(WorkspaceIntent::ChooseStudentMenuAction(
+        .apply_student_command_intent(UserIntent::ChooseStudentMenuAction(
             StudentMenuAction::InitiateTransfer(AtcCallsign::new("UKBB_1_TWR")),
         ))
         .await;
@@ -1042,7 +1045,7 @@ async fn phase4_student_ground_workflow_end_to_end() {
         .any(|btn| btn.action == ControlPanelAction::Run(AircraftAction::RejectOutboundTransfer)));
 
     harness
-        .apply_instructor_command_intent(WorkspaceIntent::TransferHudAction {
+        .apply_instructor_command_intent(UserIntent::TransferHudAction {
             aircraft_id: AircraftId::new("ac_002"),
             action: AircraftAction::AcceptOutboundTransfer,
         })
@@ -1062,23 +1065,23 @@ async fn phase4_student_ground_workflow_end_to_end() {
     // 5c. Inbound Reject: UKBB_DEL -> student on Free ac_004, student rejects -> Free.
     harness
         .instructor_workspace
-        .apply(WorkspaceIntent::OpenAircraftMenu {
+        .apply(UserIntent::OpenAircraftMenu {
             aircraft_id: Some(AircraftId::new("ac_004")),
             anchor: point(px(220.0), px(220.0)),
         });
     harness
-        .apply_instructor_command_intent(WorkspaceIntent::ChooseAircraftMenuAction(MenuAction::Run(
+        .apply_instructor_command_intent(UserIntent::ChooseAircraftMenuAction(MenuAction::Run(
             AircraftAction::InitiateInboundTransfer(AtcCallsign::new("UKBB_DEL")),
         )))
         .await;
     harness
         .student_workspace
-        .apply(WorkspaceIntent::OpenAircraftMenu {
+        .apply(UserIntent::OpenAircraftMenu {
             aircraft_id: Some(AircraftId::new("ac_004")),
             anchor: point(px(220.0), px(220.0)),
         });
     harness
-        .apply_student_command_intent(WorkspaceIntent::ChooseStudentMenuAction(
+        .apply_student_command_intent(UserIntent::ChooseStudentMenuAction(
             StudentMenuAction::RejectTransfer,
         ))
         .await;
@@ -1094,17 +1097,17 @@ async fn phase4_student_ground_workflow_end_to_end() {
     // 5d. Inbound Cancel: UKBB_DEL -> student on Free ac_004, instructor cancels via HUD -> Free.
     harness
         .instructor_workspace
-        .apply(WorkspaceIntent::OpenAircraftMenu {
+        .apply(UserIntent::OpenAircraftMenu {
             aircraft_id: Some(AircraftId::new("ac_004")),
             anchor: point(px(220.0), px(220.0)),
         });
     harness
-        .apply_instructor_command_intent(WorkspaceIntent::ChooseAircraftMenuAction(MenuAction::Run(
+        .apply_instructor_command_intent(UserIntent::ChooseAircraftMenuAction(MenuAction::Run(
             AircraftAction::InitiateInboundTransfer(AtcCallsign::new("UKBB_DEL")),
         )))
         .await;
     harness
-        .apply_instructor_command_intent(WorkspaceIntent::TransferHudAction {
+        .apply_instructor_command_intent(UserIntent::TransferHudAction {
             aircraft_id: AircraftId::new("ac_004"),
             action: AircraftAction::CancelInboundTransfer,
         })
@@ -1121,17 +1124,17 @@ async fn phase4_student_ground_workflow_end_to_end() {
     // 5e. Outbound Reject: student -> UKBB_1_TWR on Assumed ac_001, instructor rejects -> Assumed.
     harness
         .student_workspace
-        .apply(WorkspaceIntent::OpenAircraftMenu {
+        .apply(UserIntent::OpenAircraftMenu {
             aircraft_id: Some(AircraftId::new("ac_001")),
             anchor: point(px(230.0), px(230.0)),
         });
     harness
-        .apply_student_command_intent(WorkspaceIntent::ChooseStudentMenuAction(
+        .apply_student_command_intent(UserIntent::ChooseStudentMenuAction(
             StudentMenuAction::InitiateTransfer(AtcCallsign::new("UKBB_1_TWR")),
         ))
         .await;
     harness
-        .apply_instructor_command_intent(WorkspaceIntent::TransferHudAction {
+        .apply_instructor_command_intent(UserIntent::TransferHudAction {
             aircraft_id: AircraftId::new("ac_001"),
             action: AircraftAction::RejectOutboundTransfer,
         })
@@ -1148,23 +1151,23 @@ async fn phase4_student_ground_workflow_end_to_end() {
     // 5f. Outbound Cancel: student -> UKBB_DEL on Assumed ac_001, student cancels -> Assumed.
     harness
         .student_workspace
-        .apply(WorkspaceIntent::OpenAircraftMenu {
+        .apply(UserIntent::OpenAircraftMenu {
             aircraft_id: Some(AircraftId::new("ac_001")),
             anchor: point(px(230.0), px(230.0)),
         });
     harness
-        .apply_student_command_intent(WorkspaceIntent::ChooseStudentMenuAction(
+        .apply_student_command_intent(UserIntent::ChooseStudentMenuAction(
             StudentMenuAction::InitiateTransfer(AtcCallsign::new("UKBB_DEL")),
         ))
         .await;
     harness
         .student_workspace
-        .apply(WorkspaceIntent::OpenAircraftMenu {
+        .apply(UserIntent::OpenAircraftMenu {
             aircraft_id: Some(AircraftId::new("ac_001")),
             anchor: point(px(230.0), px(230.0)),
         });
     harness
-        .apply_student_command_intent(WorkspaceIntent::ChooseStudentMenuAction(
+        .apply_student_command_intent(UserIntent::ChooseStudentMenuAction(
             StudentMenuAction::CancelTransfer,
         ))
         .await;

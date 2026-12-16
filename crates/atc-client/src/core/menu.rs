@@ -5,15 +5,16 @@ pub(crate) const HEADER_HEIGHT: Pixels = px(28.0);
 pub(crate) const ROW_HEIGHT: Pixels = px(28.0);
 const CURSOR_GAP: Pixels = px(8.0);
 
-/// Visual tone hint shared by instructor and student aircraft context menus.
+/// Semantic visual tone shared across core view models, context menus, and GPUI widgets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MenuTone {
-    Normal,
-    AccentGreen,
-    AccentAmber,
-    AccentOrange,
-    AccentCyan,
+pub enum UiTone {
+    Neutral,
     Muted,
+    Active,
+    Info,
+    Warning,
+    Orange,
+    Danger,
 }
 
 /// Read-only context menu row parameterized by the menu's action enum.
@@ -22,14 +23,14 @@ pub struct MenuRow<A> {
     pub label: SharedString,
     pub detail: Option<SharedString>,
     pub action: Option<A>,
-    pub tone: MenuTone,
+    pub tone: UiTone,
     pub indented: bool,
     pub section_break: bool,
 }
 
 impl<A> MenuRow<A> {
     #[must_use]
-    pub fn item(label: impl Into<SharedString>, tone: MenuTone, action: Option<A>) -> Self {
+    pub fn item(label: impl Into<SharedString>, tone: UiTone, action: Option<A>) -> Self {
         Self {
             label: label.into(),
             detail: None,
