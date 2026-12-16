@@ -18,13 +18,18 @@ serde_json = "1"
 toml = { version = "1.2", default-features = false, features = ["parse", "serde"] }
 time = { version = "0.3", features = ["serde", "formatting", "parsing"] }
 thiserror = "2"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time", "net"] }
-axum = { version = "0.8", features = ["ws"] }
-tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tokio = { version = "1", features = ["io-util", "macros", "rt-multi-thread", "sync", "time", "net"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
+tracing = { version = "0.1", default-features = false, features = ["std"] }
+tracing-subscriber = "0.3"
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
-reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
-tokio-tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
+reqwest = { version = "0.13", default-features = false, features = ["json"] }
+tokio-tungstenite = "0.29"
 tempfile = "3"
-rand = "0.10"
+rand = "0.9"
 sha2 = "0.10"
+
+[profile.release]
+strip = "symbols"
+lto = "thin"
+codegen-units = 1

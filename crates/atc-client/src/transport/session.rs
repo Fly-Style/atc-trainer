@@ -7,35 +7,25 @@ use atc_shared::{
 };
 
 use crate::transport::{
-    http::{HttpClient, HttpError},
+    http::{parse_http_origin, HttpClient, HttpError},
     ws::{self, WsSession},
 };
 
-/// Normalizes a host authority into an HTTP(S) origin.
+const INVALID_HOST_ADDRESS_MSG: &str = "Enter a host address, for example http://127.0.0.1:8080.";
+const UNSUPPORTED_HTTPS_MSG: &str = "HTTPS is not supported yet. Use an http:// host address.";
+
+/// Normalizes a host authority into an HTTP origin.
 ///
 /// # Errors
 ///
-/// Returns an error for malformed addresses, unsupported schemes, or extra URL parts.
+/// Returns an error for malformed addresses, unsupported schemes (including `https://`), or extra URL parts.
 pub fn host_address(address: &str) -> Result<String, &'static str> {
-    let address = address.trim();
-    let url = if address.contains("://") {
-        reqwest::Url::parse(address)
-    } else {
-        reqwest::Url::parse(&format!("http://{address}"))
-    };
-    let error = "Enter a host address, for example http://127.0.0.1:8080.";
-    let url = url.map_err(|_| error)?;
-    if !matches!(url.scheme(), "http" | "https")
-        || !url.has_host()
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.path() != "/"
-        || url.query().is_some()
-        || url.fragment().is_some()
-    {
-        return Err(error);
-    }
-    Ok(url.origin().ascii_serialization())
+    parse_http_origin(address, false)
+        .map(|origin| origin.origin_string())
+        .map_err(|error| match error {
+            HttpError::UnsupportedScheme => UNSUPPORTED_HTTPS_MSG,
+            _ => INVALID_HOST_ADDRESS_MSG,
+        })
 }
 
 /// Requests a student seat using an invitation.
@@ -66,10 +56,14 @@ pub async fn join(address: String, invitation: String) -> Result<JoinStudentResp
                     _ => format!("The host rejected the join request (HTTP {status})."),
                 }
             }
+            HttpError::UnsupportedScheme => UNSUPPORTED_HTTPS_MSG.into(),
+            HttpError::InvalidAddress(_) => INVALID_HOST_ADDRESS_MSG.into(),
             HttpError::Transport(_) => {
                 "Could not reach the host. Check the address and try again.".into()
             }
-            HttpError::Parse(_) => "The host returned an incompatible join response.".into(),
+            HttpError::ResponseTooLarge | HttpError::InvalidResponse(_) | HttpError::Parse(_) => {
+                "The host returned an incompatible join response.".into()
+            }
         })
 }
 
@@ -122,20 +116,32 @@ mod tests {
 
     #[test]
     fn join_address_accepts_a_bare_host_or_copied_url() {
-        for address in ["127.0.0.1:8080", " http://127.0.0.1:8080/ "] {
+        for address in [
+            "127.0.0.1:8080",
+            " http://127.0.0.1:8080/ ",
+            "HTTP://127.0.0.1:8080/",
+        ] {
             assert_eq!(host_address(address), Ok("http://127.0.0.1:8080".into()));
         }
     }
 
     #[test]
     fn join_address_rejects_non_http_urls_and_paths() {
+        assert_eq!(
+            host_address("https://127.0.0.1:8080"),
+            Err(UNSUPPORTED_HTTPS_MSG)
+        );
         for address in [
             "",
             "ftp://example.test",
             "http://example.test/other",
             "http://user@example.test",
         ] {
-            assert!(host_address(address).is_err(), "{address}");
+            assert_eq!(
+                host_address(address),
+                Err(INVALID_HOST_ADDRESS_MSG),
+                "{address}"
+            );
         }
     }
 
@@ -157,7 +163,7 @@ mod tests {
         )
         .unwrap();
         let listener = tokio::net::TcpListener::from_std(host.listener).unwrap();
-        let server = tokio::spawn(async move { axum::serve(listener, host.router).await });
+        let server = tokio::spawn(async move { atc_server::serve(listener, host.router).await });
         let address = host.info.address;
         let invitation = host.info.join_string;
 
@@ -271,7 +277,7 @@ status = "pushback"
         )
         .unwrap();
         let listener = tokio::net::TcpListener::from_std(host.listener).unwrap();
-        let server = tokio::spawn(async move { axum::serve(listener, host.router).await });
+        let server = tokio::spawn(async move { atc_server::serve(listener, host.router).await });
 
         let address = host.info.address;
         let admission = join(address.clone(), host.info.join_string).await.unwrap();
@@ -356,7 +362,7 @@ status = "pushback"
         )
         .unwrap();
         let listener = tokio::net::TcpListener::from_std(host.listener).unwrap();
-        let server = tokio::spawn(async move { axum::serve(listener, host.router).await });
+        let server = tokio::spawn(async move { atc_server::serve(listener, host.router).await });
 
         let rejected = connect_ws(
             host.info.address,
