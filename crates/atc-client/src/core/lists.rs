@@ -7,14 +7,14 @@ use atc_shared::{
     ids::AircraftId,
     session::DEFAULT_TRANSITION_ALTITUDE_FT,
 };
-use gpui::SharedString;
+use gpui::{px, Pixels, SharedString};
 
 use crate::sector::{self, Airport, SidProcedure};
 
 use super::{
     instructor::transfer::{control_visual_state, ControlVisualState},
     map::traffic::format_label_altitude,
-    student::marks::CellEditorProps,
+    student::marks::{CellEditorProps, EditableListCell},
     visibility::AircraftVisibilityPolicy,
 };
 
@@ -329,6 +329,8 @@ pub struct ListQuery<'a> {
     pub arr_filter: ListFilter,
     pub selected_aircraft: Option<&'a AircraftId>,
     pub transition_altitude_ft: i32,
+    pub include_departures: bool,
+    pub include_arrivals: bool,
 }
 
 impl<'a> ListQuery<'a> {
@@ -347,6 +349,8 @@ impl<'a> ListQuery<'a> {
             arr_filter: ListFilter::All,
             selected_aircraft: None,
             transition_altitude_ft: DEFAULT_TRANSITION_ALTITUDE_FT,
+            include_departures: true,
+            include_arrivals: true,
         }
     }
 }
@@ -368,10 +372,25 @@ pub fn build_lists(query: &ListQuery<'_>) -> TrafficListsProjection {
             continue;
         }
         let bucket = classify_list_bucket(entry, query.viewed_airport);
+        let in_dep = matches!(bucket, ListBucket::Departure | ListBucket::Both);
+        let in_arr = matches!(bucket, ListBucket::Arrival | ListBucket::Both);
+        if in_dep {
+            projection.total_departures += 1;
+        }
+        if in_arr {
+            projection.total_arrivals += 1;
+        }
+
+        let build_dep = in_dep && query.include_departures && matches_filter(entry, query.dep_filter);
+        let build_arr = in_arr && query.include_arrivals && matches_filter(entry, query.arr_filter);
+        if !build_dep && !build_arr {
+            continue;
+        }
+
         let selected = query
             .selected_aircraft
             .is_some_and(|id| id == &entry.aircraft_id);
-        let altitude_label = (entry.physical.ground_state == GroundState::Flight).then(|| {
+        let mut altitude_label = (entry.physical.ground_state == GroundState::Flight).then(|| {
             format_label_altitude(
                 entry.physical.altitude_ft,
                 entry.physical.vertical_speed_fpm,
@@ -379,51 +398,50 @@ pub fn build_lists(query: &ListQuery<'_>) -> TrafficListsProjection {
             )
         });
 
-        if matches!(bucket, ListBucket::Departure | ListBucket::Both) {
-            projection.total_departures += 1;
-            if matches_filter(entry, query.dep_filter) {
-                projection.departures.push(DepartureRow {
-                    aircraft_id: entry.aircraft_id.clone(),
-                    callsign: entry.callsign.clone(),
-                    aircraft_type: entry.aircraft_type.clone(),
-                    ades: entry.flight_plan.destination_airfield.trim().to_owned(),
-                    assigned_runway: trimmed_owned(entry.student.assigned_runway.as_deref()),
-                    assigned_sid: trimmed_owned(entry.student.assigned_sid.as_deref()),
-                    climb_label: format_climb_altitude(
-                        entry.student.assigned_altitude_ft,
-                        entry.flight_plan.flight_rules,
-                    ),
-                    assigned_squawk: trimmed_owned(entry.student.assigned_squawk.as_deref()),
-                    scratchpad: trimmed_owned(entry.student.scratchpad.as_deref()),
-                    altitude_label: altitude_label.clone(),
-                    wake: entry.wake_turbulence,
-                    flight_rules: entry.flight_plan.flight_rules,
-                    sid_match: sid_status(entry, &query.viewed_airport.sids),
-                    status: entry.student.status,
-                    control_state: control_visual_state(&entry.student),
-                    selected,
-                });
-            }
+        if build_dep {
+            let dep_altitude = if build_arr {
+                altitude_label.clone()
+            } else {
+                altitude_label.take()
+            };
+            projection.departures.push(DepartureRow {
+                aircraft_id: entry.aircraft_id.clone(),
+                callsign: entry.callsign.clone(),
+                aircraft_type: entry.aircraft_type.clone(),
+                ades: entry.flight_plan.destination_airfield.trim().to_owned(),
+                assigned_runway: trimmed_owned(entry.student.assigned_runway.as_deref()),
+                assigned_sid: trimmed_owned(entry.student.assigned_sid.as_deref()),
+                climb_label: format_climb_altitude(
+                    entry.student.assigned_altitude_ft,
+                    entry.flight_plan.flight_rules,
+                ),
+                assigned_squawk: trimmed_owned(entry.student.assigned_squawk.as_deref()),
+                scratchpad: trimmed_owned(entry.student.scratchpad.as_deref()),
+                altitude_label: dep_altitude,
+                wake: entry.wake_turbulence,
+                flight_rules: entry.flight_plan.flight_rules,
+                sid_match: sid_status(entry, &query.viewed_airport.sids),
+                status: entry.student.status,
+                control_state: control_visual_state(&entry.student),
+                selected,
+            });
         }
 
-        if matches!(bucket, ListBucket::Arrival | ListBucket::Both) {
-            projection.total_arrivals += 1;
-            if matches_filter(entry, query.arr_filter) {
-                projection.arrivals.push(ArrivalRow {
-                    aircraft_id: entry.aircraft_id.clone(),
-                    callsign: entry.callsign.clone(),
-                    aircraft_type: entry.aircraft_type.clone(),
-                    assigned_runway: trimmed_owned(entry.student.assigned_runway.as_deref()),
-                    assigned_squawk: trimmed_owned(entry.student.assigned_squawk.as_deref()),
-                    scratchpad: trimmed_owned(entry.student.scratchpad.as_deref()),
-                    altitude_label,
-                    wake: entry.wake_turbulence,
-                    flight_rules: entry.flight_plan.flight_rules,
-                    status: entry.student.status,
-                    control_state: control_visual_state(&entry.student),
-                    selected,
-                });
-            }
+        if build_arr {
+            projection.arrivals.push(ArrivalRow {
+                aircraft_id: entry.aircraft_id.clone(),
+                callsign: entry.callsign.clone(),
+                aircraft_type: entry.aircraft_type.clone(),
+                assigned_runway: trimmed_owned(entry.student.assigned_runway.as_deref()),
+                assigned_squawk: trimmed_owned(entry.student.assigned_squawk.as_deref()),
+                scratchpad: trimmed_owned(entry.student.scratchpad.as_deref()),
+                altitude_label,
+                wake: entry.wake_turbulence,
+                flight_rules: entry.flight_plan.flight_rules,
+                status: entry.student.status,
+                control_state: control_visual_state(&entry.student),
+                selected,
+            });
         }
     }
     projection
@@ -464,6 +482,146 @@ fn trimmed_owned(value: Option<&str>) -> Option<String> {
     trimmed_non_empty(value).map(str::to_owned)
 }
 
+pub(crate) const CELL_EDITOR_WIDTH_PX: u16 = 190;
+const ROW_HORIZONTAL_PADDING_PX: u16 = 6;
+const ROW_ACCENT_BAR_PX: u16 = 5;
+const ROW_CELL_GAP_PX: u16 = 4;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ListColumnId {
+    Callsign,
+    Atyp,
+    Wake,
+    FlightRules,
+    Ades,
+    Runway,
+    Sid,
+    Climb,
+    Squawk,
+    Status,
+    Remarks,
+    Altitude,
+}
+
+impl ListColumnId {
+    #[must_use]
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::Callsign => "CALLSIGN",
+            Self::Atyp => "ATYP",
+            Self::Wake => "W",
+            Self::FlightRules => "FR",
+            Self::Ades => "ADES",
+            Self::Runway => "RWY",
+            Self::Sid => "SID",
+            Self::Climb => "CLMB",
+            Self::Squawk => "aSSR",
+            Self::Status => "STS",
+            Self::Remarks => "RMK",
+            Self::Altitude => "ALT",
+        }
+    }
+
+    #[must_use]
+    pub(crate) const fn width_px(self) -> u16 {
+        match self {
+            Self::Callsign | Self::Remarks => 64,
+            Self::Atyp | Self::Squawk | Self::Status => 36,
+            Self::Wake | Self::FlightRules => 14,
+            Self::Ades | Self::Climb | Self::Altitude => 38,
+            Self::Runway => 32,
+            Self::Sid => 58,
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn width(self) -> Pixels {
+        px(f32::from(self.width_px()))
+    }
+
+    #[must_use]
+    pub(crate) const fn editable(self) -> Option<EditableListCell> {
+        match self {
+            Self::Runway => Some(EditableListCell::Runway),
+            Self::Sid => Some(EditableListCell::Sid),
+            Self::Climb => Some(EditableListCell::Climb),
+            Self::Squawk => Some(EditableListCell::Squawk),
+            Self::Status => Some(EditableListCell::Status),
+            Self::Remarks => Some(EditableListCell::Remarks),
+            Self::Callsign
+            | Self::Atyp
+            | Self::Wake
+            | Self::FlightRules
+            | Self::Ades
+            | Self::Altitude => None,
+        }
+    }
+
+    #[must_use]
+    pub(crate) const fn id_prefix(self, kind: TrafficListKind) -> &'static str {
+        match (kind, self) {
+            (TrafficListKind::Departures, Self::Callsign) => "dep-callsign",
+            (TrafficListKind::Departures, Self::Atyp) => "dep-atyp",
+            (TrafficListKind::Departures, Self::Wake) => "dep-wake",
+            (TrafficListKind::Departures, Self::FlightRules) => "dep-fr",
+            (TrafficListKind::Departures, Self::Ades) => "dep-ades",
+            (TrafficListKind::Departures, Self::Runway) => "dep-rwy",
+            (TrafficListKind::Departures, Self::Sid) => "dep-sid",
+            (TrafficListKind::Departures, Self::Climb) => "dep-clmb",
+            (TrafficListKind::Departures, Self::Squawk) => "dep-assr",
+            (TrafficListKind::Departures, Self::Status) => "dep-sts",
+            (TrafficListKind::Departures, Self::Remarks) => "dep-rmk",
+            (TrafficListKind::Departures, Self::Altitude) => "dep-alt",
+            (TrafficListKind::Arrivals, Self::Callsign) => "arr-callsign",
+            (TrafficListKind::Arrivals, Self::Atyp) => "arr-atyp",
+            (TrafficListKind::Arrivals, Self::Wake) => "arr-wake",
+            (TrafficListKind::Arrivals, Self::FlightRules) => "arr-fr",
+            (TrafficListKind::Arrivals, Self::Ades) => "arr-ades",
+            (TrafficListKind::Arrivals, Self::Runway) => "arr-rwy",
+            (TrafficListKind::Arrivals, Self::Sid) => "arr-sid",
+            (TrafficListKind::Arrivals, Self::Climb) => "arr-clmb",
+            (TrafficListKind::Arrivals, Self::Squawk) => "arr-assr",
+            (TrafficListKind::Arrivals, Self::Status) => "arr-sts",
+            (TrafficListKind::Arrivals, Self::Remarks) => "arr-rmk",
+            (TrafficListKind::Arrivals, Self::Altitude) => "arr-alt",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ListCellTone {
+    ControlAccent,
+    Primary,
+    Muted,
+    Selected,
+    Cyan,
+    Amber,
+    Coral,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ListCell {
+    pub column: ListColumnId,
+    pub text: SharedString,
+    pub tone: ListCellTone,
+    pub bold: bool,
+    pub edit: Option<EditableListCell>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TrafficListRow {
+    pub aircraft_id: AircraftId,
+    pub control_state: ControlVisualState,
+    pub selected: bool,
+    pub cells: Vec<ListCell>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ActiveListCellEditor {
+    pub editor: CellEditorProps,
+    pub left_offset_px: u16,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ListToggleButtonProps {
     pub kind: TrafficListKind,
@@ -472,31 +630,24 @@ pub(crate) struct ListToggleButtonProps {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct DepartureListProps {
-    pub total_count: usize,
+pub(crate) struct TrafficListPanelProps {
+    pub kind: TrafficListKind,
+    pub title: SharedString,
     pub collapsed: bool,
     pub filter: ListFilter,
-    pub show_altitude: bool,
-    pub rows: Vec<DepartureRow>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ArrivalListProps {
-    pub total_count: usize,
-    pub collapsed: bool,
-    pub filter: ListFilter,
-    pub show_altitude: bool,
-    pub rows: Vec<ArrivalRow>,
+    pub columns: Vec<ListColumnId>,
+    pub rows: Vec<TrafficListRow>,
+    pub empty_label: &'static str,
+    pub max_rows_height_px: u16,
+    pub edit_hint: Option<SharedString>,
+    pub active_editor: Option<ActiveListCellEditor>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TrafficListsOverlayProps {
-    pub airport_icao: SharedString,
     pub read_only: bool,
-    pub edit_hint: Option<(TrafficListKind, SharedString)>,
-    pub departures: Option<DepartureListProps>,
-    pub arrivals: Option<ArrivalListProps>,
-    pub active_editor: Option<CellEditorProps>,
+    pub departures: Option<TrafficListPanelProps>,
+    pub arrivals: Option<TrafficListPanelProps>,
 }
 
 /// Projects the top-bar `[DEP (N)]` and `[ARR (N)]` toggle buttons.
@@ -519,6 +670,304 @@ pub(crate) fn list_toggle_buttons(
     ]
 }
 
+fn departure_columns(show_altitude: bool) -> Vec<ListColumnId> {
+    let mut columns = Vec::with_capacity(if show_altitude { 12 } else { 11 });
+    columns.extend([
+        ListColumnId::Callsign,
+        ListColumnId::Atyp,
+        ListColumnId::Wake,
+        ListColumnId::FlightRules,
+        ListColumnId::Ades,
+        ListColumnId::Runway,
+        ListColumnId::Sid,
+        ListColumnId::Climb,
+        ListColumnId::Squawk,
+        ListColumnId::Status,
+        ListColumnId::Remarks,
+    ]);
+    if show_altitude {
+        columns.push(ListColumnId::Altitude);
+    }
+    columns
+}
+
+fn arrival_columns(show_altitude: bool) -> Vec<ListColumnId> {
+    let mut columns = Vec::with_capacity(if show_altitude { 9 } else { 8 });
+    columns.extend([
+        ListColumnId::Callsign,
+        ListColumnId::Atyp,
+        ListColumnId::Wake,
+        ListColumnId::FlightRules,
+        ListColumnId::Runway,
+        ListColumnId::Squawk,
+        ListColumnId::Status,
+        ListColumnId::Remarks,
+    ]);
+    if show_altitude {
+        columns.push(ListColumnId::Altitude);
+    }
+    columns
+}
+
+fn editor_left_offset_px(columns: &[ListColumnId], target: EditableListCell) -> u16 {
+    let leading = ROW_HORIZONTAL_PADDING_PX + ROW_ACCENT_BAR_PX + ROW_CELL_GAP_PX;
+    let mut target_offset = leading;
+    let mut total_width = leading;
+    let mut found = false;
+    for (idx, column) in columns.iter().enumerate() {
+        if !found && column.editable() == Some(target) {
+            target_offset = total_width;
+            found = true;
+        }
+        total_width = total_width.saturating_add(column.width_px());
+        if idx + 1 < columns.len() {
+            total_width = total_width.saturating_add(ROW_CELL_GAP_PX);
+        }
+    }
+    total_width = total_width.saturating_add(ROW_HORIZONTAL_PADDING_PX);
+    let max_offset = total_width.saturating_sub(CELL_EDITOR_WIDTH_PX);
+    target_offset.min(max_offset)
+}
+
+const fn wake_tone(wake: WakeTurbulenceCategory) -> ListCellTone {
+    match wake {
+        WakeTurbulenceCategory::Medium => ListCellTone::Primary,
+        WakeTurbulenceCategory::Light
+        | WakeTurbulenceCategory::Heavy
+        | WakeTurbulenceCategory::Super => ListCellTone::Amber,
+    }
+}
+
+const fn flight_rule_tone(rules: FlightRuleType) -> ListCellTone {
+    match rules {
+        FlightRuleType::Ifr => ListCellTone::Muted,
+        FlightRuleType::Vfr => ListCellTone::Cyan,
+    }
+}
+
+fn optional_cell(
+    column: ListColumnId,
+    value: Option<String>,
+    placeholder: &'static str,
+    present_tone: ListCellTone,
+    edit: Option<EditableListCell>,
+) -> ListCell {
+    let (text, tone) = match value {
+        Some(text) => (SharedString::from(text), present_tone),
+        None => (SharedString::new_static(placeholder), ListCellTone::Muted),
+    };
+    ListCell {
+        column,
+        text,
+        tone,
+        bold: true,
+        edit,
+    }
+}
+
+fn status_cell(status: StudentStatus, edit: Option<EditableListCell>) -> ListCell {
+    let label = status.short_label();
+    ListCell {
+        column: ListColumnId::Status,
+        text: SharedString::new_static(label.unwrap_or("---")),
+        tone: if label.is_some() {
+            ListCellTone::Selected
+        } else {
+            ListCellTone::Muted
+        },
+        bold: true,
+        edit,
+    }
+}
+
+fn altitude_cell(altitude_label: Option<String>) -> ListCell {
+    let (text, tone) = match altitude_label {
+        Some(alt) => (SharedString::from(alt), ListCellTone::Cyan),
+        None => (SharedString::new_static("GND"), ListCellTone::Muted),
+    };
+    ListCell {
+        column: ListColumnId::Altitude,
+        text,
+        tone,
+        bold: false,
+        edit: None,
+    }
+}
+
+fn project_departure_row(
+    row: DepartureRow,
+    read_only: bool,
+    show_altitude: bool,
+) -> TrafficListRow {
+    let is_vfr = row.flight_rules == FlightRuleType::Vfr;
+    let edit_if = |cond: bool, cell: EditableListCell| cond.then_some(cell);
+    let (sid_text, sid_tone) = match row.sid_match {
+        SidMatch::Vfr => (SharedString::new_static("VFR"), ListCellTone::Muted),
+        SidMatch::Mismatch => (
+            match row.assigned_sid {
+                Some(sid) => SharedString::from(sid),
+                None => SharedString::new_static("---"),
+            },
+            ListCellTone::Coral,
+        ),
+        SidMatch::Valid | SidMatch::Unverified => match row.assigned_sid {
+            Some(sid) => (SharedString::from(sid), ListCellTone::Selected),
+            None => (SharedString::new_static("---"), ListCellTone::Muted),
+        },
+    };
+
+    let mut cells = Vec::with_capacity(if show_altitude { 12 } else { 11 });
+    cells.push(ListCell {
+        column: ListColumnId::Callsign,
+        text: row.callsign.into(),
+        tone: ListCellTone::ControlAccent,
+        bold: true,
+        edit: None,
+    });
+    cells.push(ListCell {
+        column: ListColumnId::Atyp,
+        text: row.aircraft_type.into(),
+        tone: ListCellTone::Primary,
+        bold: false,
+        edit: None,
+    });
+    cells.push(ListCell {
+        column: ListColumnId::Wake,
+        text: SharedString::new_static(row.wake.as_code()),
+        tone: wake_tone(row.wake),
+        bold: true,
+        edit: None,
+    });
+    cells.push(ListCell {
+        column: ListColumnId::FlightRules,
+        text: SharedString::new_static(flight_rule_code(row.flight_rules)),
+        tone: flight_rule_tone(row.flight_rules),
+        bold: true,
+        edit: None,
+    });
+    cells.push(ListCell {
+        column: ListColumnId::Ades,
+        text: row.ades.into(),
+        tone: ListCellTone::Primary,
+        bold: false,
+        edit: None,
+    });
+    cells.push(optional_cell(
+        ListColumnId::Runway,
+        row.assigned_runway,
+        "---",
+        ListCellTone::Selected,
+        edit_if(!read_only, EditableListCell::Runway),
+    ));
+    cells.push(ListCell {
+        column: ListColumnId::Sid,
+        text: sid_text,
+        tone: sid_tone,
+        bold: true,
+        edit: edit_if(!read_only && !is_vfr, EditableListCell::Sid),
+    });
+    cells.push(optional_cell(
+        ListColumnId::Climb,
+        row.climb_label,
+        "---",
+        ListCellTone::Cyan,
+        edit_if(!read_only && !is_vfr, EditableListCell::Climb),
+    ));
+    cells.push(optional_cell(
+        ListColumnId::Squawk,
+        row.assigned_squawk,
+        "----",
+        ListCellTone::Amber,
+        edit_if(!read_only, EditableListCell::Squawk),
+    ));
+    cells.push(status_cell(
+        row.status,
+        edit_if(!read_only, EditableListCell::Status),
+    ));
+    cells.push(optional_cell(
+        ListColumnId::Remarks,
+        row.scratchpad,
+        "---",
+        ListCellTone::Primary,
+        edit_if(!read_only, EditableListCell::Remarks),
+    ));
+    if show_altitude {
+        cells.push(altitude_cell(row.altitude_label));
+    }
+
+    TrafficListRow {
+        aircraft_id: row.aircraft_id,
+        control_state: row.control_state,
+        selected: row.selected,
+        cells,
+    }
+}
+
+fn project_arrival_row(row: ArrivalRow, read_only: bool, show_altitude: bool) -> TrafficListRow {
+    let edit_if = |cell: EditableListCell| (!read_only).then_some(cell);
+    let mut cells = Vec::with_capacity(if show_altitude { 9 } else { 8 });
+    cells.push(ListCell {
+        column: ListColumnId::Callsign,
+        text: row.callsign.into(),
+        tone: ListCellTone::ControlAccent,
+        bold: true,
+        edit: None,
+    });
+    cells.push(ListCell {
+        column: ListColumnId::Atyp,
+        text: row.aircraft_type.into(),
+        tone: ListCellTone::Primary,
+        bold: false,
+        edit: None,
+    });
+    cells.push(ListCell {
+        column: ListColumnId::Wake,
+        text: SharedString::new_static(row.wake.as_code()),
+        tone: wake_tone(row.wake),
+        bold: true,
+        edit: None,
+    });
+    cells.push(ListCell {
+        column: ListColumnId::FlightRules,
+        text: SharedString::new_static(flight_rule_code(row.flight_rules)),
+        tone: flight_rule_tone(row.flight_rules),
+        bold: true,
+        edit: None,
+    });
+    cells.push(optional_cell(
+        ListColumnId::Runway,
+        row.assigned_runway,
+        "---",
+        ListCellTone::Selected,
+        edit_if(EditableListCell::Runway),
+    ));
+    cells.push(optional_cell(
+        ListColumnId::Squawk,
+        row.assigned_squawk,
+        "----",
+        ListCellTone::Amber,
+        edit_if(EditableListCell::Squawk),
+    ));
+    cells.push(status_cell(row.status, edit_if(EditableListCell::Status)));
+    cells.push(optional_cell(
+        ListColumnId::Remarks,
+        row.scratchpad,
+        "---",
+        ListCellTone::Primary,
+        edit_if(EditableListCell::Remarks),
+    ));
+    if show_altitude {
+        cells.push(altitude_cell(row.altitude_label));
+    }
+
+    TrafficListRow {
+        aircraft_id: row.aircraft_id,
+        control_state: row.control_state,
+        selected: row.selected,
+        cells,
+    }
+}
+
 /// Projects the corner Departures & Arrivals overlays (returning `None` when both are closed).
 #[must_use]
 pub(crate) fn traffic_lists_overlay_props(
@@ -528,36 +977,94 @@ pub(crate) fn traffic_lists_overlay_props(
     read_only: bool,
     show_altitude: bool,
     edit_hint: Option<(TrafficListKind, SharedString)>,
-    active_editor: Option<CellEditorProps>,
+    mut active_editor: Option<CellEditorProps>,
 ) -> Option<TrafficListsOverlayProps> {
     if !lists_state.departures.open && !lists_state.arrivals.open {
         return None;
     }
-    let departures = lists_state.departures.open.then_some(DepartureListProps {
-        total_count: projection.total_departures,
-        collapsed: lists_state.departures.collapsed,
-        filter: lists_state.departures.filter,
-        show_altitude,
-        rows: projection.departures,
+
+    let hint = (!read_only).then_some(edit_hint).flatten();
+
+    let departures = lists_state.departures.open.then(|| {
+        let columns = departure_columns(show_altitude);
+        let editor = (!lists_state.departures.collapsed)
+            .then(|| {
+                active_editor
+                    .take_if(|editor| editor.list == TrafficListKind::Departures)
+                    .map(|editor| ActiveListCellEditor {
+                        left_offset_px: editor_left_offset_px(&columns, editor.cell),
+                        editor,
+                    })
+            })
+            .flatten();
+        let rows = if lists_state.departures.collapsed {
+            Vec::new()
+        } else {
+            projection
+                .departures
+                .into_iter()
+                .map(|row| project_departure_row(row, read_only, show_altitude))
+                .collect()
+        };
+        TrafficListPanelProps {
+            kind: TrafficListKind::Departures,
+            title: format!("DEPARTURES · {airport_icao} ({})", projection.total_departures).into(),
+            collapsed: lists_state.departures.collapsed,
+            filter: lists_state.departures.filter,
+            columns,
+            rows,
+            empty_label: "No departures",
+            max_rows_height_px: 240,
+            edit_hint: hint
+                .as_ref()
+                .filter(|(kind, _)| *kind == TrafficListKind::Departures)
+                .map(|(_, text)| text.clone()),
+            active_editor: editor,
+        }
     });
-    let arrivals = lists_state.arrivals.open.then_some(ArrivalListProps {
-        total_count: projection.total_arrivals,
-        collapsed: lists_state.arrivals.collapsed,
-        filter: lists_state.arrivals.filter,
-        show_altitude,
-        rows: projection.arrivals,
+
+    let arrivals = lists_state.arrivals.open.then(|| {
+        let columns = arrival_columns(show_altitude);
+        let editor = (!lists_state.arrivals.collapsed)
+            .then(|| {
+                active_editor
+                    .take_if(|editor| editor.list == TrafficListKind::Arrivals)
+                    .map(|editor| ActiveListCellEditor {
+                        left_offset_px: editor_left_offset_px(&columns, editor.cell),
+                        editor,
+                    })
+            })
+            .flatten();
+        let rows = if lists_state.arrivals.collapsed {
+            Vec::new()
+        } else {
+            projection
+                .arrivals
+                .into_iter()
+                .map(|row| project_arrival_row(row, read_only, show_altitude))
+                .collect()
+        };
+        TrafficListPanelProps {
+            kind: TrafficListKind::Arrivals,
+            title: format!("ARRIVALS · {airport_icao} ({})", projection.total_arrivals).into(),
+            collapsed: lists_state.arrivals.collapsed,
+            filter: lists_state.arrivals.filter,
+            columns,
+            rows,
+            empty_label: "No arrivals",
+            max_rows_height_px: 180,
+            edit_hint: hint
+                .as_ref()
+                .filter(|(kind, _)| *kind == TrafficListKind::Arrivals)
+                .map(|(_, text)| text.clone()),
+            active_editor: editor,
+        }
     });
-    let active_editor = active_editor.filter(|editor| match editor.list {
-        TrafficListKind::Departures => departures.as_ref().is_some_and(|list| !list.collapsed),
-        TrafficListKind::Arrivals => arrivals.as_ref().is_some_and(|list| !list.collapsed),
-    });
+
     Some(TrafficListsOverlayProps {
-        airport_icao: airport_icao.to_owned().into(),
         read_only,
-        edit_hint: (!read_only).then_some(edit_hint).flatten(),
         departures,
         arrivals,
-        active_editor,
     })
 }
 
@@ -1128,5 +1635,124 @@ mod tests {
         let ga_lists = query_one(&[ga]);
         assert_eq!(ga_lists.arrivals.len(), 1);
         assert_eq!(ga_lists.arrivals[0].altitude_label.as_deref(), Some("009+"));
+    }
+
+    #[test]
+    fn build_lists_skips_rows_for_closed_lists_while_preserving_counts() {
+        let sector = test_sector_with_sids();
+        let airport = &sector.airports[0];
+        let aircraft = [
+            make_aircraft("ac_1", "DEP1", GroundState::TaxiOut, "ZZAA", "EGLL", 50.0, 10.0),
+            make_aircraft("ac_2", "ARR1", GroundState::Arrived, "EGLL", "ZZAA", 50.0, 10.0),
+        ];
+
+        let closed = build_lists(&ListQuery {
+            required_airport: Some("ZZAA"),
+            include_departures: false,
+            include_arrivals: false,
+            ..ListQuery::new(airport, &aircraft, AircraftVisibilityPolicy::surface())
+        });
+        assert_eq!(closed.total_departures, 1);
+        assert_eq!(closed.total_arrivals, 1);
+        assert!(closed.departures.is_empty());
+        assert!(closed.arrivals.is_empty());
+
+        let dep_only = build_lists(&ListQuery {
+            required_airport: Some("ZZAA"),
+            include_departures: true,
+            include_arrivals: false,
+            ..ListQuery::new(airport, &aircraft, AircraftVisibilityPolicy::surface())
+        });
+        assert_eq!(dep_only.total_departures, 1);
+        assert_eq!(dep_only.total_arrivals, 1);
+        assert_eq!(dep_only.departures.len(), 1);
+        assert!(dep_only.arrivals.is_empty());
+    }
+
+    #[test]
+    fn overlay_props_project_vfr_editability_placeholders_and_editor_offsets() {
+        use super::{
+            traffic_lists_overlay_props, EditableListCell, ListCellTone, ListColumnId,
+            ListPanelState, TrafficListKind, TrafficListsState,
+        };
+        use crate::core::student::marks::{CellEditorBodyProps, CellEditorProps};
+
+        let sector = test_sector_with_sids();
+        let airport = &sector.airports[0];
+
+        let mut vfr = make_aircraft("ac_vfr", "VFR1", GroundState::New, "ZZAA", "EDDF", 50.0, 10.0);
+        vfr.flight_plan.flight_rules = FlightRuleType::Vfr;
+
+        let mut ifr = make_aircraft("ac_ifr", "IFR1", GroundState::Cleared, "ZZAA", "EGLL", 50.0, 10.0);
+        ifr.student.assigned_runway = Some("18L".into());
+        ifr.student.assigned_sid = Some("BASO1R".into());
+
+        let projection = build_lists(&ListQuery {
+            required_airport: Some("ZZAA"),
+            ..ListQuery::new(airport, &[vfr, ifr], AircraftVisibilityPolicy::surface())
+        });
+        let lists_state = TrafficListsState {
+            departures: ListPanelState {
+                open: true,
+                collapsed: false,
+                filter: ListFilter::All,
+            },
+            arrivals: ListPanelState::default(),
+        };
+        let editor = CellEditorProps {
+            list: TrafficListKind::Departures,
+            aircraft_id: AircraftId::new("ac_ifr"),
+            cell: EditableListCell::Sid,
+            callsign: "IFR1".into(),
+            title: "SID",
+            body: CellEditorBodyProps::Options {
+                options: Vec::new(),
+                empty_notice: None,
+            },
+        };
+
+        let overlay = traffic_lists_overlay_props(
+            "ZZAA",
+            &lists_state,
+            projection,
+            false,
+            true,
+            None,
+            Some(editor),
+        )
+        .unwrap();
+        let dep = overlay.departures.unwrap();
+        assert_eq!(dep.columns.last().copied(), Some(ListColumnId::Altitude));
+        assert!(dep.active_editor.unwrap().left_offset_px > 0);
+
+        let vfr_row = &dep.rows[0];
+        let vfr_sid = vfr_row
+            .cells
+            .iter()
+            .find(|c| c.column == ListColumnId::Sid)
+            .unwrap();
+        let vfr_clmb = vfr_row
+            .cells
+            .iter()
+            .find(|c| c.column == ListColumnId::Climb)
+            .unwrap();
+        let vfr_alt = vfr_row
+            .cells
+            .iter()
+            .find(|c| c.column == ListColumnId::Altitude)
+            .unwrap();
+        assert_eq!(vfr_sid.text.as_ref(), "VFR");
+        assert_eq!(vfr_sid.edit, None);
+        assert_eq!(vfr_clmb.edit, None);
+        assert_eq!(vfr_alt.text.as_ref(), "GND");
+
+        let ifr_row = &dep.rows[1];
+        let ifr_sid = ifr_row
+            .cells
+            .iter()
+            .find(|c| c.column == ListColumnId::Sid)
+            .unwrap();
+        assert_eq!(ifr_sid.tone, ListCellTone::Coral);
+        assert_eq!(ifr_sid.edit, Some(EditableListCell::Sid));
     }
 }

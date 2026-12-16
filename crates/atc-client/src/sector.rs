@@ -9,6 +9,7 @@ use atc_shared::{
     runway::RunwayCatalog, sector::SectorIdentity, session::AtcPosition, GroundAnchor,
     TrafficPatternDefinition, VfrReportingPoint,
 };
+use gpui::SharedString;
 use thiserror::Error;
 
 mod airspace;
@@ -22,8 +23,10 @@ mod procedures;
 mod projection;
 mod runways;
 
+pub use airspace::{is_ctr_boundary, Zone};
 pub use anchors::{Anchor, AnchorFileError};
 pub use load::load;
+pub use projection::AirportProjection;
 
 #[derive(Debug, Error)]
 pub enum ScenarioResolveError {
@@ -55,7 +58,7 @@ pub struct AirspaceBoundary {
 /// A VFR reporting point from the airport's `<icao>.vfi` file.
 #[derive(Debug, PartialEq)]
 pub struct VfrPoint {
-    pub name: String,
+    pub name: SharedString,
     pub lat_deg: f64,
     pub lon_deg: f64,
     /// East and north offsets in metres, relative to the airport origin.
@@ -125,11 +128,10 @@ impl Sector {
 #[derive(Debug)]
 pub struct Airport {
     pub id: String,
-    /// Projection reference `[lon_deg, lat_deg]` from the airport's first line segment.
-    pub origin_lon_lat: [f64; 2],
+    /// Local metric projection anchored at the airport's first linework vertex.
+    pub projection: AirportProjection,
     /// Aerodrome reference `[lon_deg, lat_deg]` at the center of the linework bounding box.
     pub reference_lon_lat: [f64; 2],
-    scale_x: f64,
     pub lines: Vec<Line>,
     pub fills: Vec<Fill>,
     pub labels: Vec<Label>,
@@ -138,6 +140,7 @@ pub struct Airport {
     pub runway_thresholds: Vec<RunwayThreshold>,
     pub sids: Vec<SidProcedure>,
     pub vfr_points: Vec<VfrPoint>,
+    pub ctr_zones: Vec<Zone>,
     pub anchors: Result<Vec<Anchor>, AnchorFileError>,
     pub runway_catalog: RunwayCatalog,
     pub traffic_patterns: Vec<TrafficPatternDefinition>,
@@ -172,7 +175,7 @@ impl Airport {
         self.vfr_points
             .iter()
             .map(|point| VfrReportingPoint {
-                name: point.name.clone(),
+                name: point.name.to_string(),
                 lat_deg: point.lat_deg,
                 lon_deg: point.lon_deg,
                 altitude_ft: point.altitude_ft,
@@ -182,7 +185,7 @@ impl Airport {
 
     #[must_use]
     pub fn project_geo(&self, lat_deg: f64, lon_deg: f64) -> [f64; 2] {
-        projection::project_position(self.origin_lon_lat, self.scale_x, [lon_deg, lat_deg])
+        self.projection.project_lat_lon(lat_deg, lon_deg)
     }
 
     /// Aerodrome reference `[lon_deg, lat_deg]` matching the server's anchor centroid when an
@@ -261,6 +264,10 @@ pub struct RunwayEnd {
 #[derive(Debug, Clone, PartialEq)]
 pub struct RunwayThreshold {
     pub runway: String,
+    pub lat_deg: f64,
+    pub lon_deg: f64,
+    pub reciprocal_lat_deg: f64,
+    pub reciprocal_lon_deg: f64,
     /// East and north offsets in metres of this runway end's threshold.
     pub position: [f64; 2],
     /// East and north offsets in metres of the reciprocal runway end's threshold.
@@ -276,7 +283,7 @@ pub struct SidProcedure {
 
 #[derive(Debug, PartialEq)]
 pub struct Label {
-    pub text: String,
+    pub text: SharedString,
     /// East and north offsets in metres, relative to the airport origin.
     pub position: [f64; 2],
     pub kind: LabelKind,
@@ -390,7 +397,7 @@ mod tests {
         let sector = load(&manifest).unwrap();
         let airport = &sector.airports[0];
 
-        assert_eq!(airport.origin_lon_lat, [-71.0, -33.0]);
+        assert_eq!(airport.projection.origin_lon_lat, [-71.0, -33.0]);
         assert_eq!(airport.project_geo(-33.0, -71.0), airport.lines[0].start);
         assert_eq!(airport.project_geo(-32.999, -71.0), airport.lines[0].end);
         assert_eq!(
@@ -650,7 +657,7 @@ mod tests {
         let labels: Vec<_> = airport
             .labels
             .iter()
-            .map(|label| (label.text.as_str(), label.kind, label.position))
+            .map(|label| (label.text.as_ref(), label.kind, label.position))
             .collect();
         let line = &airport.lines[0];
         assert_eq!(labels.len(), 7);

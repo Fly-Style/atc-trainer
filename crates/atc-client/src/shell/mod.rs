@@ -4,7 +4,7 @@ use gpui::{
 };
 use std::path::PathBuf;
 
-use crate::core::workspace::{WorkspaceConfig, WorkspaceIntent};
+use crate::core::workspace::{RuntimeEvent, WorkspaceConfig};
 use controller::WorkspaceController;
 
 mod controller;
@@ -75,7 +75,7 @@ pub fn run(
                     let mut controller = WorkspaceController::new(config, http_runtime, window, cx);
                     if let Some(path) = path {
                         controller.dispatch(
-                            WorkspaceIntent::StartSectorLoad(path),
+                            RuntimeEvent::StartSectorLoad(path),
                             Some(window),
                             cx,
                         );

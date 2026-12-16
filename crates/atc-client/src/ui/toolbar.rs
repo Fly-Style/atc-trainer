@@ -1,4 +1,4 @@
-use gpui::{deferred, div, prelude::*, px, rgb, Entity, FontWeight, MouseButton, SharedString};
+use gpui::{deferred, div, prelude::*, px, rgb, Entity, FontWeight, SharedString};
 
 use crate::core::{
     flight_plan::FlightPlanButtonProps,
@@ -11,9 +11,9 @@ use crate::core::{
     },
     student::runways::{RunwayButtonProps, RunwayPickerProps},
     view_model::{
-        HostBannerProps, RoleBadgeProps, RoleBadgeTone, ScenarioBarProps, StudentBannerProps,
-        ToolbarProps,
+        HostBannerProps, RoleBadgeProps, ScenarioBarProps, StudentBannerProps, ToolbarProps,
     },
+    workspace::{AtcNeighborsIntent, ListIntent, UserIntent},
 };
 
 use super::{
@@ -23,9 +23,10 @@ use super::{
     text_input::TextInput,
     theme::{
         toolbar_button, AIRCRAFT_SELECTED, ANCHOR_MAIN, BORDER, BUTTON_BG, BUTTON_HOVER,
-        CTR_BOUNDARY, HINT_AMBER_BG, LIST_ROW_HOVER, MUTED, PANEL, PATTERN_CIRCUIT, PILL_CYAN_BG,
-        ROUTE_AMBER, SELECTED, TEXT, VFR_POINT,
+        CTR_BOUNDARY, LIST_ROW_HOVER, MUTED, PANEL, PATTERN_CIRCUIT, PILL_CYAN_BG, SELECTED, TEXT,
+        VFR_POINT,
     },
+    widgets::{badge, overlay_shell},
     UiDispatcher, UiEvent,
 };
 
@@ -49,7 +50,7 @@ pub(super) fn render_toolbar(
                 toolbar_button("open-sector", "Open Sector…")
                     .when(!enabled, |button| button.text_color(rgb(MUTED)))
                     .when(enabled, |button| {
-                        button.on_click(dispatch.callback(UiEvent::OpenSector))
+                        button.on_click(dispatch.intent_callback(UserIntent::OpenSectorRequested))
                     }),
             )
         })
@@ -127,14 +128,14 @@ pub(super) fn render_toolbar(
                 toolbar_button("host-session", host.label)
                     .when(!host.enabled, |button| button.text_color(rgb(MUTED)))
                     .when(host.enabled, |button| {
-                        button.on_click(dispatch.callback(UiEvent::HostSession))
+                        button.on_click(dispatch.intent_callback(UserIntent::HostSessionRequested))
                     }),
             )
         })
         .when(props.join, |bar| {
             bar.child(
                 toolbar_button("join-student", "Join as Student")
-                    .on_click(dispatch.callback(UiEvent::ShowJoinForm)),
+                    .on_click(dispatch.intent_callback(UserIntent::ShowJoinForm)),
             )
         })
 }
@@ -159,7 +160,7 @@ pub(super) fn render_scenario_bar(
         .gap_3()
         .child(
             toolbar_button("load-scenario", "Load Scenario…").when(props.enabled, |button| {
-                button.on_click(dispatch.callback(UiEvent::LoadScenario))
+                button.on_click(dispatch.intent_callback(UserIntent::LoadScenarioRequested))
             }),
         )
         .when_some(props.summary.as_ref(), |row, summary| {
@@ -167,7 +168,7 @@ pub(super) fn render_scenario_bar(
                 .when(props.enabled, |row| {
                     row.child(
                         toolbar_button("clear-scenario", "Clear Scenario")
-                            .on_click(dispatch.callback(UiEvent::ClearScenario)),
+                            .on_click(dispatch.intent_callback(UserIntent::ClearScenario)),
                     )
                 })
         })
@@ -195,13 +196,13 @@ pub(super) fn render_host_banner(
                 .child(div().child(props.address.clone()))
                 .child(
                     toolbar_button("copy-address", "Copy Address")
-                        .on_click(dispatch.callback(UiEvent::CopyAddress)),
+                        .on_click(dispatch.intent_callback(UserIntent::CopyHostAddress)),
                 )
                 .child(div().text_color(rgb(MUTED)).child("Student join:"))
                 .child(div().child(props.join_string.clone()))
                 .child(
                     toolbar_button("copy-join", "Copy Join String")
-                        .on_click(dispatch.callback(UiEvent::CopyInvitation)),
+                        .on_click(dispatch.intent_callback(UserIntent::CopyHostJoinString)),
                 ),
         )
         .when_some(props.metar.as_ref(), |bar, metar| {
@@ -259,23 +260,8 @@ fn render_metar_strip(metar: &SharedString) -> impl IntoElement {
         )
 }
 
-fn render_role_badge(badge: &RoleBadgeProps) -> impl IntoElement {
-    let (bg, border, text) = match badge.tone {
-        RoleBadgeTone::Student => (SELECTED, AIRCRAFT_SELECTED, AIRCRAFT_SELECTED),
-        RoleBadgeTone::Instructor => (HINT_AMBER_BG, ROUTE_AMBER, ROUTE_AMBER),
-    };
-    div()
-        .flex_shrink_0()
-        .px_2()
-        .py(px(2.0))
-        .rounded_sm()
-        .border_1()
-        .bg(rgb(bg))
-        .border_color(rgb(border))
-        .text_xs()
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(text))
-        .child(badge.label)
+fn render_role_badge(props: &RoleBadgeProps) -> impl IntoElement {
+    badge(props.label, props.tone).px_2().py(px(2.0))
 }
 
 fn render_flight_plan_toggle_button(
@@ -301,7 +287,7 @@ fn render_flight_plan_toggle_button(
                 .text_color(rgb(TEXT))
                 .hover(|style| style.bg(rgb(BUTTON_HOVER)))
         })
-        .on_click(dispatch.callback(UiEvent::ToggleFlightPlan))
+        .on_click(dispatch.intent_callback(UserIntent::ToggleFlightPlan))
         .child("FPL")
 }
 
@@ -336,7 +322,7 @@ fn render_airspace_menu_control(
                 .hover(|style| style.bg(rgb(BUTTON_HOVER)).text_color(rgb(TEXT)))
         })
         .when(!button.open, |el| {
-            el.on_click(dispatch.callback(UiEvent::ToggleAirspaceMenu))
+            el.on_click(dispatch.intent_callback(UserIntent::ToggleAirspaceMenu))
         })
         .child(button.label.clone());
 
@@ -355,27 +341,17 @@ fn render_airspace_menu_popover(
     props: &AirspaceMenuPopoverProps,
     dispatch: &UiDispatcher,
 ) -> impl IntoElement {
-    div()
-        .id("airspace-layers-popover")
+    overlay_shell("airspace-layers-popover", AIRSPACE_MENU_WIDTH)
         .absolute()
         .top_full()
         .right_0()
         .mt_1()
-        .w(AIRSPACE_MENU_WIDTH)
-        .flex()
-        .flex_col()
-        .occlude()
-        .rounded_sm()
-        .border_1()
-        .border_color(rgb(BORDER))
-        .bg(rgb(PANEL))
         .shadow_md()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
         .on_mouse_down_out({
             let dispatch = dispatch.clone();
-            move |_, window, cx| dispatch.emit(UiEvent::DismissAirspaceMenu, window, cx)
+            move |_, window, cx| {
+                dispatch.emit_intent(UserIntent::DismissAirspaceMenu, window, cx)
+            }
         })
         .child(
             div()
@@ -408,7 +384,9 @@ fn render_airspace_menu_popover(
                         .py(px(6.0))
                         .cursor_pointer()
                         .hover(|style| style.bg(rgb(LIST_ROW_HOVER)))
-                        .on_click(dispatch.callback(UiEvent::ToggleAirspaceLayer(row.layer)))
+                        .on_click(
+                            dispatch.intent_callback(UserIntent::ToggleAirspaceLayer(row.layer)),
+                        )
                         .child(
                             div()
                                 .flex()
@@ -483,7 +461,7 @@ fn render_list_toggle_button(
                 .text_color(rgb(TEXT))
                 .hover(|style| style.bg(rgb(BUTTON_HOVER)))
         })
-        .on_click(dispatch.callback(UiEvent::ToggleTrafficList(button.kind)))
+        .on_click(dispatch.intent_callback(UserIntent::List(ListIntent::Toggle(button.kind))))
         .child(button.label.clone())
 }
 
@@ -517,7 +495,7 @@ fn render_runway_control(
                 .hover(|style| style.bg(rgb(BUTTON_HOVER)).text_color(rgb(TEXT)))
         })
         .when(!button.open, |el| {
-            el.on_click(dispatch.callback(UiEvent::ToggleRunwayPicker))
+            el.on_click(dispatch.intent_callback(UserIntent::ToggleRunwayPicker))
         })
         .child(button.label.clone());
 
@@ -562,7 +540,9 @@ fn render_atc_neighbors_control(
                 .hover(|style| style.bg(rgb(BUTTON_HOVER)).text_color(rgb(TEXT)))
         })
         .when(!button.open, |el| {
-            el.on_click(dispatch.callback(UiEvent::ToggleAtcNeighbors))
+            el.on_click(
+                dispatch.intent_callback(UserIntent::AtcNeighbors(AtcNeighborsIntent::Toggle)),
+            )
         })
         .child(button.label.clone());
 
@@ -602,6 +582,6 @@ fn render_transfers_toggle_button(
                 .text_color(rgb(TEXT))
                 .hover(|style| style.bg(rgb(BUTTON_HOVER)))
         })
-        .on_click(dispatch.callback(UiEvent::ToggleTransfersHud))
+        .on_click(dispatch.intent_callback(UserIntent::ToggleTransfersHud))
         .child(button.label.clone())
 }

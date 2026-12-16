@@ -3,21 +3,16 @@ use std::{
     rc::Rc,
 };
 
-use atc_shared::{
-    aircraft::StudentStatus,
-    ids::{AircraftId, AtcCallsign},
-};
 use gpui::{
     div, prelude::*, App, Bounds, ClickEvent, Entity, EntityId, MouseButton, Pixels, Point,
-    ScrollHandle, SharedString, Window,
+    ScrollHandle, Window,
 };
 
 use crate::core::{
-    instructor::{action::AircraftAction, menu::MenuAction, panel::ControlPanelAction},
-    lists::{ListFilter, TrafficListKind},
-    map::{airspace::AirspaceLayer, traffic::TrafficLayout},
-    student::{marks::EditableListCell, menu::StudentMenuAction, runways::RunwayUse},
+    instructor::{menu::MenuAction, panel::ControlPanelAction},
+    map::traffic::TrafficLayout,
     view_model::{ScreenViewModel, WorkspaceViewModel},
+    workspace::UserIntent,
 };
 
 mod join_screen;
@@ -28,22 +23,21 @@ mod status_bar;
 pub(crate) mod text_input;
 pub(crate) mod theme;
 mod toolbar;
+pub(crate) mod widgets;
 
 #[derive(Clone)]
 pub(crate) enum UiEvent {
-    OpenSector,
-    LoadScenario,
-    ClearScenario,
+    Intent(UserIntent),
     FitAirport,
-    SelectAirport(usize),
-    HostSession,
-    ShowJoinForm,
-    CloseJoinForm,
     SubmitJoin,
-    SelectLoginPosition(AtcCallsign),
-    ConfirmPositionLogin,
-    CopyAddress,
-    CopyInvitation,
+    SubmitAirborneInput,
+    SubmitListCellInput,
+    ControlPanelAction(ControlPanelAction),
+    ChooseAircraftMenuAction(MenuAction),
+    PushbackPopoverOutsideClick {
+        position: Point<Pixels>,
+        button: MouseButton,
+    },
     MapMouseDown {
         position: Point<Pixels>,
         button: MouseButton,
@@ -65,69 +59,6 @@ pub(crate) enum UiEvent {
     MapHoverChanged {
         hovered: bool,
     },
-    CancelPushback,
-    CancelLanding,
-    CancelVectoring,
-    SubmitAirborneInput,
-    ToggleRoutePicking,
-    UndoRouteAnchor,
-    ClearRoute,
-    CloseControlPanel,
-    ControlPanelAction(ControlPanelAction),
-    ToggleAtcNeighbors,
-    DismissAtcNeighbors,
-    ToggleEmulatedNeighbor(AtcCallsign),
-    ToggleTransfersHud,
-    CloseTransfersHud,
-    TransferHudAction {
-        aircraft_id: AircraftId,
-        action: AircraftAction,
-    },
-    DismissAircraftMenu,
-    ChooseAircraftMenuAction(MenuAction),
-    ChooseStudentMenuAction(StudentMenuAction),
-    ChoosePushbackHeading {
-        target_index: usize,
-        heading: u16,
-    },
-    PushbackPopoverOutsideClick {
-        position: Point<Pixels>,
-        button: MouseButton,
-    },
-    ToggleRunwayPicker,
-    DismissRunwayPicker,
-    ToggleActiveRunway {
-        runway: SharedString,
-        kind: RunwayUse,
-    },
-    ToggleTrafficList(TrafficListKind),
-    CloseTrafficList(TrafficListKind),
-    ToggleTrafficListCollapsed(TrafficListKind),
-    ToggleFlightPlan,
-    ToggleAirspaceMenu,
-    DismissAirspaceMenu,
-    ToggleAirspaceLayer(AirspaceLayer),
-    OpenFlightPlan,
-    CloseFlightPlan,
-    SetTrafficListFilter {
-        kind: TrafficListKind,
-        filter: ListFilter,
-    },
-    SelectListRow(AircraftId),
-    RightClickListRow {
-        aircraft_id: AircraftId,
-        position: Point<Pixels>,
-    },
-    OpenListCellEditor {
-        list: TrafficListKind,
-        aircraft_id: AircraftId,
-        cell: EditableListCell,
-    },
-    DismissListCellEditor,
-    ChooseListCellOption(Option<String>),
-    ChooseListStatusOption(StudentStatus),
-    SubmitListCellInput,
-    ClearListCellValue,
 }
 
 type UiCallback = dyn Fn(UiEvent, &mut Window, &mut App);
@@ -144,9 +75,20 @@ impl UiDispatcher {
         (self.0)(event, window, cx);
     }
 
+    pub(crate) fn emit_intent(&self, intent: UserIntent, window: &mut Window, cx: &mut App) {
+        (self.0)(UiEvent::Intent(intent), window, cx);
+    }
+
     fn callback(&self, event: UiEvent) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
         let dispatch = self.clone();
         move |_, window, cx| dispatch.emit(event.clone(), window, cx)
+    }
+
+    fn intent_callback(
+        &self,
+        intent: UserIntent,
+    ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+        self.callback(UiEvent::Intent(intent))
     }
 }
 
@@ -193,29 +135,29 @@ pub(crate) fn render_workspace(
                 widgets.atc_filter_input,
                 dispatch,
             ))
-                .children(
-                    props
-                        .scenario
-                        .as_ref()
-                        .map(|row| toolbar::render_scenario_bar(row, dispatch)),
-                )
-                .children(
-                    props
-                        .host
-                        .as_ref()
-                        .map(|row| toolbar::render_host_banner(row, dispatch)),
-                )
-                .children(props.student.as_ref().map(toolbar::render_student_banner))
-                .children(view.error.map(theme::error_banner))
-                .child(
-                    div()
-                        .flex()
-                        .flex_1()
-                        .min_h_0()
-                        .children(sidebar)
-                        .child(map::render_map_area(props, widgets, dispatch)),
-                )
-                .children(status)
+            .children(
+                props
+                    .scenario
+                    .as_ref()
+                    .map(|row| toolbar::render_scenario_bar(row, dispatch)),
+            )
+            .children(
+                props
+                    .host
+                    .as_ref()
+                    .map(|row| toolbar::render_host_banner(row, dispatch)),
+            )
+            .children(props.student.as_ref().map(toolbar::render_student_banner))
+            .children(view.error.map(theme::error_banner))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .children(sidebar)
+                    .child(map::render_map_area(props, widgets, dispatch)),
+            )
+            .children(status)
         }
     }
 }

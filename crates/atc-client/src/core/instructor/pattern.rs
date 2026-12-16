@@ -1191,10 +1191,10 @@ mod tests {
                 false,
             ),
         ] {
-            let item = build_render_items(None, &airport, &traffic, visibility)
+            let item = build_render_items(None, &airport, &traffic, visibility, 5_000)
                 .next()
                 .unwrap();
-            let label = item.label(false, 5_000);
+            let label = item.label(false);
             assert_eq!(
                 label.rows[1].text.ends_with(NO_LANDING_CLEARANCE_SUFFIX),
                 warned

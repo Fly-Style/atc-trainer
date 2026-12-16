@@ -1,18 +1,17 @@
 use crate::core::{
     instructor::menu::ContextMenuProps,
-    menu::{MenuRow, MenuTone, HEADER_HEIGHT, ROW_HEIGHT},
+    menu::{MenuRow, HEADER_HEIGHT, ROW_HEIGHT},
     student::menu::StudentMenuProps,
     view_model::AircraftMenuProps,
+    workspace::UserIntent,
 };
 use crate::ui::{
     text_input::TextInput,
-    theme::{
-        AIRCRAFT_SELECTED, ANCHOR_MAIN, BORDER, LIST_ROW_HOVER, MUTED, PANEL, ROUTE_AMBER,
-        SELECTED, TEXT, VECTOR_ORANGE,
-    },
+    theme::{BORDER, LIST_ROW_HOVER, MUTED, SELECTED},
+    widgets::{overlay_shell, tone_text_color},
     UiDispatcher, UiEvent,
 };
-use gpui::{div, prelude::*, px, rgb, Bounds, Entity, MouseButton, Pixels, SharedString};
+use gpui::{div, prelude::*, px, rgb, Bounds, Entity, Pixels, SharedString};
 
 use super::traffic_lists::render_cell_editor_body;
 
@@ -27,42 +26,23 @@ pub(crate) fn render_context_menu(
     }
 }
 
-const fn tone_color(tone: MenuTone) -> u32 {
-    match tone {
-        MenuTone::Normal => TEXT,
-        MenuTone::AccentGreen => AIRCRAFT_SELECTED,
-        MenuTone::AccentAmber => ROUTE_AMBER,
-        MenuTone::AccentOrange => VECTOR_ORANGE,
-        MenuTone::AccentCyan => ANCHOR_MAIN,
-        MenuTone::Muted => MUTED,
-    }
-}
-
 fn menu_shell(
     bounds: Bounds<Pixels>,
     header: SharedString,
     dispatch: &UiDispatcher,
 ) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id("aircraft-context-menu")
+    overlay_shell("aircraft-context-menu", bounds.size.width)
         .absolute()
         .top(bounds.origin.y)
         .left(bounds.origin.x)
-        .w(bounds.size.width)
         .max_h(bounds.size.height)
-        .occlude()
         .overflow_hidden()
         .overflow_y_scroll()
-        .rounded_sm()
-        .border_1()
-        .border_color(rgb(BORDER))
-        .bg(rgb(PANEL))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
         .on_mouse_down_out({
             let dispatch = dispatch.clone();
-            move |_, window, cx| dispatch.emit(UiEvent::DismissAircraftMenu, window, cx)
+            move |_, window, cx| {
+                dispatch.emit_intent(UserIntent::DismissAircraftMenu, window, cx)
+            }
         })
         .child(
             div()
@@ -101,7 +81,7 @@ fn render_menu_row<A: Clone>(
         })
         .when(!row.indented, |el| el.px_3())
         .text_sm()
-        .text_color(rgb(tone_color(row.tone)))
+        .text_color(rgb(tone_text_color(row.tone)))
         .child(div().truncate().child(row.label.clone()))
         .when_some(row.detail.as_ref(), |el, detail| {
             el.child(
@@ -149,7 +129,7 @@ fn render_student_menu(
             let row_el = render_menu_row(
                 ("student-menu-row", index),
                 row,
-                UiEvent::ChooseStudentMenuAction,
+                |action| UiEvent::Intent(UserIntent::ChooseStudentMenuAction(action)),
                 dispatch,
             );
             div()

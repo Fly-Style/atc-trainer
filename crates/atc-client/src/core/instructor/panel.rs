@@ -15,6 +15,7 @@ use crate::core::{
     flight_plan::format_type_and_wake,
     lists::format_climb_altitude,
     role::{ClientRole, InstructorInteraction, InteractionMode},
+    UiTone,
 };
 
 use super::{
@@ -22,7 +23,7 @@ use super::{
     context::OpsContext,
     ground::{
         self, ground_state_label, ground_state_tone, is_pushback_in_progress, motion_status,
-        GroundStateTone, MotionStatus,
+        MotionStatus,
     },
     pattern::{
         self, pattern_leg_compact_code, pattern_leg_short_label, pattern_maneuver_badge,
@@ -58,22 +59,13 @@ pub enum ControlPanelAction {
     SelectPatternViaLeg(PatternLeg),
 }
 
-/// Visual tone hint for a Tower runway button inside `AIRCRAFT CONTROL`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RunwayButtonTone {
-    Normal,
-    AcceptGreen,
-    ActiveCyan,
-    WarnAmber,
-}
-
-/// Single runway/pattern/vectoring command button inside `AIRCRAFT CONTROL`.
+/// Single action button inside `AIRCRAFT CONTROL`.
 #[derive(Debug, Clone, PartialEq)]
-pub struct RunwayActionButton {
+pub struct ActionButton {
     pub label: SharedString,
-    pub action: ControlPanelAction,
-    pub tone: RunwayButtonTone,
+    pub tone: UiTone,
     pub enabled: bool,
+    pub action: ControlPanelAction,
 }
 
 /// Compact contextual `RUNWAY` control section inside `AIRCRAFT CONTROL`.
@@ -81,8 +73,8 @@ pub struct RunwayActionButton {
 pub struct RunwayControlProps {
     pub header: SharedString,
     pub clearance_summary: Option<SharedString>,
-    pub buttons: Vec<RunwayActionButton>,
-    pub go_around: Option<RunwayActionButton>,
+    pub buttons: Vec<ActionButton>,
+    pub go_around: Option<ActionButton>,
     pub cue: Option<&'static str>,
 }
 
@@ -101,16 +93,16 @@ pub enum PatternControlBody {
         summary: SharedString,
         leg_label: &'static str,
         maneuver_badge: Option<&'static str>,
-        maneuvers: Vec<RunwayActionButton>,
-        depart_buttons: Vec<RunwayActionButton>,
+        maneuvers: Vec<ActionButton>,
+        depart_buttons: Vec<ActionButton>,
     },
     Join {
         runways: Vec<PatternSelectorPill>,
         directions: [PatternSelectorPill; 2],
-        leg_buttons: Vec<RunwayActionButton>,
+        leg_buttons: Vec<ActionButton>,
         cue: Option<&'static str>,
         via_legs: Vec<PatternSelectorPill>,
-        vfr_buttons: Vec<RunwayActionButton>,
+        vfr_buttons: Vec<ActionButton>,
     },
 }
 
@@ -119,14 +111,6 @@ pub enum PatternControlBody {
 pub struct PatternControlProps {
     pub header: SharedString,
     pub body: PatternControlBody,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct TerminalActionProps {
-    pub label: &'static str,
-    pub disabled_reason: Option<&'static str>,
-    pub action: ControlPanelAction,
-    pub enabled: bool,
 }
 
 /// Compact 3-line read-only summary of student marks displayed inside `AIRCRAFT CONTROL`.
@@ -138,28 +122,11 @@ pub struct StudentMarksProps {
     pub control_state: ControlVisualState,
 }
 
-/// Visual tone hint for a contextual transfer button inside `AIRCRAFT CONTROL`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TransferButtonTone {
-    AcceptGreen,
-    RejectCoral,
-    CancelAmber,
-    OfferCyan,
-}
-
-/// Single button inside the contextual `TRANSFER` bar of `AIRCRAFT CONTROL`.
-#[derive(Debug, Clone, PartialEq)]
-pub struct TransferActionButton {
-    pub label: SharedString,
-    pub action: ControlPanelAction,
-    pub tone: TransferButtonTone,
-}
-
 /// Single-row contextual `TRANSFER` action bar inside `AIRCRAFT CONTROL`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TransferActionBarProps {
     pub header: SharedString,
-    pub buttons: Vec<TransferActionButton>,
+    pub buttons: Vec<ActionButton>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -174,17 +141,18 @@ pub(crate) enum RouteSlotProps {
 #[derive(Debug, Clone, PartialEq)]
 pub struct AirborneControlProps {
     pub envelope_hint: SharedString,
-    pub vectoring_active: bool,
+    pub vector_button: ActionButton,
     pub heading_label: SharedString,
     pub turn_pills: [PatternSelectorPill; 3],
-    pub heading_steps: [RunwayActionButton; 2],
+    pub heading_steps: [ActionButton; 2],
     pub altitude_label: SharedString,
-    pub altitude_steps: [RunwayActionButton; 4],
+    pub altitude_steps: [ActionButton; 4],
     pub speed_label: SharedString,
-    pub speed_steps: [RunwayActionButton; 2],
-    pub can_resume_speed: bool,
-    pub orbit_buttons: [RunwayActionButton; 2],
+    pub speed_steps: [ActionButton; 2],
+    pub resume_speed_button: ActionButton,
+    pub orbit_buttons: [ActionButton; 2],
     pub active_editor: Option<AirborneEditField>,
+    pub active_editor_label: Option<&'static str>,
     pub edit_hint: Option<SharedString>,
 }
 
@@ -198,26 +166,27 @@ pub(crate) struct ControlPanelProps {
     pub airborne: Option<AirborneControlProps>,
     pub runway: Option<RunwayControlProps>,
     pub traffic_pattern: Option<PatternControlProps>,
-    pub terminal: Option<TerminalActionProps>,
+    pub move_button: ActionButton,
+    pub stop_button: ActionButton,
+    pub terminal: Option<ActionButton>,
+    pub terminal_disabled_reason: Option<&'static str>,
     pub student_marks: Option<StudentMarksProps>,
     pub transfer_bar: Option<TransferActionBarProps>,
     pub max_height: Option<Pixels>,
-    pub state_tone: GroundStateTone,
+    pub state_tone: UiTone,
     pub motion_status: MotionStatus,
-    pub can_move: bool,
-    pub can_stop: bool,
 }
 
 fn offer_button(
     label: impl Into<SharedString>,
-    tone: RunwayButtonTone,
+    tone: UiTone,
     offer: ActionOffer,
-) -> RunwayActionButton {
-    RunwayActionButton {
+) -> ActionButton {
+    ActionButton {
         label: label.into(),
-        action: ControlPanelAction::Run(offer.action),
         tone,
         enabled: offer.enabled,
+        action: ControlPanelAction::Run(offer.action),
     }
 }
 
@@ -239,13 +208,13 @@ fn runway_control_props(
         };
         let mut buttons = vec![offer_button(
             format!("Takeoff RWY {}", takeoff.runway),
-            RunwayButtonTone::AcceptGreen,
+            UiTone::Active,
             takeoff.takeoff,
         )];
         if let Some((dir, tp_offer)) = takeoff.takeoff_into_pattern {
             buttons.push(offer_button(
                 format!("Takeoff & TP ({})", dir.short_label()),
-                RunwayButtonTone::ActiveCyan,
+                UiTone::Info,
                 tp_offer,
             ));
         }
@@ -262,11 +231,7 @@ fn runway_control_props(
         return Some(RunwayControlProps {
             header: SharedString::new_static("RUNWAY · TAKEOFF"),
             clearance_summary,
-            buttons: vec![offer_button(
-                "Reject Takeoff",
-                RunwayButtonTone::WarnAmber,
-                reject,
-            )],
+            buttons: vec![offer_button("Reject Takeoff", UiTone::Warning, reject)],
             go_around: None,
             cue: None,
         });
@@ -275,7 +240,7 @@ fn runway_control_props(
     if let Some(landing) = runway_offers.landing {
         let go_around = runway_offers
             .go_around
-            .map(|offer| offer_button("Go Around", RunwayButtonTone::WarnAmber, offer));
+            .map(|offer| offer_button("Go Around", UiTone::Warning, offer));
 
         if let Some(runway) = landing.in_pattern_runway {
             let buttons = landing
@@ -283,15 +248,15 @@ fn runway_control_props(
                 .into_iter()
                 .map(|option| {
                     let tone = if option == LandingOption::FullStop && landing.can_land {
-                        RunwayButtonTone::ActiveCyan
+                        UiTone::Info
                     } else {
-                        RunwayButtonTone::Normal
+                        UiTone::Neutral
                     };
-                    RunwayActionButton {
+                    ActionButton {
                         label: SharedString::new_static(landing_option_short_label(option)),
-                        action: ControlPanelAction::Run(AircraftAction::PatternLand(option)),
                         tone,
                         enabled: landing.can_land,
+                        action: ControlPanelAction::Run(AircraftAction::PatternLand(option)),
                     }
                 })
                 .collect();
@@ -321,15 +286,15 @@ fn runway_control_props(
             .map(|option| {
                 let active = picking_option == Some(option);
                 let tone = if active {
-                    RunwayButtonTone::ActiveCyan
+                    UiTone::Info
                 } else {
-                    RunwayButtonTone::Normal
+                    UiTone::Neutral
                 };
-                RunwayActionButton {
+                ActionButton {
                     label: SharedString::new_static(landing_option_short_label(option)),
-                    action: ControlPanelAction::PickLanding(option),
                     tone,
                     enabled: landing.can_land,
+                    action: ControlPanelAction::PickLanding(option),
                 }
             })
             .collect();
@@ -365,27 +330,19 @@ fn runway_control_props(
 fn active_pattern_control_props(active: PatternActiveOffers) -> PatternControlProps {
     let mut maneuvers = Vec::with_capacity(4);
     if let Some((label, offer)) = active.resume {
-        maneuvers.push(offer_button(label, RunwayButtonTone::AcceptGreen, offer));
+        maneuvers.push(offer_button(label, UiTone::Active, offer));
     }
     if let Some(offer) = active.extend_upwind {
-        maneuvers.push(offer_button(
-            "Ext Upwind",
-            RunwayButtonTone::WarnAmber,
-            offer,
-        ));
+        maneuvers.push(offer_button("Ext Upwind", UiTone::Warning, offer));
     }
     if let Some(offer) = active.extend_downwind {
-        maneuvers.push(offer_button(
-            "Ext Downwind",
-            RunwayButtonTone::WarnAmber,
-            offer,
-        ));
+        maneuvers.push(offer_button("Ext Downwind", UiTone::Warning, offer));
     }
     let orbit_tone = |enabled| {
         if enabled {
-            RunwayButtonTone::Normal
+            UiTone::Neutral
         } else {
-            RunwayButtonTone::WarnAmber
+            UiTone::Warning
         }
     };
     maneuvers.push(offer_button(
@@ -404,18 +361,15 @@ fn active_pattern_control_props(active: PatternActiveOffers) -> PatternControlPr
         .into_iter()
         .map(|dep| {
             let (label, tone) = match dep.kind {
-                PatternDepartKind::CurrentHeading(hdg) => (
-                    SharedString::from(format!("HDG {hdg:03}°")),
-                    RunwayButtonTone::Normal,
-                ),
-                PatternDepartKind::CompassHeading(hdg) => (
-                    SharedString::from(format!("{hdg:03}°")),
-                    RunwayButtonTone::Normal,
-                ),
-                PatternDepartKind::VfrPoint(name) => (
-                    SharedString::from(format!("→ {name}")),
-                    RunwayButtonTone::ActiveCyan,
-                ),
+                PatternDepartKind::CurrentHeading(hdg) => {
+                    (SharedString::from(format!("HDG {hdg:03}°")), UiTone::Neutral)
+                }
+                PatternDepartKind::CompassHeading(hdg) => {
+                    (SharedString::from(format!("{hdg:03}°")), UiTone::Neutral)
+                }
+                PatternDepartKind::VfrPoint(name) => {
+                    (SharedString::from(format!("→ {name}")), UiTone::Info)
+                }
             };
             offer_button(label, tone, dep.offer)
         })
@@ -459,9 +413,9 @@ fn join_pattern_control_props(join: PatternJoinOffers) -> PatternControlProps {
     let mut leg_buttons = Vec::with_capacity(5);
     for direct in join.direct_legs {
         let tone = if direct.leg == PatternLeg::Downwind {
-            RunwayButtonTone::ActiveCyan
+            UiTone::Info
         } else {
-            RunwayButtonTone::Normal
+            UiTone::Neutral
         };
         leg_buttons.push(offer_button(
             pattern_leg_short_label(direct.leg),
@@ -471,7 +425,7 @@ fn join_pattern_control_props(join: PatternJoinOffers) -> PatternControlProps {
     }
     leg_buttons.push(offer_button(
         format!("Overhead {OVERHEAD_JOIN_HEIGHT_FT:.0} ft"),
-        RunwayButtonTone::Normal,
+        UiTone::Neutral,
         join.overhead,
     ));
 
@@ -486,7 +440,7 @@ fn join_pattern_control_props(join: PatternJoinOffers) -> PatternControlProps {
     let vfr_buttons = join
         .vfr_joins
         .into_iter()
-        .map(|(name, offer)| offer_button(format!("Via {name}"), RunwayButtonTone::Normal, offer))
+        .map(|(name, offer)| offer_button(format!("Via {name}"), UiTone::Neutral, offer))
         .collect();
 
     PatternControlProps {
@@ -512,19 +466,26 @@ fn pattern_control_props(
     pattern::join_offers(ctx, &interaction.pattern_join).map(join_pattern_control_props)
 }
 
-fn terminal_action_props(ground: &ground::GroundOffers) -> Option<TerminalActionProps> {
-    let offer = ground.terminal.as_ref()?;
+fn terminal_action_props(
+    ground: &ground::GroundOffers,
+) -> (Option<ActionButton>, Option<&'static str>) {
+    let Some(offer) = ground.terminal.as_ref() else {
+        return (None, None);
+    };
     let label = match offer.action {
         AircraftAction::MarkDepReady => "Mark Dep Ready",
         AircraftAction::Shutdown => "Shutdown",
-        _ => return None,
+        _ => return (None, None),
     };
-    Some(TerminalActionProps {
-        label,
-        disabled_reason: offer.reason,
-        action: ControlPanelAction::Run(offer.action.clone()),
-        enabled: offer.enabled,
-    })
+    (
+        Some(ActionButton {
+            label: SharedString::new_static(label),
+            tone: UiTone::Neutral,
+            enabled: offer.enabled,
+            action: ControlPanelAction::Run(offer.action.clone()),
+        }),
+        offer.reason,
+    )
 }
 
 fn route_slot(interaction: &InstructorInteraction, ctx: &OpsContext<'_>) -> RouteSlotProps {
@@ -684,14 +645,16 @@ pub fn transfer_action_bar_props(ctx: &OpsContext<'_>) -> Option<TransferActionB
         } => Some(TransferActionBarProps {
             header: format!("TRANSFER → {to_position}").into(),
             buttons: vec![
-                TransferActionButton {
+                ActionButton {
                     label: format!("Accept as {}", short_position_tag(to_position.as_str())).into(),
-                    tone: TransferButtonTone::AcceptGreen,
+                    tone: UiTone::Active,
+                    enabled: true,
                     action: ControlPanelAction::Run(accept.action),
                 },
-                TransferActionButton {
+                ActionButton {
                     label: SharedString::new_static("Reject"),
-                    tone: TransferButtonTone::RejectCoral,
+                    tone: UiTone::Danger,
+                    enabled: true,
                     action: ControlPanelAction::Run(reject.action),
                 },
             ],
@@ -701,27 +664,30 @@ pub fn transfer_action_bar_props(ctx: &OpsContext<'_>) -> Option<TransferActionB
             cancel,
         } => Some(TransferActionBarProps {
             header: format!("TRANSFER ← {from_position}").into(),
-            buttons: vec![TransferActionButton {
+            buttons: vec![ActionButton {
                 label: SharedString::new_static("Cancel Inbound"),
-                tone: TransferButtonTone::CancelAmber,
+                tone: UiTone::Warning,
+                enabled: true,
                 action: ControlPanelAction::Run(cancel.action),
             }],
         }),
         TransferOffers::Initiate { neighbors } => {
             let buttons = match neighbors.as_slice() {
                 [] => return None,
-                [single] => vec![TransferActionButton {
+                [single] => vec![ActionButton {
                     label: format!("Transfer as {}", short_position_tag(single.as_str())).into(),
-                    tone: TransferButtonTone::OfferCyan,
+                    tone: UiTone::Info,
+                    enabled: true,
                     action: ControlPanelAction::Run(AircraftAction::InitiateInboundTransfer(
                         single.clone(),
                     )),
                 }],
                 many => many
                     .iter()
-                    .map(|neighbor| TransferActionButton {
+                    .map(|neighbor| ActionButton {
                         label: format!("← {}", short_position_tag(neighbor.as_str())).into(),
-                        tone: TransferButtonTone::OfferCyan,
+                        tone: UiTone::Info,
+                        enabled: true,
                         action: ControlPanelAction::Run(AircraftAction::InitiateInboundTransfer(
                             neighbor.clone(),
                         )),
@@ -778,11 +744,11 @@ fn airborne_control_props(
 
     let make_alt_step = |label: &'static str, delta: i32| {
         let next = (base_alt_ft + delta).clamp(0, max_alt);
-        RunwayActionButton {
+        ActionButton {
             label: SharedString::new_static(label),
-            action: ControlPanelAction::Run(AircraftAction::AssignAltitude(next)),
-            tone: RunwayButtonTone::Normal,
+            tone: UiTone::Neutral,
             enabled: next != base_alt_ft,
+            action: ControlPanelAction::Run(AircraftAction::AssignAltitude(next)),
         }
     };
     let make_spd_step = |label: &'static str, delta: i16| {
@@ -793,17 +759,38 @@ fn airborne_control_props(
             reason = "clamped into u16 operating envelope bounds"
         )]
         let next = raw.clamp(i32::from(min_kt), i32::from(max_kt)) as u16;
-        RunwayActionButton {
+        ActionButton {
             label: SharedString::new_static(label),
-            action: ControlPanelAction::Run(AircraftAction::AssignSpeed(Some(next))),
-            tone: RunwayButtonTone::Normal,
+            tone: UiTone::Neutral,
             enabled: next != base_spd_kt || targets.and_then(|t| t.speed_kt).is_none(),
+            action: ControlPanelAction::Run(AircraftAction::AssignSpeed(Some(next))),
         }
     };
+    let vectoring_active = interaction.vector_trigger().is_some();
+    let vector_button = ActionButton {
+        label: SharedString::new_static(if vectoring_active {
+            "Vectoring… ●"
+        } else {
+            "Vector (Ctrl)"
+        }),
+        tone: if vectoring_active {
+            UiTone::Orange
+        } else {
+            UiTone::Neutral
+        },
+        enabled: true,
+        action: ControlPanelAction::ToggleVectorHeading,
+    };
+    let active_editor = interaction.airborne_editor.as_ref().map(|e| e.field);
+    let active_editor_label = active_editor.map(|field| match field {
+        AirborneEditField::Heading => "HDG",
+        AirborneEditField::Altitude => "ALT",
+        AirborneEditField::Speed => "SPD",
+    });
 
     Some(AirborneControlProps {
         envelope_hint: format!("{min_kt}–{max_kt} kt").into(),
-        vectoring_active: interaction.vector_trigger().is_some(),
+        vector_button,
         heading_label,
         turn_pills: [
             PatternSelectorPill {
@@ -823,23 +810,23 @@ fn airborne_control_props(
             },
         ],
         heading_steps: [
-            RunwayActionButton {
+            ActionButton {
                 label: SharedString::new_static("-10°"),
+                tone: UiTone::Neutral,
+                enabled: true,
                 action: ControlPanelAction::Run(AircraftAction::AssignHeading {
                     heading_deg: step_aviation_heading(base_hdg, -10),
                     turn_direction: TurnDirection::Left,
                 }),
-                tone: RunwayButtonTone::Normal,
-                enabled: true,
             },
-            RunwayActionButton {
+            ActionButton {
                 label: SharedString::new_static("+10°"),
+                tone: UiTone::Neutral,
+                enabled: true,
                 action: ControlPanelAction::Run(AircraftAction::AssignHeading {
                     heading_deg: step_aviation_heading(base_hdg, 10),
                     turn_direction: TurnDirection::Right,
                 }),
-                tone: RunwayButtonTone::Normal,
-                enabled: true,
             },
         ],
         altitude_label,
@@ -851,20 +838,18 @@ fn airborne_control_props(
         ],
         speed_label,
         speed_steps: [make_spd_step("-10", -10), make_spd_step("+10", 10)],
-        can_resume_speed: targets.and_then(|t| t.speed_kt).is_some(),
+        resume_speed_button: ActionButton {
+            label: SharedString::new_static("Normal Spd"),
+            tone: UiTone::Info,
+            enabled: targets.and_then(|t| t.speed_kt).is_some(),
+            action: ControlPanelAction::Run(AircraftAction::AssignSpeed(None)),
+        },
         orbit_buttons: [
-            offer_button(
-                ORBIT_LEFT_LABEL,
-                RunwayButtonTone::Normal,
-                vec_offers.orbit_left,
-            ),
-            offer_button(
-                ORBIT_RIGHT_LABEL,
-                RunwayButtonTone::Normal,
-                vec_offers.orbit_right,
-            ),
+            offer_button(ORBIT_LEFT_LABEL, UiTone::Neutral, vec_offers.orbit_left),
+            offer_button(ORBIT_RIGHT_LABEL, UiTone::Neutral, vec_offers.orbit_right),
         ],
-        active_editor: interaction.airborne_editor.as_ref().map(|e| e.field),
+        active_editor,
+        active_editor_label,
         edit_hint: interaction
             .airborne_editor
             .as_ref()
@@ -886,6 +871,7 @@ pub(crate) fn control_panel_props(
     let ground_offers = ground::offers(physical);
     let vertical_margin = CONTROL_PANEL_INSET * 2.0;
     let max_height = (map.size.height > vertical_margin).then(|| map.size.height - vertical_margin);
+    let (terminal, terminal_disabled_reason) = terminal_action_props(&ground_offers);
 
     Some(ControlPanelProps {
         callsign: SharedString::new(aircraft.callsign.as_str()),
@@ -896,14 +882,25 @@ pub(crate) fn control_panel_props(
         airborne: airborne_control_props(&instructor.interaction, ctx),
         runway: runway_control_props(&instructor.interaction, ctx),
         traffic_pattern: pattern_control_props(&instructor.interaction, ctx),
-        terminal: terminal_action_props(&ground_offers),
+        move_button: ActionButton {
+            label: SharedString::new_static("Move"),
+            tone: UiTone::Neutral,
+            enabled: ground_offers.move_ground.is_some_and(|o| o.enabled),
+            action: ControlPanelAction::Run(AircraftAction::Move),
+        },
+        stop_button: ActionButton {
+            label: SharedString::new_static("Stop"),
+            tone: UiTone::Warning,
+            enabled: ground_offers.stop_ground.is_some_and(|o| o.enabled),
+            action: ControlPanelAction::Run(AircraftAction::Stop),
+        },
+        terminal,
+        terminal_disabled_reason,
         student_marks: ctx.in_session.then(|| student_marks_props(aircraft)),
         transfer_bar: transfer_action_bar_props(ctx),
         max_height,
         state_tone: ground_state_tone(physical.ground_state),
         motion_status: motion_status(physical),
-        can_move: ground_offers.move_ground.is_some_and(|o| o.enabled),
-        can_stop: ground_offers.stop_ground.is_some_and(|o| o.enabled),
     })
 }
 
@@ -929,8 +926,7 @@ mod tests {
     use gpui::{point, px, size, Bounds};
 
     use super::{
-        control_panel_props, ControlPanelAction, PatternControlBody, RouteSlotProps,
-        TerminalActionProps,
+        control_panel_props, ActionButton, ControlPanelAction, PatternControlBody, RouteSlotProps,
     };
     use crate::{
         core::{
@@ -946,7 +942,7 @@ mod tests {
                 InteractionMode, OpenMenu, PatternJoinDraft, StudentRoleState,
             },
             view_model::{ScreenViewModel, WorkspaceViewModel},
-            workspace::{WorkspaceConfig, WorkspaceEffect, WorkspaceIntent, WorkspaceState},
+            workspace::{RuntimeEvent, UserIntent, WorkspaceConfig, WorkspaceEffect, WorkspaceState},
         },
         sector::Anchor,
     };
@@ -1192,15 +1188,15 @@ mod tests {
                         .iter()
                         .any(|r| r.action.as_ref() == Some(&MenuAction::Run(act.clone())))
                 };
-                assert_eq!(panel.can_move, menu_has(&AircraftAction::Move));
-                assert_eq!(panel.can_stop, menu_has(&AircraftAction::Stop));
+                assert_eq!(panel.move_button.enabled, menu_has(&AircraftAction::Move));
+                assert_eq!(panel.stop_button.enabled, menu_has(&AircraftAction::Stop));
                 assert_eq!(
                     panel.terminal.as_ref().is_some_and(|t| t.enabled),
                     menu_has(&terminal_action)
                 );
                 assert!(matches!(
                     panel.terminal,
-                    Some(TerminalActionProps {
+                    Some(ActionButton {
                         action: ControlPanelAction::Run(ref act),
                         ..
                     }) if act == &terminal_action
@@ -1688,14 +1684,14 @@ mod tests {
             revision: 1,
         };
         let mut workspace = WorkspaceState::new(WorkspaceConfig::default());
-        workspace.apply(WorkspaceIntent::ServerEventReceived(Box::new(
+        workspace.apply(RuntimeEvent::ServerEventReceived(Box::new(
             ServerEvent::SessionState(Box::new(snapshot)),
         )));
-        workspace.apply(WorkspaceIntent::SelectAircraft(Some(
+        workspace.apply(UserIntent::SelectAircraft(Some(
             aircraft.aircraft_id.clone(),
         )));
 
-        let open = workspace.apply(WorkspaceIntent::ControlPanelAction(
+        let open = workspace.apply(UserIntent::ControlPanelAction(
             ControlPanelAction::OpenAirborneEditor(AirborneEditField::Heading),
         ));
         assert!(matches!(
@@ -1703,7 +1699,7 @@ mod tests {
             [WorkspaceEffect::OpenAirborneInput { .. }]
         ));
 
-        let step = workspace.apply(WorkspaceIntent::ControlPanelAction(
+        let step = workspace.apply(UserIntent::ControlPanelAction(
             ControlPanelAction::Run(AircraftAction::AssignHeading {
                 heading_deg: 100,
                 turn_direction: TurnDirection::Right,
@@ -1722,7 +1718,7 @@ mod tests {
                 )
         )));
 
-        workspace.apply(WorkspaceIntent::ServerEventReceived(Box::new(
+        workspace.apply(RuntimeEvent::ServerEventReceived(Box::new(
             ServerEvent::CommandRejected(CommandRejectedPayload {
                 correlation_id: "c1".into(),
                 code: "bad_request".into(),

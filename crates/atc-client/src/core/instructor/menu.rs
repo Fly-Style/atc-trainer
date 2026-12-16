@@ -7,7 +7,7 @@ use atc_shared::{
 use gpui::{px, Bounds, Pixels, SharedString};
 
 use crate::core::{
-    menu::{menu_bounds, neighbor_frequency, MenuRow, MenuTone},
+    menu::{menu_bounds, neighbor_frequency, MenuRow, UiTone},
     role::{InstructorInteraction, InstructorSubmenu, InteractionMode},
 };
 
@@ -67,10 +67,10 @@ fn direction_detail(direction: PatternDirection) -> SharedString {
 
 fn offer_row(
     label: impl Into<SharedString>,
-    tone: MenuTone,
+    tone: UiTone,
     offer: ActionOffer,
 ) -> MenuRow<MenuAction> {
-    let row_tone = if offer.enabled { tone } else { MenuTone::Muted };
+    let row_tone = if offer.enabled { tone } else { UiTone::Muted };
     MenuRow::item(
         label,
         row_tone,
@@ -94,7 +94,7 @@ fn push_takeoff_rows(
     rows.push(
         offer_row(
             format!("Takeoff (RWY {})", takeoff.runway),
-            MenuTone::AccentGreen,
+            UiTone::Active,
             takeoff.takeoff,
         )
         .with_detail(detail),
@@ -103,7 +103,7 @@ fn push_takeoff_rows(
         rows.push(
             offer_row(
                 format!("Takeoff & TP ({})", takeoff.runway),
-                MenuTone::AccentCyan,
+                UiTone::Info,
                 tp_offer,
             )
             .with_detail(Some(direction_detail(dir))),
@@ -116,9 +116,9 @@ fn push_landing_rows(rows: &mut Vec<MenuRow<MenuAction>>, landing: LandingOffers
     if landing.can_land {
         for (index, option) in landing.options.into_iter().enumerate() {
             let tone = if option == LandingOption::FullStop {
-                MenuTone::AccentCyan
+                UiTone::Info
             } else {
-                MenuTone::Normal
+                UiTone::Neutral
             };
             let (label, action) = match landing.in_pattern_runway.as_deref() {
                 Some(runway) => (
@@ -140,7 +140,7 @@ fn push_landing_rows(rows: &mut Vec<MenuRow<MenuAction>>, landing: LandingOffers
         }
     } else if let Some(reason) = landing.reason {
         rows.push(
-            MenuRow::item(SharedString::new_static(reason), MenuTone::Muted, None)
+            MenuRow::item(SharedString::new_static(reason), UiTone::Muted, None)
                 .with_section_break(section_break),
         );
     }
@@ -152,31 +152,31 @@ fn push_ground_rows(
     takeoff: Option<TakeoffOffers>,
 ) {
     if let Some(offer) = ground.clearance {
-        rows.push(offer_row("Clearance Received", MenuTone::Normal, offer));
+        rows.push(offer_row("Clearance Received", UiTone::Neutral, offer));
     }
     if ground.can_start_pushback {
         rows.push(MenuRow::item(
             "Pushback…",
-            MenuTone::Normal,
+            UiTone::Neutral,
             Some(MenuAction::Pushback {
                 with_startup: false,
             }),
         ));
         rows.push(MenuRow::item(
             "Pushback & Startup…",
-            MenuTone::Normal,
+            UiTone::Neutral,
             Some(MenuAction::Pushback { with_startup: true }),
         ));
     }
     if ground.pushback_in_progress {
         rows.push(MenuRow::item(
             "Pushback in progress…",
-            MenuTone::Muted,
+            UiTone::Muted,
             None,
         ));
     }
     if let Some(offer) = ground.approve_startup {
-        rows.push(offer_row("Startup Approved", MenuTone::Normal, offer));
+        rows.push(offer_row("Startup Approved", UiTone::Neutral, offer));
     }
     if ground.can_pick_route {
         let route_label = if ground.starting_taxi {
@@ -186,15 +186,15 @@ fn push_ground_rows(
         };
         rows.push(MenuRow::item(
             route_label,
-            MenuTone::Normal,
+            UiTone::Neutral,
             Some(MenuAction::PickRoute),
         ));
     }
     if let Some(offer) = ground.move_ground {
-        rows.push(offer_row("Move", MenuTone::Normal, offer));
+        rows.push(offer_row("Move", UiTone::Neutral, offer));
     }
     if let Some(offer) = ground.stop_ground {
-        rows.push(offer_row("Stop", MenuTone::Normal, offer));
+        rows.push(offer_row("Stop", UiTone::Neutral, offer));
     }
     if let Some(offer) = ground.terminal.filter(|offer| offer.enabled) {
         let label = match offer.action {
@@ -202,10 +202,10 @@ fn push_ground_rows(
             AircraftAction::Shutdown => "Shutdown",
             _ => "",
         };
-        rows.push(offer_row(label, MenuTone::Normal, offer));
+        rows.push(offer_row(label, UiTone::Neutral, offer));
     }
     if ground.landing_roll {
-        rows.push(MenuRow::item("Landing roll…", MenuTone::Muted, None));
+        rows.push(MenuRow::item("Landing roll…", UiTone::Muted, None));
     }
     if let Some(takeoff) = takeoff {
         push_takeoff_rows(rows, takeoff, false);
@@ -220,23 +220,23 @@ fn push_active_pattern_rows(
     depart_open: bool,
 ) {
     if let Some((label, offer)) = active.resume {
-        rows.push(offer_row(label, MenuTone::AccentGreen, offer));
+        rows.push(offer_row(label, UiTone::Active, offer));
     }
     if let Some(offer) = active.extend_upwind {
-        rows.push(offer_row("Ext Upwind", MenuTone::AccentAmber, offer));
+        rows.push(offer_row("Ext Upwind", UiTone::Warning, offer));
     }
     if let Some(offer) = active.extend_downwind {
-        rows.push(offer_row("Ext Downwind", MenuTone::AccentAmber, offer));
+        rows.push(offer_row("Ext Downwind", UiTone::Warning, offer));
     }
-    rows.push(offer_row("Orbit L", MenuTone::Normal, active.orbit_left));
-    rows.push(offer_row("Orbit R", MenuTone::Normal, active.orbit_right));
+    rows.push(offer_row("Orbit L", UiTone::Neutral, active.orbit_left));
+    rows.push(offer_row("Orbit R", UiTone::Neutral, active.orbit_right));
     rows.push(MenuRow::item(
         if depart_open {
             "Depart ▾"
         } else {
             "Depart ▸"
         },
-        MenuTone::Normal,
+        UiTone::Neutral,
         Some(MenuAction::ToggleSubmenu(InstructorSubmenu::Pattern)),
     ));
     if depart_open {
@@ -245,17 +245,17 @@ fn push_active_pattern_rows(
                 PatternDepartKind::CurrentHeading(hdg) => (
                     SharedString::from(format!("→ HDG {hdg:03}°")),
                     None,
-                    MenuTone::Normal,
+                    UiTone::Neutral,
                 ),
                 PatternDepartKind::CompassHeading(hdg) => (
                     SharedString::from(format!("→ {hdg:03}°")),
                     None,
-                    MenuTone::Normal,
+                    UiTone::Neutral,
                 ),
                 PatternDepartKind::VfrPoint(name) => (
                     SharedString::from(format!("→ {name}")),
                     Some(SharedString::new_static("VFR")),
-                    MenuTone::AccentCyan,
+                    UiTone::Info,
                 ),
             };
             rows.push(
@@ -270,7 +270,7 @@ fn push_active_pattern_rows(
     }
     if let Some(offer) = go_around {
         rows.push(
-            offer_row("Go Around", MenuTone::AccentAmber, offer)
+            offer_row("Go Around", UiTone::Warning, offer)
                 .with_detail(Some(SharedString::new_static("→ UPW"))),
         );
     }
@@ -285,7 +285,7 @@ fn push_vectoring_rows(
     rows.push(
         MenuRow::item(
             "Vector Heading…",
-            MenuTone::AccentOrange,
+            UiTone::Orange,
             Some(MenuAction::StartVectorHeading),
         )
         .with_detail(Some(SharedString::new_static("Ctrl"))),
@@ -303,7 +303,7 @@ fn push_vectoring_rows(
             } else {
                 "Altitude ▸"
             },
-            MenuTone::Normal,
+            UiTone::Neutral,
             Some(MenuAction::ToggleSubmenu(InstructorSubmenu::Airborne(
                 AirborneMenuSubmenu::Altitude,
             ))),
@@ -318,7 +318,7 @@ fn push_vectoring_rows(
             rows.push(
                 offer_row(
                     format_altitude_label(alt_ft, ctx.transition_altitude_ft),
-                    MenuTone::Normal,
+                    UiTone::Neutral,
                     offer,
                 )
                 .indented(),
@@ -334,7 +334,7 @@ fn push_vectoring_rows(
     rows.push(
         MenuRow::item(
             if spd_open { "Speed ▾" } else { "Speed ▸" },
-            MenuTone::Normal,
+            UiTone::Neutral,
             Some(MenuAction::ToggleSubmenu(InstructorSubmenu::Airborne(
                 AirborneMenuSubmenu::Speed,
             ))),
@@ -346,12 +346,12 @@ fn push_vectoring_rows(
             let AircraftAction::AssignSpeed(Some(spd_kt)) = offer.action else {
                 continue;
             };
-            rows.push(offer_row(format!("{spd_kt} kt"), MenuTone::Normal, offer).indented());
+            rows.push(offer_row(format!("{spd_kt} kt"), UiTone::Neutral, offer).indented());
         }
         rows.push(
             offer_row(
                 "Resume Normal",
-                MenuTone::AccentCyan,
+                UiTone::Info,
                 vec_offers.resume_normal_speed,
             )
             .indented(),
@@ -360,12 +360,12 @@ fn push_vectoring_rows(
 
     rows.push(offer_row(
         "Orbit L",
-        MenuTone::Normal,
+        UiTone::Neutral,
         vec_offers.orbit_left,
     ));
     rows.push(offer_row(
         "Orbit R",
-        MenuTone::Normal,
+        UiTone::Neutral,
         vec_offers.orbit_right,
     ));
 }
@@ -384,7 +384,7 @@ fn push_pattern_join_rows(
             } else {
                 "Join Pattern ▸"
             },
-            MenuTone::AccentCyan,
+            UiTone::Info,
             Some(MenuAction::ToggleSubmenu(InstructorSubmenu::Pattern)),
         )
         .with_detail(Some(format!("{runway} {dir}").into()))
@@ -395,7 +395,7 @@ fn push_pattern_join_rows(
     }
     for direct in join.direct_legs {
         let label = format!("→ {} ({runway} {dir})", pattern_leg_short_label(direct.leg));
-        let mut row = offer_row(label, MenuTone::Normal, direct.offer).indented();
+        let mut row = offer_row(label, UiTone::Neutral, direct.offer).indented();
         if row.action.is_none() {
             row.detail = Some(SharedString::new_static("Dead side"));
         }
@@ -404,7 +404,7 @@ fn push_pattern_join_rows(
     rows.push(
         offer_row(
             format!("→ Overhead ({runway} {dir})"),
-            MenuTone::Normal,
+            UiTone::Neutral,
             join.overhead,
         )
         .indented(),
@@ -414,7 +414,7 @@ fn push_pattern_join_rows(
         rows.push(
             offer_row(
                 format!("→ Via {name} ({via_code})"),
-                MenuTone::AccentCyan,
+                UiTone::Info,
                 offer,
             )
             .with_detail(Some(SharedString::new_static("VFR")))
@@ -443,13 +443,13 @@ fn operational_rows(
             if let Some(takeoff) = runway_offers.takeoff {
                 push_takeoff_rows(&mut rows, takeoff, true);
             } else if let Some(reject) = runway_offers.reject_takeoff {
-                rows.push(offer_row("Reject Takeoff", MenuTone::AccentAmber, reject));
+                rows.push(offer_row("Reject Takeoff", UiTone::Warning, reject));
             } else if runway_offers.landing_roll {
-                rows.push(MenuRow::item("Landing roll…", MenuTone::Muted, None));
+                rows.push(MenuRow::item("Landing roll…", UiTone::Muted, None));
             } else {
                 rows.push(MenuRow::item(
                     "Taxi to TORA for takeoff",
-                    MenuTone::Muted,
+                    UiTone::Muted,
                     None,
                 ));
             }
@@ -476,7 +476,7 @@ fn operational_rows(
                     push_landing_rows(&mut rows, landing);
                 }
                 if let Some(offer) = runway_offers.go_around {
-                    rows.push(offer_row("Go Around", MenuTone::AccentAmber, offer));
+                    rows.push(offer_row("Go Around", UiTone::Warning, offer));
                 }
                 if let Some(join) = pattern::join_offers(ctx, &interaction.pattern_join) {
                     push_pattern_join_rows(&mut rows, join, pattern_open);
@@ -486,7 +486,7 @@ fn operational_rows(
         Shutdown => {
             rows.push(MenuRow::item(
                 "No ground actions available",
-                MenuTone::Muted,
+                UiTone::Muted,
                 None,
             ));
         }
@@ -512,25 +512,25 @@ pub fn instructor_transfer_rows(
         } => vec![
             offer_row(
                 format!("Accept Transfer (→ {to_position})"),
-                MenuTone::AccentGreen,
+                UiTone::Active,
                 accept,
             ),
-            offer_row("Reject Transfer", MenuTone::Normal, reject),
+            offer_row("Reject Transfer", UiTone::Neutral, reject),
         ],
         TransferOffers::Inbound {
             from_position,
             cancel,
         } => vec![offer_row(
             format!("Cancel Inbound Transfer (← {from_position})"),
-            MenuTone::AccentAmber,
+            UiTone::Warning,
             cancel,
         )],
         TransferOffers::Initiate { neighbors } => match neighbors.as_slice() {
-            [] => vec![MenuRow::item("Transfer as ▸", MenuTone::Muted, None)
+            [] => vec![MenuRow::item("Transfer as ▸", UiTone::Muted, None)
                 .with_detail(Some(SharedString::new_static("No online neighbors")))],
             [single] => vec![MenuRow::item(
                 format!("Transfer as {single}"),
-                MenuTone::AccentAmber,
+                UiTone::Warning,
                 Some(MenuAction::Run(AircraftAction::InitiateInboundTransfer(
                     single.clone(),
                 ))),
@@ -545,7 +545,7 @@ pub fn instructor_transfer_rows(
                     } else {
                         "Transfer as ▸"
                     },
-                    MenuTone::AccentAmber,
+                    UiTone::Warning,
                     Some(MenuAction::ToggleSubmenu(InstructorSubmenu::Transfer)),
                 ));
                 if transfer_submenu_open {
@@ -553,7 +553,7 @@ pub fn instructor_transfer_rows(
                         rows.push(
                             MenuRow::item(
                                 format!("← {neighbor}"),
-                                MenuTone::Normal,
+                                UiTone::Neutral,
                                 Some(MenuAction::Run(AircraftAction::InitiateInboundTransfer(
                                     neighbor.clone(),
                                 ))),
@@ -595,7 +595,7 @@ pub(crate) fn context_menu_props(
     rows.push(
         MenuRow::item(
             "View Flight Plan",
-            MenuTone::Normal,
+            UiTone::Neutral,
             Some(MenuAction::ViewFlightPlan),
         )
         .with_section_break(has_flight_plan_break),
@@ -762,7 +762,7 @@ mod tests {
                 },
                 vectoring::{AirborneMenuSubmenu, VectorTrigger},
             },
-            menu::{popover_offset, MenuTone},
+            menu::{popover_offset, UiTone},
             role::{InstructorInteraction, InstructorSubmenu, InteractionMode, OpenMenu},
         },
         sector::Anchor,
@@ -1133,7 +1133,7 @@ mod tests {
             props.rows[0].detail.as_ref().map(AsRef::as_ref),
             Some("Ctrl")
         );
-        assert_eq!(props.rows[0].tone, MenuTone::AccentOrange);
+        assert_eq!(props.rows[0].tone, UiTone::Orange);
         assert_eq!(props.rows[0].action, Some(MenuAction::StartVectorHeading));
         assert!(props.rows.iter().any(|r| {
             r.action

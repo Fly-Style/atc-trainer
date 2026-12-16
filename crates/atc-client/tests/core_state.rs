@@ -14,7 +14,8 @@ use atc_client::{
         },
         workspace::{
             FileKind, HostStartedPayload, KeyCommand, Transition, WorkspaceConfig, WorkspaceEffect,
-            WorkspaceIntent, WorkspaceState,
+            AtcNeighborsIntent, ListIntent, PushbackIntent, RouteIntent, RuntimeEvent, UserIntent,
+            WorkspaceState,
         },
         ws_base_from_http, CachedSession,
     },
@@ -257,26 +258,26 @@ fn sector_with_anchors(invalid: bool) -> Sector {
 fn open_sector(workspace: &mut WorkspaceState, sector: Sector) -> Transition {
     assert!(matches!(
         workspace
-            .apply(WorkspaceIntent::StartSectorLoad("test.isc".into()))
+            .apply(RuntimeEvent::StartSectorLoad("test.isc".into()))
             .effects
             .as_slice(),
         [WorkspaceEffect::LoadSector { .. }]
     ));
-    workspace.apply(WorkspaceIntent::SectorLoaded {
+    workspace.apply(RuntimeEvent::SectorLoaded {
         file_name: "test.isc".into(),
         result: Ok(Box::new(sector)),
     })
 }
 
 fn load_scenario(workspace: &mut WorkspaceState) -> Transition {
-    workspace.apply(WorkspaceIntent::LoadScenarioRequested);
-    workspace.apply(WorkspaceIntent::FilePickerFinished {
+    workspace.apply(UserIntent::LoadScenarioRequested);
+    workspace.apply(RuntimeEvent::FilePickerFinished {
         kind: FileKind::Scenario,
         result: Ok(Some("test.toml".into())),
     });
     let mut aircraft = sample_aircraft("ac1", 0.0, 0.0);
     aircraft.physical.ground_state = GroundState::Cleared;
-    workspace.apply(WorkspaceIntent::ScenarioLoaded(Ok((
+    workspace.apply(RuntimeEvent::ScenarioLoaded(Ok((
         1,
         Box::new(ResolvedScenario {
             scenario_id: "test".into(),
@@ -298,8 +299,8 @@ fn hosting_uses_the_scenario_airport_and_rejects_a_broken_anchor_catalog() {
         let mut workspace = WorkspaceState::new(WorkspaceConfig::default());
         open_sector(&mut workspace, sector_with_anchors(invalid));
         load_scenario(&mut workspace);
-        workspace.apply(WorkspaceIntent::SelectAirport(0));
-        let transition = workspace.apply(WorkspaceIntent::HostSessionRequested);
+        workspace.apply(UserIntent::SelectAirport(0));
+        let transition = workspace.apply(UserIntent::HostSessionRequested);
         if invalid {
             assert!(transition.effects.is_empty());
             assert!(workspace
@@ -326,7 +327,7 @@ fn startup_auto_host_waits_for_the_sector() {
         ..Default::default()
     });
     assert!(workspace
-        .apply(WorkspaceIntent::HostSessionRequested)
+        .apply(UserIntent::HostSessionRequested)
         .effects
         .is_empty());
     let transition = open_sector(&mut workspace, sector_with_anchors(false));
@@ -344,35 +345,35 @@ fn admitted_student_can_replace_mismatched_sector_and_never_emit_trainer_actions
     let mut workspace = WorkspaceState::new(WorkspaceConfig::default());
     assert!(workspace.can_open());
     assert!(workspace
-        .apply(WorkspaceIntent::Key(KeyCommand::Enter, Bounds::default()))
+        .apply(UserIntent::Key(KeyCommand::Enter, Bounds::default()))
         .effects
         .is_empty());
-    workspace.apply(WorkspaceIntent::ShowJoinForm);
+    workspace.apply(UserIntent::ShowJoinForm);
     assert!(!workspace.can_open());
     assert!(matches!(
         workspace
-            .apply(WorkspaceIntent::Key(KeyCommand::Enter, Bounds::default()))
+            .apply(UserIntent::Key(KeyCommand::Enter, Bounds::default()))
             .effects
             .as_slice(),
         [WorkspaceEffect::SubmitJoinForm]
     ));
-    let invalid = workspace.apply(WorkspaceIntent::SubmitJoin {
+    let invalid = workspace.apply(UserIntent::SubmitJoin {
         address_result: Err("invalid"),
         raw_invitation: "invite".into(),
     });
     assert!(invalid.effects.is_empty());
     assert_eq!(workspace.error().map(AsRef::as_ref), Some("invalid"));
-    let join = workspace.apply(WorkspaceIntent::SubmitJoin {
+    let join = workspace.apply(UserIntent::SubmitJoin {
         address_result: Ok("http://localhost:3000".into()),
         raw_invitation: " invite ".into(),
     });
     assert!(
         matches!(join.effects.as_slice(), [WorkspaceEffect::JoinStudent { invitation, .. }] if invitation == "invite")
     );
-    workspace.apply(WorkspaceIntent::Key(KeyCommand::Escape, Bounds::default()));
+    workspace.apply(UserIntent::Key(KeyCommand::Escape, Bounds::default()));
     assert_eq!(workspace.pending_op(), Some(PendingOp::JoiningSession));
     let sector = sector_with_anchors(false);
-    let transition = workspace.apply(WorkspaceIntent::JoinCompleted {
+    let transition = workspace.apply(RuntimeEvent::JoinCompleted {
         address: "http://localhost:3000".into(),
         result: Ok(Box::new(JoinStudentResponse {
             student_token: StudentToken::new("token"),
@@ -401,27 +402,27 @@ fn admitted_student_can_replace_mismatched_sector_and_never_emit_trainer_actions
     assert!(!workspace.can_open());
     assert!(workspace.joined_student().is_some());
     for intent in [
-        WorkspaceIntent::SelectAircraft(Some(AircraftId::new("ac1"))),
-        WorkspaceIntent::OpenAircraftMenu {
+        UserIntent::SelectAircraft(Some(AircraftId::new("ac1"))),
+        UserIntent::OpenAircraftMenu {
             aircraft_id: Some(AircraftId::new("ac1")),
             anchor: point(px(0.), px(0.)),
         },
-        WorkspaceIntent::ChooseAircraftMenuAction(MenuAction::Run(AircraftAction::ApproveStartup)),
-        WorkspaceIntent::ClickPushbackMap {
+        UserIntent::ChooseAircraftMenuAction(MenuAction::Run(AircraftAction::ApproveStartup)),
+        UserIntent::Pushback(PushbackIntent::ClickMap {
             hit_anchor: Some(0),
-        },
-        WorkspaceIntent::ChoosePushbackHeading {
+        }),
+        UserIntent::Pushback(PushbackIntent::ChooseHeading {
             target_index: 0,
             heading: 90,
-        },
-        WorkspaceIntent::ToggleRoutePicking,
-        WorkspaceIntent::ClickRouteMap {
+        }),
+        UserIntent::Route(RouteIntent::TogglePicking),
+        UserIntent::Route(RouteIntent::ClickMap {
             hit_taxi_anchor: Some(0),
             hit_aircraft: None,
-        },
-        WorkspaceIntent::UndoRouteAnchor,
-        WorkspaceIntent::ClearRoute,
-        WorkspaceIntent::HostSessionRequested,
+        }),
+        UserIntent::Route(RouteIntent::UndoAnchor),
+        UserIntent::Route(RouteIntent::Clear),
+        UserIntent::HostSessionRequested,
     ] {
         let transition = workspace.apply(intent);
         assert!(!transition.changed);
@@ -439,7 +440,7 @@ fn workspace_handles_session_snapshots_and_command_rejections() {
     });
     assert!(
         workspace
-            .apply(WorkspaceIntent::ServerEventReceived(Box::new(rejection)))
+            .apply(RuntimeEvent::ServerEventReceived(Box::new(rejection)))
             .changed
     );
     assert_eq!(
@@ -451,19 +452,19 @@ fn workspace_handles_session_snapshots_and_command_rejections() {
     let mut snapshot = empty_snapshot();
     snapshot.airport_icao = Some("BBBB".into());
     snapshot.aircraft.push(sample_aircraft("ac1", 0.0, 0.0));
-    let transition = workspace.apply(WorkspaceIntent::ServerEventReceived(Box::new(
+    let transition = workspace.apply(RuntimeEvent::ServerEventReceived(Box::new(
         ServerEvent::SessionState(Box::new(snapshot.clone())),
     )));
     assert!(transition
         .effects
         .iter()
         .any(|effect| matches!(effect, WorkspaceEffect::ScrollAirportIntoView(1))));
-    workspace.apply(WorkspaceIntent::SelectAircraft(Some(AircraftId::new(
+    workspace.apply(UserIntent::SelectAircraft(Some(AircraftId::new(
         "ac1",
     ))));
     snapshot.aircraft.clear();
     snapshot.airport_icao = Some("MISSING".into());
-    workspace.apply(WorkspaceIntent::ServerEventReceived(Box::new(
+    workspace.apply(RuntimeEvent::ServerEventReceived(Box::new(
         ServerEvent::SessionState(Box::new(snapshot)),
     )));
     assert!(workspace
@@ -483,16 +484,16 @@ fn menu_refuses_a_stale_row_and_dispatches_a_current_command() {
     let mut snapshot = empty_snapshot();
     let mut entry = sample_aircraft("ac1", 0.0, 0.0);
     entry.physical.ground_state = GroundState::New;
-    let open = || WorkspaceIntent::OpenAircraftMenu {
+    let open = || UserIntent::OpenAircraftMenu {
         aircraft_id: Some(AircraftId::new("ac1")),
         anchor: point(px(0.), px(0.)),
     };
     snapshot.aircraft.push(entry.clone());
-    workspace.apply(WorkspaceIntent::ServerEventReceived(Box::new(
+    workspace.apply(RuntimeEvent::ServerEventReceived(Box::new(
         ServerEvent::SessionState(Box::new(snapshot)),
     )));
     let clearance = || {
-        WorkspaceIntent::ChooseAircraftMenuAction(MenuAction::Run(
+        UserIntent::ChooseAircraftMenuAction(MenuAction::Run(
             AircraftAction::ClearanceReceived,
         ))
     };
@@ -508,7 +509,7 @@ fn menu_refuses_a_stale_row_and_dispatches_a_current_command() {
     ));
     workspace.apply(open());
     entry.physical.ground_state = GroundState::Cleared;
-    workspace.apply(WorkspaceIntent::ServerEventReceived(Box::new(
+    workspace.apply(RuntimeEvent::ServerEventReceived(Box::new(
         ServerEvent::AircraftUpdated(Box::new(AircraftEventPayload { aircraft: entry })),
     )));
     let stale = workspace.apply(clearance());
@@ -529,7 +530,7 @@ fn route_picking_workflow_handles_live_edits_escape_and_state_transitions() {
     let mut snapshot = empty_snapshot();
     snapshot.airport_icao = Some("BBBB".into());
     snapshot.aircraft = vec![ac1.clone(), ac2];
-    workspace.apply(WorkspaceIntent::ServerEventReceived(Box::new(
+    workspace.apply(RuntimeEvent::ServerEventReceived(Box::new(
         ServerEvent::SessionState(Box::new(snapshot)),
     )));
 
@@ -544,18 +545,18 @@ fn route_picking_workflow_handles_live_edits_escape_and_state_transitions() {
     };
 
     // Select ac1 and toggle PickRoute via Route Box [+ Pick].
-    workspace.apply(WorkspaceIntent::SelectAircraft(Some(AircraftId::new("ac1"))));
-    assert!(workspace.apply(WorkspaceIntent::ToggleRoutePicking).changed);
+    workspace.apply(UserIntent::SelectAircraft(Some(AircraftId::new("ac1"))));
+    assert!(workspace.apply(UserIntent::Route(RouteIntent::TogglePicking)).changed);
     assert_eq!(
         interaction(&workspace),
         (InteractionMode::PickRoute, Some(AircraftId::new("ac1")))
     );
 
     // Click taxi anchor 0 -> emits SetGroundRoute(["PB-B"]).
-    let appended = workspace.apply(WorkspaceIntent::ClickRouteMap {
+    let appended = workspace.apply(UserIntent::Route(RouteIntent::ClickMap {
         hit_taxi_anchor: Some(0),
         hit_aircraft: None,
-    });
+    }));
     assert!(matches!(
         appended.effects.as_slice(),
         [WorkspaceEffect::SendTrainerCommand(command)]
@@ -569,10 +570,10 @@ fn route_picking_workflow_handles_live_edits_escape_and_state_transitions() {
     ));
 
     // Clicking empty space or non-taxi anchor while picking route is ignored cleanly.
-    let miss = workspace.apply(WorkspaceIntent::ClickRouteMap {
+    let miss = workspace.apply(UserIntent::Route(RouteIntent::ClickMap {
         hit_taxi_anchor: None,
         hit_aircraft: None,
-    });
+    }));
     assert!(!miss.changed && miss.effects.is_empty());
     assert_eq!(interaction(&workspace).0, InteractionMode::PickRoute);
 
@@ -582,14 +583,14 @@ fn route_picking_workflow_handles_live_edits_escape_and_state_transitions() {
     ac1.physical.movement_mode = MovementMode::Taxiing;
     ac1.physical.active_ground_route.push("PB-B".into());
     ac1.physical.active_ground_route.push("HOLD-A".into());
-    workspace.apply(WorkspaceIntent::ServerEventReceived(Box::new(
+    workspace.apply(RuntimeEvent::ServerEventReceived(Box::new(
         ServerEvent::AircraftUpdated(Box::new(AircraftEventPayload {
             aircraft: ac1.clone(),
         })),
     )));
     assert_eq!(interaction(&workspace).0, InteractionMode::PickRoute);
     assert!(matches!(
-        workspace.apply(WorkspaceIntent::UndoRouteAnchor).effects.as_slice(),
+        workspace.apply(UserIntent::Route(RouteIntent::UndoAnchor)).effects.as_slice(),
         [WorkspaceEffect::SendTrainerCommand(command)]
             if matches!(
                 command.as_ref(),
@@ -598,7 +599,7 @@ fn route_picking_workflow_handles_live_edits_escape_and_state_transitions() {
             )
     ));
     assert!(matches!(
-        workspace.apply(WorkspaceIntent::ClearRoute).effects.as_slice(),
+        workspace.apply(UserIntent::Route(RouteIntent::Clear)).effects.as_slice(),
         [WorkspaceEffect::SendTrainerCommand(command)]
             if matches!(command.as_ref(), TrainerCommand::SetGroundRoute { anchor_ids, .. } if anchor_ids.is_empty())
     ));
@@ -607,7 +608,7 @@ fn route_picking_workflow_handles_live_edits_escape_and_state_transitions() {
     ac1.physical.ground_state = GroundState::DepReady;
     ac1.physical.movement_mode = MovementMode::Holding;
     ac1.physical.active_ground_route.clear();
-    workspace.apply(WorkspaceIntent::ServerEventReceived(Box::new(
+    workspace.apply(RuntimeEvent::ServerEventReceived(Box::new(
         ServerEvent::AircraftUpdated(Box::new(AircraftEventPayload {
             aircraft: ac1.clone(),
         })),
@@ -619,12 +620,12 @@ fn route_picking_workflow_handles_live_edits_escape_and_state_transitions() {
 
     // Re-enter Startup + PickRoute; Esc exits PickRoute first, then deselects on second Esc.
     ac1.physical.ground_state = GroundState::Startup;
-    workspace.apply(WorkspaceIntent::ServerEventReceived(Box::new(
+    workspace.apply(RuntimeEvent::ServerEventReceived(Box::new(
         ServerEvent::AircraftUpdated(Box::new(AircraftEventPayload { aircraft: ac1 })),
     )));
-    assert!(workspace.apply(WorkspaceIntent::ToggleRoutePicking).changed);
+    assert!(workspace.apply(UserIntent::Route(RouteIntent::TogglePicking)).changed);
     assert_eq!(interaction(&workspace).0, InteractionMode::PickRoute);
-    let escape = || WorkspaceIntent::Key(KeyCommand::Escape, Bounds::default());
+    let escape = || UserIntent::Key(KeyCommand::Escape, Bounds::default());
     assert!(workspace.apply(escape()).changed);
     assert_eq!(
         interaction(&workspace),
@@ -634,12 +635,12 @@ fn route_picking_workflow_handles_live_edits_escape_and_state_transitions() {
     assert_eq!(interaction(&workspace), (InteractionMode::Idle, None));
 
     // Clicking another aircraft while in PickRoute selects it and exits PickRoute cleanly.
-    workspace.apply(WorkspaceIntent::SelectAircraft(Some(AircraftId::new("ac1"))));
-    assert!(workspace.apply(WorkspaceIntent::ToggleRoutePicking).changed);
-    let switched = workspace.apply(WorkspaceIntent::ClickRouteMap {
+    workspace.apply(UserIntent::SelectAircraft(Some(AircraftId::new("ac1"))));
+    assert!(workspace.apply(UserIntent::Route(RouteIntent::TogglePicking)).changed);
+    let switched = workspace.apply(UserIntent::Route(RouteIntent::ClickMap {
         hit_taxi_anchor: None,
         hit_aircraft: Some(AircraftId::new("ac2")),
-    });
+    }));
     assert!(switched.changed);
     assert_eq!(
         interaction(&workspace),
@@ -681,16 +682,16 @@ fn student_runway_picker_seeds_locally_toggles_without_server_effects_and_update
 
     // Instructor never has local active runways and ignores runway picker intents.
     assert!(workspace.active_runways().is_none());
-    let instructor_toggle = workspace.apply(WorkspaceIntent::ToggleRunwayPicker);
+    let instructor_toggle = workspace.apply(UserIntent::ToggleRunwayPicker);
     assert!(!instructor_toggle.changed && instructor_toggle.effects.is_empty());
 
     // Student joins the session with matching sector.
-    workspace.apply(WorkspaceIntent::ShowJoinForm);
-    workspace.apply(WorkspaceIntent::SubmitJoin {
+    workspace.apply(UserIntent::ShowJoinForm);
+    workspace.apply(UserIntent::SubmitJoin {
         address_result: Ok("http://127.0.0.1:8080".into()),
         raw_invitation: "join-X".into(),
     });
-    workspace.apply(WorkspaceIntent::JoinCompleted {
+    workspace.apply(RuntimeEvent::JoinCompleted {
         address: "http://127.0.0.1:8080".into(),
         result: Ok(Box::new(JoinStudentResponse {
             student_token: StudentToken::new("stu_1"),
@@ -714,7 +715,7 @@ fn student_runway_picker_seeds_locally_toggles_without_server_effects_and_update
     snapshot.airport_icao = Some("UKBB".into());
     snapshot.active_runway = "36R".into();
     snapshot.aircraft = vec![unassigned.clone(), assigned.clone()];
-    let snap_transition = workspace.apply(WorkspaceIntent::ServerEventReceived(Box::new(
+    let snap_transition = workspace.apply(RuntimeEvent::ServerEventReceived(Box::new(
         ServerEvent::SessionState(Box::new(snapshot.clone())),
     )));
     assert!(snap_transition.changed);
@@ -734,14 +735,14 @@ fn student_runway_picker_seeds_locally_toggles_without_server_effects_and_update
     assert_eq!(initial_sids, vec!["BASO1R", "KAFE1R"]);
 
     // Opening popover and toggling 36L DEP & ARR emits zero server effects.
-    let open = workspace.apply(WorkspaceIntent::ToggleRunwayPicker);
+    let open = workspace.apply(UserIntent::ToggleRunwayPicker);
     assert!(open.changed && open.effects.is_empty());
-    let add_dep = workspace.apply(WorkspaceIntent::ToggleActiveRunway {
+    let add_dep = workspace.apply(UserIntent::ToggleActiveRunway {
         runway: "36L".into(),
         kind: RunwayUse::Dep,
     });
     assert!(add_dep.changed && add_dep.effects.is_empty());
-    let add_arr = workspace.apply(WorkspaceIntent::ToggleActiveRunway {
+    let add_arr = workspace.apply(UserIntent::ToggleActiveRunway {
         runway: "36L".into(),
         kind: RunwayUse::Arr,
     });
@@ -767,7 +768,7 @@ fn student_runway_picker_seeds_locally_toggles_without_server_effects_and_update
     assert_eq!(assigned.student.assigned_runway.as_deref(), Some("18L"));
 
     // Subsequent SessionState snapshots preserve the student's local runway toggles.
-    workspace.apply(WorkspaceIntent::ServerEventReceived(Box::new(
+    workspace.apply(RuntimeEvent::ServerEventReceived(Box::new(
         ServerEvent::SessionState(Box::new(snapshot)),
     )));
     assert_eq!(
@@ -776,31 +777,31 @@ fn student_runway_picker_seeds_locally_toggles_without_server_effects_and_update
     );
 
     // Escape dismisses the open runway popover cleanly.
-    let esc = workspace.apply(WorkspaceIntent::Key(KeyCommand::Escape, Bounds::default()));
+    let esc = workspace.apply(UserIntent::Key(KeyCommand::Escape, Bounds::default()));
     assert!(esc.changed && esc.effects.is_empty());
-    let second_esc = workspace.apply(WorkspaceIntent::Key(KeyCommand::Escape, Bounds::default()));
+    let second_esc = workspace.apply(UserIntent::Key(KeyCommand::Escape, Bounds::default()));
     assert!(!second_esc.changed && second_esc.effects.is_empty());
 
     // DismissRunwayPicker is idempotent when closed and closes when open.
     assert!(
         !workspace
-            .apply(WorkspaceIntent::DismissRunwayPicker)
+            .apply(UserIntent::DismissRunwayPicker)
             .changed
     );
-    assert!(workspace.apply(WorkspaceIntent::ToggleRunwayPicker).changed);
+    assert!(workspace.apply(UserIntent::ToggleRunwayPicker).changed);
     assert!(
         workspace
-            .apply(WorkspaceIntent::DismissRunwayPicker)
+            .apply(UserIntent::DismissRunwayPicker)
             .changed
     );
 
     // Clearing every DEP runway empties fallback SID candidates for unassigned departures
     // while preserving explicit assigned_runway filtering.
-    workspace.apply(WorkspaceIntent::ToggleActiveRunway {
+    workspace.apply(UserIntent::ToggleActiveRunway {
         runway: "36R".into(),
         kind: RunwayUse::Dep,
     });
-    workspace.apply(WorkspaceIntent::ToggleActiveRunway {
+    workspace.apply(UserIntent::ToggleActiveRunway {
         runway: "36L".into(),
         kind: RunwayUse::Dep,
     });
@@ -842,12 +843,12 @@ fn student_runway_picker_isolates_airports_and_waits_for_initial_snapshot_seed()
     let sector_id = sector.identity.sector_id.clone();
     let mut unbound = WorkspaceState::new(WorkspaceConfig::default());
     open_sector(&mut unbound, sector);
-    unbound.apply(WorkspaceIntent::ShowJoinForm);
-    unbound.apply(WorkspaceIntent::SubmitJoin {
+    unbound.apply(UserIntent::ShowJoinForm);
+    unbound.apply(UserIntent::SubmitJoin {
         address_result: Ok("http://127.0.0.1:8080".into()),
         raw_invitation: "join-X".into(),
     });
-    unbound.apply(WorkspaceIntent::JoinCompleted {
+    unbound.apply(RuntimeEvent::JoinCompleted {
         address: "http://127.0.0.1:8080".into(),
         result: Ok(Box::new(JoinStudentResponse {
             student_token: StudentToken::new("stu_1"),
@@ -862,10 +863,10 @@ fn student_runway_picker_isolates_airports_and_waits_for_initial_snapshot_seed()
 
     // Delayed snapshot: pre-seed toggles are ignored so the initial seed cannot erase user picks.
     assert!(unbound.active_runways().is_none());
-    assert!(!unbound.apply(WorkspaceIntent::ToggleRunwayPicker).changed);
+    assert!(!unbound.apply(UserIntent::ToggleRunwayPicker).changed);
     assert!(
         !unbound
-            .apply(WorkspaceIntent::ToggleActiveRunway {
+            .apply(UserIntent::ToggleActiveRunway {
                 runway: "18L".into(),
                 kind: RunwayUse::Dep,
             })
@@ -875,13 +876,13 @@ fn student_runway_picker_isolates_airports_and_waits_for_initial_snapshot_seed()
     let mut snap = empty_snapshot();
     snap.airport_icao = None;
     snap.active_runway = "36R".into();
-    unbound.apply(WorkspaceIntent::ServerEventReceived(Box::new(
+    unbound.apply(RuntimeEvent::ServerEventReceived(Box::new(
         ServerEvent::SessionState(Box::new(snap.clone())),
     )));
     assert_eq!(unbound.active_runways().unwrap().dep_runways(), &["36R"]);
 
     // Local airport switching is blocked for joined students.
-    let blocked = unbound.apply(WorkspaceIntent::SelectAirport(1));
+    let blocked = unbound.apply(UserIntent::SelectAirport(1));
     assert!(!blocked.changed && blocked.effects.is_empty());
     assert_eq!(unbound.active_runways().unwrap().dep_runways(), &["36R"]);
 
@@ -889,13 +890,13 @@ fn student_runway_picker_isolates_airports_and_waits_for_initial_snapshot_seed()
     // must not leak back to UKBB when the session returns to UKBB.
     let mut zzbb_snap = snap;
     zzbb_snap.airport_icao = Some("ZZBB".into());
-    unbound.apply(WorkspaceIntent::ServerEventReceived(Box::new(
+    unbound.apply(RuntimeEvent::ServerEventReceived(Box::new(
         ServerEvent::SessionState(Box::new(zzbb_snap.clone())),
     )));
     assert!(unbound.active_runways().unwrap().dep_runways().is_empty());
     assert!(
         unbound
-            .apply(WorkspaceIntent::ToggleActiveRunway {
+            .apply(UserIntent::ToggleActiveRunway {
                 runway: "09".into(),
                 kind: RunwayUse::Dep,
             })
@@ -905,7 +906,7 @@ fn student_runway_picker_isolates_airports_and_waits_for_initial_snapshot_seed()
 
     let mut ukbb_snap = zzbb_snap;
     ukbb_snap.airport_icao = Some("UKBB".into());
-    unbound.apply(WorkspaceIntent::ServerEventReceived(Box::new(
+    unbound.apply(RuntimeEvent::ServerEventReceived(Box::new(
         ServerEvent::SessionState(Box::new(ukbb_snap)),
     )));
     assert_eq!(unbound.active_runways().unwrap().dep_runways(), &["36R"]);
@@ -915,12 +916,12 @@ fn student_runway_picker_isolates_airports_and_waits_for_initial_snapshot_seed()
     let sector = sector::load(&manifest).unwrap();
     let mut bound = WorkspaceState::new(WorkspaceConfig::default());
     open_sector(&mut bound, sector);
-    bound.apply(WorkspaceIntent::ShowJoinForm);
-    bound.apply(WorkspaceIntent::SubmitJoin {
+    bound.apply(UserIntent::ShowJoinForm);
+    bound.apply(UserIntent::SubmitJoin {
         address_result: Ok("http://127.0.0.1:8080".into()),
         raw_invitation: "join-X".into(),
     });
-    bound.apply(WorkspaceIntent::JoinCompleted {
+    bound.apply(RuntimeEvent::JoinCompleted {
         address: "http://127.0.0.1:8080".into(),
         result: Ok(Box::new(JoinStudentResponse {
             student_token: StudentToken::new("stu_2"),
@@ -936,10 +937,10 @@ fn student_runway_picker_isolates_airports_and_waits_for_initial_snapshot_seed()
     let mut bound_snap = empty_snapshot();
     bound_snap.airport_icao = Some("UKBB".into());
     bound_snap.active_runway = "36R".into();
-    bound.apply(WorkspaceIntent::ServerEventReceived(Box::new(
+    bound.apply(RuntimeEvent::ServerEventReceived(Box::new(
         ServerEvent::SessionState(Box::new(bound_snap)),
     )));
-    bound.apply(WorkspaceIntent::SelectAirport(1));
+    bound.apply(UserIntent::SelectAirport(1));
     assert_eq!(bound.active_runways().unwrap().dep_runways(), &["36R"]);
     assert_eq!(bound.active_runways().unwrap().arr_runways(), &["36R"]);
 }
@@ -997,12 +998,12 @@ fn student_dep_arr_lists_gate_inline_editing_on_assumed_and_normalize_commands()
 
     let mut workspace = WorkspaceState::new(WorkspaceConfig::default());
     open_sector(&mut workspace, sector);
-    workspace.apply(WorkspaceIntent::ShowJoinForm);
-    workspace.apply(WorkspaceIntent::SubmitJoin {
+    workspace.apply(UserIntent::ShowJoinForm);
+    workspace.apply(UserIntent::SubmitJoin {
         address_result: Ok("http://127.0.0.1:8080".into()),
         raw_invitation: "join-X".into(),
     });
-    workspace.apply(WorkspaceIntent::JoinCompleted {
+    workspace.apply(RuntimeEvent::JoinCompleted {
         address: "http://127.0.0.1:8080".into(),
         result: Ok(Box::new(JoinStudentResponse {
             student_token: StudentToken::new("stu_1"),
@@ -1023,51 +1024,51 @@ fn student_dep_arr_lists_gate_inline_editing_on_assumed_and_normalize_commands()
     snapshot.airport_icao = Some("UKBB".into());
     snapshot.active_runway = "36R".into();
     snapshot.aircraft = vec![assumed_dep.clone(), free_dep.clone(), vfr_dep, free_arr];
-    workspace.apply(WorkspaceIntent::ServerEventReceived(Box::new(
+    workspace.apply(RuntimeEvent::ServerEventReceived(Box::new(
         ServerEvent::SessionState(Box::new(snapshot)),
     )));
 
     // Toggle collapse, filter, and close/reopen.
     assert!(
         workspace
-            .apply(WorkspaceIntent::ToggleTrafficListCollapsed(
+            .apply(UserIntent::List(ListIntent::ToggleCollapsed(
                 TrafficListKind::Departures
-            ))
+            )))
             .changed
     );
     assert!(workspace.lists().departures.collapsed);
     assert!(
         workspace
-            .apply(WorkspaceIntent::ToggleTrafficList(
+            .apply(UserIntent::List(ListIntent::Toggle(
                 TrafficListKind::Departures
-            ))
+            )))
             .changed
     );
     assert!(!workspace.lists().departures.open);
     assert!(
         workspace
-            .apply(WorkspaceIntent::ToggleTrafficList(
+            .apply(UserIntent::List(ListIntent::Toggle(
                 TrafficListKind::Departures
-            ))
+            )))
             .changed
     );
     assert!(workspace.lists().departures.open && !workspace.lists().departures.collapsed);
     assert!(
         workspace
-            .apply(WorkspaceIntent::SetTrafficListFilter {
+            .apply(UserIntent::List(ListIntent::SetFilter {
                 kind: TrafficListKind::Departures,
                 filter: ListFilter::Mine,
-            })
+            }))
             .changed
     );
     assert_eq!(workspace.lists().departures.filter, ListFilter::Mine);
 
     // Clicking an editable cell on an unassumed row emits zero commands and sets the edit hint.
-    let unassumed_click = workspace.apply(WorkspaceIntent::OpenListCellEditor {
+    let unassumed_click = workspace.apply(UserIntent::List(ListIntent::OpenCellEditor {
         list: TrafficListKind::Departures,
         aircraft_id: AircraftId::new("ac_free"),
         cell: EditableListCell::Status,
-    });
+    }));
     assert!(unassumed_click.changed);
     assert!(unassumed_click.effects.is_empty());
     let ClientRole::Student(StudentRoleState::Admitted { interaction, .. }) = workspace.role()
@@ -1085,11 +1086,11 @@ fn student_dep_arr_lists_gate_inline_editing_on_assumed_and_normalize_commands()
     );
 
     // VFR aircraft ignore SID and CLMB inline edit attempts cleanly.
-    let vfr_sid = workspace.apply(WorkspaceIntent::OpenListCellEditor {
+    let vfr_sid = workspace.apply(UserIntent::List(ListIntent::OpenCellEditor {
         list: TrafficListKind::Departures,
         aircraft_id: AircraftId::new("ac_vfr"),
         cell: EditableListCell::Sid,
-    });
+    }));
     assert!(vfr_sid.effects.is_empty());
     let ClientRole::Student(StudentRoleState::Admitted { interaction, .. }) = workspace.role()
     else {
@@ -1098,15 +1099,15 @@ fn student_dep_arr_lists_gate_inline_editing_on_assumed_and_normalize_commands()
     assert!(interaction.active_cell_editor.is_none());
 
     // Assumed aircraft: SID dropdown selection emits UpdateAircraft.
-    let open_sid = workspace.apply(WorkspaceIntent::OpenListCellEditor {
+    let open_sid = workspace.apply(UserIntent::List(ListIntent::OpenCellEditor {
         list: TrafficListKind::Departures,
         aircraft_id: AircraftId::new("ac_assumed"),
         cell: EditableListCell::Sid,
-    });
+    }));
     assert!(open_sid.changed);
-    let pick_sid = workspace.apply(WorkspaceIntent::ChooseListCellOption(Some(
+    let pick_sid = workspace.apply(UserIntent::List(ListIntent::ChooseCellOption(Some(
         "BASO1R".into(),
-    )));
+    ))));
     assert!(pick_sid.effects.iter().any(|effect| matches!(
         effect,
         WorkspaceEffect::SendStudentCommand(cmd)
@@ -1119,13 +1120,13 @@ fn student_dep_arr_lists_gate_inline_editing_on_assumed_and_normalize_commands()
     )));
 
     // Assumed aircraft: STS dropdown selection emits UpdateAircraft.
-    workspace.apply(WorkspaceIntent::OpenListCellEditor {
+    workspace.apply(UserIntent::List(ListIntent::OpenCellEditor {
         list: TrafficListKind::Departures,
         aircraft_id: AircraftId::new("ac_assumed"),
         cell: EditableListCell::Status,
-    });
+    }));
     let pick_status =
-        workspace.apply(WorkspaceIntent::ChooseListStatusOption(StudentStatus::TaxiOut));
+        workspace.apply(UserIntent::List(ListIntent::ChooseStatusOption(StudentStatus::TaxiOut)));
     assert!(pick_status.effects.iter().any(|effect| matches!(
         effect,
         WorkspaceEffect::SendStudentCommand(cmd)
@@ -1137,21 +1138,21 @@ fn student_dep_arr_lists_gate_inline_editing_on_assumed_and_normalize_commands()
     )));
 
     // Assumed aircraft: CLMB text editor normalizes A50 -> 5000 and FL100 -> 10000, rejecting bad input.
-    let open_climb = workspace.apply(WorkspaceIntent::OpenListCellEditor {
+    let open_climb = workspace.apply(UserIntent::List(ListIntent::OpenCellEditor {
         list: TrafficListKind::Departures,
         aircraft_id: AircraftId::new("ac_assumed"),
         cell: EditableListCell::Climb,
-    });
+    }));
     assert!(open_climb
         .effects
         .iter()
         .any(|effect| matches!(effect, WorkspaceEffect::OpenListCellInput { .. })));
 
-    let invalid_climb = workspace.apply(WorkspaceIntent::SubmitListCellInput("FL900".into()));
+    let invalid_climb = workspace.apply(UserIntent::List(ListIntent::SubmitCellInput("FL900".into())));
     assert!(invalid_climb.changed);
     assert!(invalid_climb.effects.is_empty());
 
-    let valid_climb = workspace.apply(WorkspaceIntent::SubmitListCellInput("A50".into()));
+    let valid_climb = workspace.apply(UserIntent::List(ListIntent::SubmitCellInput("A50".into())));
     assert!(valid_climb.effects.iter().any(|effect| matches!(
         effect,
         WorkspaceEffect::SendStudentCommand(cmd)
@@ -1162,12 +1163,12 @@ fn student_dep_arr_lists_gate_inline_editing_on_assumed_and_normalize_commands()
             )
     )));
 
-    workspace.apply(WorkspaceIntent::OpenListCellEditor {
+    workspace.apply(UserIntent::List(ListIntent::OpenCellEditor {
         list: TrafficListKind::Departures,
         aircraft_id: AircraftId::new("ac_assumed"),
         cell: EditableListCell::Climb,
-    });
-    let fl_climb = workspace.apply(WorkspaceIntent::SubmitListCellInput("FL100".into()));
+    }));
+    let fl_climb = workspace.apply(UserIntent::List(ListIntent::SubmitCellInput("FL100".into())));
     assert!(fl_climb.effects.iter().any(|effect| matches!(
         effect,
         WorkspaceEffect::SendStudentCommand(cmd)
@@ -1179,16 +1180,16 @@ fn student_dep_arr_lists_gate_inline_editing_on_assumed_and_normalize_commands()
     )));
 
     // Assumed aircraft: aSSR validates 4 octal digits; RMK caps at 8 chars and supports Clear.
-    workspace.apply(WorkspaceIntent::OpenListCellEditor {
+    workspace.apply(UserIntent::List(ListIntent::OpenCellEditor {
         list: TrafficListKind::Departures,
         aircraft_id: AircraftId::new("ac_assumed"),
         cell: EditableListCell::Squawk,
-    });
+    }));
     assert!(workspace
-        .apply(WorkspaceIntent::SubmitListCellInput("8888".into()))
+        .apply(UserIntent::List(ListIntent::SubmitCellInput("8888".into())))
         .effects
         .is_empty());
-    let valid_squawk = workspace.apply(WorkspaceIntent::SubmitListCellInput("4123".into()));
+    let valid_squawk = workspace.apply(UserIntent::List(ListIntent::SubmitCellInput("4123".into())));
     assert!(valid_squawk.effects.iter().any(|effect| matches!(
         effect,
         WorkspaceEffect::SendStudentCommand(cmd)
@@ -1199,16 +1200,16 @@ fn student_dep_arr_lists_gate_inline_editing_on_assumed_and_normalize_commands()
             )
     )));
 
-    workspace.apply(WorkspaceIntent::OpenListCellEditor {
+    workspace.apply(UserIntent::List(ListIntent::OpenCellEditor {
         list: TrafficListKind::Departures,
         aircraft_id: AircraftId::new("ac_assumed"),
         cell: EditableListCell::Remarks,
-    });
+    }));
     assert!(workspace
-        .apply(WorkspaceIntent::SubmitListCellInput("123456789".into()))
+        .apply(UserIntent::List(ListIntent::SubmitCellInput("123456789".into())))
         .effects
         .is_empty());
-    let valid_rmk = workspace.apply(WorkspaceIntent::SubmitListCellInput(" HP B ".into()));
+    let valid_rmk = workspace.apply(UserIntent::List(ListIntent::SubmitCellInput(" HP B ".into())));
     assert!(valid_rmk.effects.iter().any(|effect| matches!(
         effect,
         WorkspaceEffect::SendStudentCommand(cmd)
@@ -1219,12 +1220,12 @@ fn student_dep_arr_lists_gate_inline_editing_on_assumed_and_normalize_commands()
             )
     )));
 
-    workspace.apply(WorkspaceIntent::OpenListCellEditor {
+    workspace.apply(UserIntent::List(ListIntent::OpenCellEditor {
         list: TrafficListKind::Departures,
         aircraft_id: AircraftId::new("ac_assumed"),
         cell: EditableListCell::Remarks,
-    });
-    let clear_rmk = workspace.apply(WorkspaceIntent::ClearListCellValue);
+    }));
+    let clear_rmk = workspace.apply(UserIntent::List(ListIntent::ClearCellValue));
     assert!(clear_rmk.effects.iter().any(|effect| matches!(
         effect,
         WorkspaceEffect::SendStudentCommand(cmd)
@@ -1236,15 +1237,15 @@ fn student_dep_arr_lists_gate_inline_editing_on_assumed_and_normalize_commands()
     )));
 
     // Server demoting an aircraft out of Assumed closes any open inline editor cleanly.
-    workspace.apply(WorkspaceIntent::OpenListCellEditor {
+    workspace.apply(UserIntent::List(ListIntent::OpenCellEditor {
         list: TrafficListKind::Departures,
         aircraft_id: AircraftId::new("ac_assumed"),
         cell: EditableListCell::Remarks,
-    });
+    }));
     let mut released = assumed_dep;
     released.student.label_control = LabelControlState::Free;
     released.revision = 2;
-    let updated = workspace.apply(WorkspaceIntent::ServerEventReceived(Box::new(
+    let updated = workspace.apply(RuntimeEvent::ServerEventReceived(Box::new(
         ServerEvent::AircraftUpdated(Box::new(AircraftEventPayload { aircraft: released })),
     )));
     assert!(updated
@@ -1264,7 +1265,7 @@ fn instructor_dep_arr_lists_select_aircraft_and_stay_strictly_read_only() {
     let mut snapshot = empty_snapshot();
     snapshot.airport_icao = Some("ZZXY".into());
     snapshot.aircraft = vec![dep];
-    workspace.apply(WorkspaceIntent::ServerEventReceived(Box::new(
+    workspace.apply(RuntimeEvent::ServerEventReceived(Box::new(
         ServerEvent::SessionState(Box::new(snapshot)),
     )));
 
@@ -1272,15 +1273,15 @@ fn instructor_dep_arr_lists_select_aircraft_and_stay_strictly_read_only() {
     assert!(!workspace.lists().departures.open);
     assert!(
         workspace
-            .apply(WorkspaceIntent::ToggleTrafficList(
+            .apply(UserIntent::List(ListIntent::Toggle(
                 TrafficListKind::Departures
-            ))
+            )))
             .changed
     );
     assert!(workspace.lists().departures.open);
 
     // Clicking a list row selects the aircraft for instructor AIRCRAFT CONTROL.
-    let select = workspace.apply(WorkspaceIntent::SelectAircraft(Some(AircraftId::new(
+    let select = workspace.apply(UserIntent::SelectAircraft(Some(AircraftId::new(
         "ac_1",
     ))));
     assert!(select.changed);
@@ -1294,18 +1295,18 @@ fn instructor_dep_arr_lists_select_aircraft_and_stay_strictly_read_only() {
 
     // Every student inline-edit and transfer/login intent is strictly ignored in instructor mode.
     for intent in [
-        WorkspaceIntent::OpenListCellEditor {
+        UserIntent::List(ListIntent::OpenCellEditor {
             list: TrafficListKind::Departures,
             aircraft_id: AircraftId::new("ac_1"),
             cell: EditableListCell::Runway,
-        },
-        WorkspaceIntent::ChooseListCellOption(Some("36R".into())),
-        WorkspaceIntent::ChooseListStatusOption(StudentStatus::TaxiOut),
-        WorkspaceIntent::SubmitListCellInput("A50".into()),
-        WorkspaceIntent::ClearListCellValue,
-        WorkspaceIntent::SelectLoginPosition(AtcCallsign::new("UKBB_GND")),
-        WorkspaceIntent::ConfirmPositionLogin,
-        WorkspaceIntent::ChooseStudentMenuAction(StudentMenuAction::Assume),
+        }),
+        UserIntent::List(ListIntent::ChooseCellOption(Some("36R".into()))),
+        UserIntent::List(ListIntent::ChooseStatusOption(StudentStatus::TaxiOut)),
+        UserIntent::List(ListIntent::SubmitCellInput("A50".into())),
+        UserIntent::List(ListIntent::ClearCellValue),
+        UserIntent::SelectLoginPosition(AtcCallsign::new("UKBB_GND")),
+        UserIntent::ConfirmPositionLogin,
+        UserIntent::ChooseStudentMenuAction(StudentMenuAction::Assume),
     ] {
         let transition = workspace.apply(intent);
         assert!(!transition.changed);
@@ -1325,12 +1326,12 @@ fn student_position_login_gates_workspace_and_student_menu_drives_transfers() {
 
     let mut workspace = WorkspaceState::new(WorkspaceConfig::default());
     open_sector(&mut workspace, sector);
-    workspace.apply(WorkspaceIntent::ShowJoinForm);
-    workspace.apply(WorkspaceIntent::SubmitJoin {
+    workspace.apply(UserIntent::ShowJoinForm);
+    workspace.apply(UserIntent::SubmitJoin {
         address_result: Ok("http://127.0.0.1:8080".into()),
         raw_invitation: "join-X".into(),
     });
-    workspace.apply(WorkspaceIntent::JoinCompleted {
+    workspace.apply(RuntimeEvent::JoinCompleted {
         address: "http://127.0.0.1:8080".into(),
         result: Ok(Box::new(JoinStudentResponse {
             student_token: StudentToken::new("stu_1"),
@@ -1382,7 +1383,7 @@ fn student_position_login_gates_workspace_and_student_menu_drives_transfers() {
     });
     snapshot.aircraft = vec![free_ac, airborne_ac, assumed_ac, outbound_ac];
 
-    workspace.apply(WorkspaceIntent::ServerEventReceived(Box::new(
+    workspace.apply(RuntimeEvent::ServerEventReceived(Box::new(
         ServerEvent::SessionState(Box::new(snapshot)),
     )));
     assert!(matches!(
@@ -1396,13 +1397,13 @@ fn student_position_login_gates_workspace_and_student_menu_drives_transfers() {
 
     // Workspace interactions are blocked while on the Position Login screen.
     for blocked in [
-        WorkspaceIntent::SelectAircraft(Some(AircraftId::new("ac_free"))),
-        WorkspaceIntent::OpenAircraftMenu {
+        UserIntent::SelectAircraft(Some(AircraftId::new("ac_free"))),
+        UserIntent::OpenAircraftMenu {
             aircraft_id: Some(AircraftId::new("ac_free")),
             anchor: point(px(10.0), px(10.0)),
         },
-        WorkspaceIntent::ChooseStudentMenuAction(StudentMenuAction::Assume),
-        WorkspaceIntent::ToggleRunwayPicker,
+        UserIntent::ChooseStudentMenuAction(StudentMenuAction::Assume),
+        UserIntent::ToggleRunwayPicker,
     ] {
         let transition = workspace.apply(blocked);
         assert!(!transition.changed);
@@ -1410,7 +1411,7 @@ fn student_position_login_gates_workspace_and_student_menu_drives_transfers() {
     }
 
     // Pressing Enter on PositionLogin dispatches SelectPosition for the selected callsign.
-    let confirm = workspace.apply(WorkspaceIntent::Key(KeyCommand::Enter, Bounds::default()));
+    let confirm = workspace.apply(UserIntent::Key(KeyCommand::Enter, Bounds::default()));
     assert!(confirm.effects.iter().any(|effect| matches!(
         effect,
         WorkspaceEffect::SendStudentCommand(cmd)
@@ -1421,7 +1422,7 @@ fn student_position_login_gates_workspace_and_student_menu_drives_transfers() {
     )));
 
     // Server confirms login -> enters live workspace.
-    let ack = workspace.apply(WorkspaceIntent::ServerEventReceived(Box::new(
+    let ack = workspace.apply(RuntimeEvent::ServerEventReceived(Box::new(
         ServerEvent::SessionUpdated(Box::new(SessionUpdatedPayload {
             status: None,
             active_runway: None,
@@ -1447,7 +1448,7 @@ fn student_position_login_gates_workspace_and_student_menu_drives_transfers() {
     ));
 
     // Ground student cannot open menu on hidden airborne aircraft.
-    let hidden_menu = workspace.apply(WorkspaceIntent::OpenAircraftMenu {
+    let hidden_menu = workspace.apply(UserIntent::OpenAircraftMenu {
         aircraft_id: Some(AircraftId::new("ac_air")),
         anchor: point(px(50.0), px(50.0)),
     });
@@ -1455,18 +1456,18 @@ fn student_position_login_gates_workspace_and_student_menu_drives_transfers() {
     assert!(hidden_menu.effects.is_empty());
 
     // Free aircraft -> Assume.
-    workspace.apply(WorkspaceIntent::OpenAircraftMenu {
+    workspace.apply(UserIntent::OpenAircraftMenu {
         aircraft_id: Some(AircraftId::new("ac_free")),
         anchor: point(px(50.0), px(50.0)),
     });
     // Instructor MenuAction is strictly ignored for students.
     assert!(workspace
-        .apply(WorkspaceIntent::ChooseAircraftMenuAction(MenuAction::Run(
+        .apply(UserIntent::ChooseAircraftMenuAction(MenuAction::Run(
             AircraftAction::ClearanceReceived
         )))
         .effects
         .is_empty());
-    let assume = workspace.apply(WorkspaceIntent::ChooseStudentMenuAction(
+    let assume = workspace.apply(UserIntent::ChooseStudentMenuAction(
         StudentMenuAction::Assume,
     ));
     assert!(assume.effects.iter().any(|effect| matches!(
@@ -1480,24 +1481,24 @@ fn student_position_login_gates_workspace_and_student_menu_drives_transfers() {
     )));
 
     // Assumed aircraft -> toggle transfer submenu, reject offline neighbor, send to online neighbor.
-    workspace.apply(WorkspaceIntent::OpenAircraftMenu {
+    workspace.apply(UserIntent::OpenAircraftMenu {
         aircraft_id: Some(AircraftId::new("ac_assumed")),
         anchor: point(px(60.0), px(60.0)),
     });
-    let toggled = workspace.apply(WorkspaceIntent::ChooseStudentMenuAction(
+    let toggled = workspace.apply(UserIntent::ChooseStudentMenuAction(
         StudentMenuAction::ToggleTransferSubmenu,
     ));
     assert!(toggled.changed && toggled.effects.is_empty());
-    let offline = workspace.apply(WorkspaceIntent::ChooseStudentMenuAction(
+    let offline = workspace.apply(UserIntent::ChooseStudentMenuAction(
         StudentMenuAction::InitiateTransfer(AtcCallsign::new("BBBB_DEL")),
     ));
     assert!(offline.effects.is_empty());
 
-    workspace.apply(WorkspaceIntent::OpenAircraftMenu {
+    workspace.apply(UserIntent::OpenAircraftMenu {
         aircraft_id: Some(AircraftId::new("ac_assumed")),
         anchor: point(px(60.0), px(60.0)),
     });
-    let initiate = workspace.apply(WorkspaceIntent::ChooseStudentMenuAction(
+    let initiate = workspace.apply(UserIntent::ChooseStudentMenuAction(
         StudentMenuAction::InitiateTransfer(AtcCallsign::new("BBBB_TWR")),
     ));
     assert!(initiate.effects.iter().any(|effect| matches!(
@@ -1512,11 +1513,11 @@ fn student_position_login_gates_workspace_and_student_menu_drives_transfers() {
     )));
 
     // PendingOutbound -> CancelTransfer, and Escape dismisses open menu without deselecting.
-    workspace.apply(WorkspaceIntent::OpenAircraftMenu {
+    workspace.apply(UserIntent::OpenAircraftMenu {
         aircraft_id: Some(AircraftId::new("ac_out")),
         anchor: point(px(70.0), px(70.0)),
     });
-    workspace.apply(WorkspaceIntent::Key(KeyCommand::Escape, Bounds::default()));
+    workspace.apply(UserIntent::Key(KeyCommand::Escape, Bounds::default()));
     let ClientRole::Student(StudentRoleState::Admitted { interaction, .. }) = workspace.role()
     else {
         panic!("expected admitted student");
@@ -1527,11 +1528,11 @@ fn student_position_login_gates_workspace_and_student_menu_drives_transfers() {
         Some(&AircraftId::new("ac_out"))
     );
 
-    workspace.apply(WorkspaceIntent::OpenAircraftMenu {
+    workspace.apply(UserIntent::OpenAircraftMenu {
         aircraft_id: Some(AircraftId::new("ac_out")),
         anchor: point(px(70.0), px(70.0)),
     });
-    let cancel = workspace.apply(WorkspaceIntent::ChooseStudentMenuAction(
+    let cancel = workspace.apply(UserIntent::ChooseStudentMenuAction(
         StudentMenuAction::CancelTransfer,
     ));
     assert!(cancel.effects.iter().any(|effect| matches!(
@@ -1546,14 +1547,14 @@ fn student_position_login_gates_workspace_and_student_menu_drives_transfers() {
 
     // Student workspace strictly ignores all instructor neighbor/transfer intents.
     for intent in [
-        WorkspaceIntent::ToggleAtcNeighbors,
-        WorkspaceIntent::ToggleEmulatedNeighbor(AtcCallsign::new("BBBB_DEL")),
-        WorkspaceIntent::ToggleTransfersHud,
-        WorkspaceIntent::TransferHudAction {
+        UserIntent::AtcNeighbors(AtcNeighborsIntent::Toggle),
+        UserIntent::AtcNeighbors(AtcNeighborsIntent::ToggleEmulated(AtcCallsign::new("BBBB_DEL"))),
+        UserIntent::ToggleTransfersHud,
+        UserIntent::TransferHudAction {
             aircraft_id: AircraftId::new("ac_out"),
             action: AircraftAction::AcceptOutboundTransfer,
         },
-        WorkspaceIntent::ControlPanelAction(ControlPanelAction::Run(
+        UserIntent::ControlPanelAction(ControlPanelAction::Run(
             AircraftAction::AcceptOutboundTransfer,
         )),
     ] {
@@ -1613,20 +1614,20 @@ fn instructor_emulated_neighbors_and_hybrid_transfers_drive_trainer_commands() {
     });
     snapshot.aircraft = vec![ac_free, ac_out, ac_in];
 
-    workspace.apply(WorkspaceIntent::ServerEventReceived(Box::new(
+    workspace.apply(RuntimeEvent::ServerEventReceived(Box::new(
         ServerEvent::SessionState(Box::new(snapshot)),
     )));
 
     // Student's active position cannot be toggled online; active neighbors toggle cleanly.
     assert!(workspace
-        .apply(WorkspaceIntent::ToggleEmulatedNeighbor(AtcCallsign::new(
+        .apply(UserIntent::AtcNeighbors(AtcNeighborsIntent::ToggleEmulated(AtcCallsign::new(
             "BBBB_GND"
-        )))
+        ))))
         .effects
         .is_empty());
-    let remove_del = workspace.apply(WorkspaceIntent::ToggleEmulatedNeighbor(AtcCallsign::new(
+    let remove_del = workspace.apply(UserIntent::AtcNeighbors(AtcNeighborsIntent::ToggleEmulated(AtcCallsign::new(
         "BBBB_DEL",
-    )));
+    ))));
     assert!(remove_del.effects.iter().any(|e| matches!(
         e,
         WorkspaceEffect::SendTrainerCommand(cmd)
@@ -1638,15 +1639,15 @@ fn instructor_emulated_neighbors_and_hybrid_transfers_drive_trainer_commands() {
     )));
 
     // Right-click menu with 2 online neighbors toggles submenu and initiates inbound transfer.
-    workspace.apply(WorkspaceIntent::OpenAircraftMenu {
+    workspace.apply(UserIntent::OpenAircraftMenu {
         aircraft_id: Some(AircraftId::new("ac_free")),
         anchor: point(px(100.0), px(100.0)),
     });
-    let sub = workspace.apply(WorkspaceIntent::ChooseAircraftMenuAction(
+    let sub = workspace.apply(UserIntent::ChooseAircraftMenuAction(
         MenuAction::ToggleSubmenu(InstructorSubmenu::Transfer),
     ));
     assert!(sub.changed && sub.effects.is_empty());
-    let init = workspace.apply(WorkspaceIntent::ChooseAircraftMenuAction(MenuAction::Run(
+    let init = workspace.apply(UserIntent::ChooseAircraftMenuAction(MenuAction::Run(
         AircraftAction::InitiateInboundTransfer(AtcCallsign::new("BBBB_TWR")),
     )));
     assert!(init.effects.iter().any(|e| matches!(
@@ -1661,10 +1662,10 @@ fn instructor_emulated_neighbors_and_hybrid_transfers_drive_trainer_commands() {
     )));
 
     // Control panel bar dispatches AcceptOutboundTransfer on selected outbound aircraft.
-    workspace.apply(WorkspaceIntent::SelectAircraft(Some(AircraftId::new(
+    workspace.apply(UserIntent::SelectAircraft(Some(AircraftId::new(
         "ac_out",
     ))));
-    let accept_panel = workspace.apply(WorkspaceIntent::ControlPanelAction(
+    let accept_panel = workspace.apply(UserIntent::ControlPanelAction(
         ControlPanelAction::Run(AircraftAction::AcceptOutboundTransfer),
     ));
     assert!(accept_panel.effects.iter().any(|e| matches!(
@@ -1678,7 +1679,7 @@ fn instructor_emulated_neighbors_and_hybrid_transfers_drive_trainer_commands() {
     )));
 
     // TRANSFERS HUD dispatches 1-click RejectOutbound and CancelInbound regardless of selection.
-    let reject_hud = workspace.apply(WorkspaceIntent::TransferHudAction {
+    let reject_hud = workspace.apply(UserIntent::TransferHudAction {
         aircraft_id: AircraftId::new("ac_out"),
         action: AircraftAction::RejectOutboundTransfer,
     });
@@ -1691,7 +1692,7 @@ fn instructor_emulated_neighbors_and_hybrid_transfers_drive_trainer_commands() {
                     if aircraft_id == &AircraftId::new("ac_out")
             )
     )));
-    let cancel_hud = workspace.apply(WorkspaceIntent::TransferHudAction {
+    let cancel_hud = workspace.apply(UserIntent::TransferHudAction {
         aircraft_id: AircraftId::new("ac_in"),
         action: AircraftAction::CancelInboundTransfer,
     });
@@ -1740,12 +1741,12 @@ fn student_map_context_menu_edits_all_marks_only_when_assumed_and_preserves_visi
 
     let mut workspace = WorkspaceState::new(WorkspaceConfig::default());
     open_sector(&mut workspace, sector);
-    workspace.apply(WorkspaceIntent::ShowJoinForm);
-    workspace.apply(WorkspaceIntent::SubmitJoin {
+    workspace.apply(UserIntent::ShowJoinForm);
+    workspace.apply(UserIntent::SubmitJoin {
         address_result: Ok("http://127.0.0.1:8080".into()),
         raw_invitation: "join-MAP".into(),
     });
-    workspace.apply(WorkspaceIntent::JoinCompleted {
+    workspace.apply(RuntimeEvent::JoinCompleted {
         address: "http://127.0.0.1:8080".into(),
         result: Ok(Box::new(JoinStudentResponse {
             student_token: StudentToken::new("stu_map"),
@@ -1806,45 +1807,45 @@ fn student_map_context_menu_edits_all_marks_only_when_assumed_and_preserves_visi
         connection_state: ConnectionState::Connected,
     });
     snapshot.aircraft = vec![assumed_dep, assumed_arr, free_dep, vfr_dep, hidden_air];
-    workspace.apply(WorkspaceIntent::ServerEventReceived(Box::new(
+    workspace.apply(RuntimeEvent::ServerEventReceived(Box::new(
         ServerEvent::SessionState(Box::new(snapshot)),
     )));
 
     // 1. Visibility preserved: GND student cannot open map menu on hidden airborne Flight aircraft.
-    let hidden = workspace.apply(WorkspaceIntent::OpenAircraftMenu {
+    let hidden = workspace.apply(UserIntent::OpenAircraftMenu {
         aircraft_id: Some(AircraftId::new("ac_air")),
         anchor: point(px(100.0), px(100.0)),
     });
     assert!(!hidden.changed && hidden.effects.is_empty());
 
     // 2. Free aircraft refuses map mark editors while preserving Assume.
-    workspace.apply(WorkspaceIntent::OpenAircraftMenu {
+    workspace.apply(UserIntent::OpenAircraftMenu {
         aircraft_id: Some(AircraftId::new("ac_free")),
         anchor: point(px(100.0), px(100.0)),
     });
-    let free_edit = workspace.apply(WorkspaceIntent::ChooseStudentMenuAction(
+    let free_edit = workspace.apply(UserIntent::ChooseStudentMenuAction(
         StudentMenuAction::ToggleMarkEditor(EditableListCell::Status),
     ));
     assert!(!free_edit.changed && free_edit.effects.is_empty());
 
     // 3. VFR Assumed aircraft ignores SID and Climb toggles, allows Remarks.
-    workspace.apply(WorkspaceIntent::OpenAircraftMenu {
+    workspace.apply(UserIntent::OpenAircraftMenu {
         aircraft_id: Some(AircraftId::new("ac_vfr")),
         anchor: point(px(100.0), px(100.0)),
     });
     assert!(workspace
-        .apply(WorkspaceIntent::ChooseStudentMenuAction(
+        .apply(UserIntent::ChooseStudentMenuAction(
             StudentMenuAction::ToggleMarkEditor(EditableListCell::Sid),
         ))
         .effects
         .is_empty());
     assert!(workspace
-        .apply(WorkspaceIntent::ChooseStudentMenuAction(
+        .apply(UserIntent::ChooseStudentMenuAction(
             StudentMenuAction::ToggleMarkEditor(EditableListCell::Climb),
         ))
         .effects
         .is_empty());
-    let vfr_rmk = workspace.apply(WorkspaceIntent::ChooseStudentMenuAction(
+    let vfr_rmk = workspace.apply(UserIntent::ChooseStudentMenuAction(
         StudentMenuAction::ToggleMarkEditor(EditableListCell::Remarks),
     ));
     assert!(vfr_rmk
@@ -1853,7 +1854,7 @@ fn student_map_context_menu_edits_all_marks_only_when_assumed_and_preserves_visi
         .any(|e| matches!(e, WorkspaceEffect::OpenListCellInput { .. })));
 
     // DismissAircraftMenu closes both menu and active inline map editor.
-    let dismissed = workspace.apply(WorkspaceIntent::DismissAircraftMenu);
+    let dismissed = workspace.apply(UserIntent::DismissAircraftMenu);
     assert!(dismissed
         .effects
         .iter()
@@ -1861,18 +1862,18 @@ fn student_map_context_menu_edits_all_marks_only_when_assumed_and_preserves_visi
 
     // 4. Assumed IFR departure edits all 6 marks (STS, RWY, SID, CLMB, aSSR, RMK) via map menu.
     // Status -> DepReady (RDY)
-    workspace.apply(WorkspaceIntent::OpenAircraftMenu {
+    workspace.apply(UserIntent::OpenAircraftMenu {
         aircraft_id: Some(AircraftId::new("ac_dep")),
         anchor: point(px(120.0), px(120.0)),
     });
     assert!(workspace
-        .apply(WorkspaceIntent::ChooseStudentMenuAction(
+        .apply(UserIntent::ChooseStudentMenuAction(
             StudentMenuAction::ToggleMarkEditor(EditableListCell::Status),
         ))
         .changed);
-    let sts = workspace.apply(WorkspaceIntent::ChooseListStatusOption(
+    let sts = workspace.apply(UserIntent::List(ListIntent::ChooseStatusOption(
         StudentStatus::DepReady,
-    ));
+    )));
     assert!(sts.effects.iter().any(|e| matches!(
         e,
         WorkspaceEffect::SendStudentCommand(cmd)
@@ -1885,14 +1886,14 @@ fn student_map_context_menu_edits_all_marks_only_when_assumed_and_preserves_visi
     )));
 
     // Runway -> 36R
-    workspace.apply(WorkspaceIntent::OpenAircraftMenu {
+    workspace.apply(UserIntent::OpenAircraftMenu {
         aircraft_id: Some(AircraftId::new("ac_dep")),
         anchor: point(px(120.0), px(120.0)),
     });
-    workspace.apply(WorkspaceIntent::ChooseStudentMenuAction(
+    workspace.apply(UserIntent::ChooseStudentMenuAction(
         StudentMenuAction::ToggleMarkEditor(EditableListCell::Runway),
     ));
-    let rwy = workspace.apply(WorkspaceIntent::ChooseListCellOption(Some("36R".into())));
+    let rwy = workspace.apply(UserIntent::List(ListIntent::ChooseCellOption(Some("36R".into()))));
     assert!(rwy.effects.iter().any(|e| matches!(
         e,
         WorkspaceEffect::SendStudentCommand(cmd)
@@ -1904,14 +1905,14 @@ fn student_map_context_menu_edits_all_marks_only_when_assumed_and_preserves_visi
     )));
 
     // SID -> BASO1R
-    workspace.apply(WorkspaceIntent::OpenAircraftMenu {
+    workspace.apply(UserIntent::OpenAircraftMenu {
         aircraft_id: Some(AircraftId::new("ac_dep")),
         anchor: point(px(120.0), px(120.0)),
     });
-    workspace.apply(WorkspaceIntent::ChooseStudentMenuAction(
+    workspace.apply(UserIntent::ChooseStudentMenuAction(
         StudentMenuAction::ToggleMarkEditor(EditableListCell::Sid),
     ));
-    let sid = workspace.apply(WorkspaceIntent::ChooseListCellOption(Some("BASO1R".into())));
+    let sid = workspace.apply(UserIntent::List(ListIntent::ChooseCellOption(Some("BASO1R".into()))));
     assert!(sid.effects.iter().any(|e| matches!(
         e,
         WorkspaceEffect::SendStudentCommand(cmd)
@@ -1923,11 +1924,11 @@ fn student_map_context_menu_edits_all_marks_only_when_assumed_and_preserves_visi
     )));
 
     // Climb -> rejects invalid FL900, accepts A50 -> 5000
-    workspace.apply(WorkspaceIntent::OpenAircraftMenu {
+    workspace.apply(UserIntent::OpenAircraftMenu {
         aircraft_id: Some(AircraftId::new("ac_dep")),
         anchor: point(px(120.0), px(120.0)),
     });
-    let open_clmb = workspace.apply(WorkspaceIntent::ChooseStudentMenuAction(
+    let open_clmb = workspace.apply(UserIntent::ChooseStudentMenuAction(
         StudentMenuAction::ToggleMarkEditor(EditableListCell::Climb),
     ));
     assert!(open_clmb
@@ -1935,10 +1936,10 @@ fn student_map_context_menu_edits_all_marks_only_when_assumed_and_preserves_visi
         .iter()
         .any(|e| matches!(e, WorkspaceEffect::OpenListCellInput { .. })));
     assert!(workspace
-        .apply(WorkspaceIntent::SubmitListCellInput("FL900".into()))
+        .apply(UserIntent::List(ListIntent::SubmitCellInput("FL900".into())))
         .effects
         .is_empty());
-    let clmb = workspace.apply(WorkspaceIntent::SubmitListCellInput("A50".into()));
+    let clmb = workspace.apply(UserIntent::List(ListIntent::SubmitCellInput("A50".into())));
     assert!(clmb.effects.iter().any(|e| matches!(
         e,
         WorkspaceEffect::SendStudentCommand(cmd)
@@ -1950,18 +1951,18 @@ fn student_map_context_menu_edits_all_marks_only_when_assumed_and_preserves_visi
     )));
 
     // Squawk -> rejects invalid 8888, accepts 4123
-    workspace.apply(WorkspaceIntent::OpenAircraftMenu {
+    workspace.apply(UserIntent::OpenAircraftMenu {
         aircraft_id: Some(AircraftId::new("ac_dep")),
         anchor: point(px(120.0), px(120.0)),
     });
-    workspace.apply(WorkspaceIntent::ChooseStudentMenuAction(
+    workspace.apply(UserIntent::ChooseStudentMenuAction(
         StudentMenuAction::ToggleMarkEditor(EditableListCell::Squawk),
     ));
     assert!(workspace
-        .apply(WorkspaceIntent::SubmitListCellInput("8888".into()))
+        .apply(UserIntent::List(ListIntent::SubmitCellInput("8888".into())))
         .effects
         .is_empty());
-    let assr = workspace.apply(WorkspaceIntent::SubmitListCellInput("4123".into()));
+    let assr = workspace.apply(UserIntent::List(ListIntent::SubmitCellInput("4123".into())));
     assert!(assr.effects.iter().any(|e| matches!(
         e,
         WorkspaceEffect::SendStudentCommand(cmd)
@@ -1973,18 +1974,18 @@ fn student_map_context_menu_edits_all_marks_only_when_assumed_and_preserves_visi
     )));
 
     // Scratchpad -> rejects >8 chars, accepts " HP B ", and clears via ClearListCellValue
-    workspace.apply(WorkspaceIntent::OpenAircraftMenu {
+    workspace.apply(UserIntent::OpenAircraftMenu {
         aircraft_id: Some(AircraftId::new("ac_dep")),
         anchor: point(px(120.0), px(120.0)),
     });
-    workspace.apply(WorkspaceIntent::ChooseStudentMenuAction(
+    workspace.apply(UserIntent::ChooseStudentMenuAction(
         StudentMenuAction::ToggleMarkEditor(EditableListCell::Remarks),
     ));
     assert!(workspace
-        .apply(WorkspaceIntent::SubmitListCellInput("123456789".into()))
+        .apply(UserIntent::List(ListIntent::SubmitCellInput("123456789".into())))
         .effects
         .is_empty());
-    let rmk = workspace.apply(WorkspaceIntent::SubmitListCellInput(" HP B ".into()));
+    let rmk = workspace.apply(UserIntent::List(ListIntent::SubmitCellInput(" HP B ".into())));
     assert!(rmk.effects.iter().any(|e| matches!(
         e,
         WorkspaceEffect::SendStudentCommand(cmd)
@@ -1995,14 +1996,14 @@ fn student_map_context_menu_edits_all_marks_only_when_assumed_and_preserves_visi
             )
     )));
 
-    workspace.apply(WorkspaceIntent::OpenAircraftMenu {
+    workspace.apply(UserIntent::OpenAircraftMenu {
         aircraft_id: Some(AircraftId::new("ac_dep")),
         anchor: point(px(120.0), px(120.0)),
     });
-    workspace.apply(WorkspaceIntent::ChooseStudentMenuAction(
+    workspace.apply(UserIntent::ChooseStudentMenuAction(
         StudentMenuAction::ToggleMarkEditor(EditableListCell::Remarks),
     ));
-    let clear_rmk = workspace.apply(WorkspaceIntent::ClearListCellValue);
+    let clear_rmk = workspace.apply(UserIntent::List(ListIntent::ClearCellValue));
     assert!(clear_rmk.effects.iter().any(|e| matches!(
         e,
         WorkspaceEffect::SendStudentCommand(cmd)
@@ -2014,22 +2015,22 @@ fn student_map_context_menu_edits_all_marks_only_when_assumed_and_preserves_visi
     )));
 
     // 5. Assumed arrival rejects SID/Climb and updates Status to Parked (PRKD).
-    workspace.apply(WorkspaceIntent::OpenAircraftMenu {
+    workspace.apply(UserIntent::OpenAircraftMenu {
         aircraft_id: Some(AircraftId::new("ac_arr")),
         anchor: point(px(140.0), px(140.0)),
     });
     assert!(workspace
-        .apply(WorkspaceIntent::ChooseStudentMenuAction(
+        .apply(UserIntent::ChooseStudentMenuAction(
             StudentMenuAction::ToggleMarkEditor(EditableListCell::Sid),
         ))
         .effects
         .is_empty());
-    workspace.apply(WorkspaceIntent::ChooseStudentMenuAction(
+    workspace.apply(UserIntent::ChooseStudentMenuAction(
         StudentMenuAction::ToggleMarkEditor(EditableListCell::Status),
     ));
-    let parked = workspace.apply(WorkspaceIntent::ChooseListStatusOption(
+    let parked = workspace.apply(UserIntent::List(ListIntent::ChooseStatusOption(
         StudentStatus::Parked,
-    ));
+    )));
     assert!(parked.effects.iter().any(|e| matches!(
         e,
         WorkspaceEffect::SendStudentCommand(cmd)
@@ -2042,14 +2043,14 @@ fn student_map_context_menu_edits_all_marks_only_when_assumed_and_preserves_visi
     )));
 
     // 6. Escape closes inline map editor first, then menu, while keeping selection.
-    workspace.apply(WorkspaceIntent::OpenAircraftMenu {
+    workspace.apply(UserIntent::OpenAircraftMenu {
         aircraft_id: Some(AircraftId::new("ac_dep")),
         anchor: point(px(120.0), px(120.0)),
     });
-    workspace.apply(WorkspaceIntent::ChooseStudentMenuAction(
+    workspace.apply(UserIntent::ChooseStudentMenuAction(
         StudentMenuAction::ToggleMarkEditor(EditableListCell::Remarks),
     ));
-    let esc1 = workspace.apply(WorkspaceIntent::Key(KeyCommand::Escape, Bounds::default()));
+    let esc1 = workspace.apply(UserIntent::Key(KeyCommand::Escape, Bounds::default()));
     assert!(esc1
         .effects
         .iter()
@@ -2061,7 +2062,7 @@ fn student_map_context_menu_edits_all_marks_only_when_assumed_and_preserves_visi
     assert!(interaction.active_cell_editor.is_none());
     assert!(interaction.menu_anchor().is_some());
 
-    workspace.apply(WorkspaceIntent::Key(KeyCommand::Escape, Bounds::default()));
+    workspace.apply(UserIntent::Key(KeyCommand::Escape, Bounds::default()));
     let ClientRole::Student(StudentRoleState::Admitted { interaction, .. }) = workspace.role()
     else {
         panic!("expected admitted student");
@@ -2107,22 +2108,22 @@ fn airport_switching_is_allowed_only_for_local_instructor() {
     assert!(instructor.can_select_airport());
     assert_eq!(instructor.airport().map(|a| a.id.as_str()), Some("AAAA"));
 
-    assert!(instructor.apply(WorkspaceIntent::NextAirport).changed);
+    assert!(instructor.apply(UserIntent::NextAirport).changed);
     assert_eq!(instructor.airport().map(|a| a.id.as_str()), Some("BBBB"));
 
-    assert!(instructor.apply(WorkspaceIntent::PreviousAirport).changed);
+    assert!(instructor.apply(UserIntent::PreviousAirport).changed);
     assert_eq!(instructor.airport().map(|a| a.id.as_str()), Some("AAAA"));
 
-    assert!(instructor.apply(WorkspaceIntent::SelectAirport(1)).changed);
+    assert!(instructor.apply(UserIntent::SelectAirport(1)).changed);
     assert_eq!(instructor.airport().map(|a| a.id.as_str()), Some("BBBB"));
 
     // Starting a hosted session immediately disables airport switching.
-    instructor.apply(WorkspaceIntent::HostSessionRequested);
+    instructor.apply(UserIntent::HostSessionRequested);
     assert!(!instructor.can_select_airport());
     for intent in [
-        WorkspaceIntent::SelectAirport(0),
-        WorkspaceIntent::PreviousAirport,
-        WorkspaceIntent::NextAirport,
+        UserIntent::SelectAirport(0),
+        UserIntent::PreviousAirport,
+        UserIntent::NextAirport,
     ] {
         let transition = instructor.apply(intent);
         assert!(!transition.changed && transition.effects.is_empty());
@@ -2130,16 +2131,16 @@ fn airport_switching_is_allowed_only_for_local_instructor() {
     assert_eq!(instructor.airport().map(|a| a.id.as_str()), Some("BBBB"));
 
     // Host startup failure restores Local mode and re-enables airport switching.
-    instructor.apply(WorkspaceIntent::HostStarted(Err("bind failed".into())));
+    instructor.apply(RuntimeEvent::HostStarted(Err("bind failed".into())));
     assert!(instructor.can_select_airport());
-    assert!(instructor.apply(WorkspaceIntent::PreviousAirport).changed);
+    assert!(instructor.apply(UserIntent::PreviousAirport).changed);
     assert_eq!(instructor.airport().map(|a| a.id.as_str()), Some("AAAA"));
-    assert!(instructor.apply(WorkspaceIntent::NextAirport).changed);
+    assert!(instructor.apply(UserIntent::NextAirport).changed);
     assert_eq!(instructor.airport().map(|a| a.id.as_str()), Some("BBBB"));
 
     // Active hosting blocks manual/keyboard airport switching, while server snapshots still switch.
-    instructor.apply(WorkspaceIntent::HostSessionRequested);
-    instructor.apply(WorkspaceIntent::HostStarted(Ok(Box::new(
+    instructor.apply(UserIntent::HostSessionRequested);
+    instructor.apply(RuntimeEvent::HostStarted(Ok(Box::new(
         HostStartedPayload {
             address: "http://127.0.0.1:8080".into(),
             join_string: "join-X".into(),
@@ -2149,9 +2150,9 @@ fn airport_switching_is_allowed_only_for_local_instructor() {
     ))));
     assert!(!instructor.can_select_airport());
     for intent in [
-        WorkspaceIntent::SelectAirport(0),
-        WorkspaceIntent::PreviousAirport,
-        WorkspaceIntent::NextAirport,
+        UserIntent::SelectAirport(0),
+        UserIntent::PreviousAirport,
+        UserIntent::NextAirport,
     ] {
         let transition = instructor.apply(intent);
         assert!(!transition.changed && transition.effects.is_empty());
@@ -2161,23 +2162,23 @@ fn airport_switching_is_allowed_only_for_local_instructor() {
     let mut snapshot = empty_snapshot();
     snapshot.sector_id = sector_id.clone();
     snapshot.airport_icao = Some("AAAA".into());
-    instructor.apply(WorkspaceIntent::ServerEventReceived(Box::new(
+    instructor.apply(RuntimeEvent::ServerEventReceived(Box::new(
         ServerEvent::SessionState(Box::new(snapshot)),
     )));
     assert_eq!(instructor.airport().map(|a| a.id.as_str()), Some("AAAA"));
-    let ignored = instructor.apply(WorkspaceIntent::NextAirport);
+    let ignored = instructor.apply(UserIntent::NextAirport);
     assert!(!ignored.changed && ignored.effects.is_empty());
     assert_eq!(instructor.airport().map(|a| a.id.as_str()), Some("AAAA"));
 
     // Joined student also ignores SelectAirport / NextAirport / PreviousAirport.
     let mut student = WorkspaceState::new(WorkspaceConfig::default());
     open_sector(&mut student, sector_with_anchors(false));
-    student.apply(WorkspaceIntent::ShowJoinForm);
-    student.apply(WorkspaceIntent::SubmitJoin {
+    student.apply(UserIntent::ShowJoinForm);
+    student.apply(UserIntent::SubmitJoin {
         address_result: Ok("http://127.0.0.1:8080".into()),
         raw_invitation: "join-X".into(),
     });
-    student.apply(WorkspaceIntent::JoinCompleted {
+    student.apply(RuntimeEvent::JoinCompleted {
         address: "http://127.0.0.1:8080".into(),
         result: Ok(Box::new(JoinStudentResponse {
             student_token: StudentToken::new("stu_1"),
@@ -2191,9 +2192,9 @@ fn airport_switching_is_allowed_only_for_local_instructor() {
     });
     assert!(!student.can_select_airport());
     for intent in [
-        WorkspaceIntent::SelectAirport(1),
-        WorkspaceIntent::NextAirport,
-        WorkspaceIntent::PreviousAirport,
+        UserIntent::SelectAirport(1),
+        UserIntent::NextAirport,
+        UserIntent::PreviousAirport,
     ] {
         let transition = student.apply(intent);
         assert!(!transition.changed && transition.effects.is_empty());

@@ -100,8 +100,8 @@ mod tests {
     use atc_shared::scenario::ScenarioFile;
     use atc_shared::sector::SectorIdentity;
 
-    fn expanded_lines(item: &traffic::TrafficRenderItem<'_>) -> (String, String) {
-        let label = item.label(true, atc_shared::session::DEFAULT_TRANSITION_ALTITUDE_FT);
+    fn expanded_lines(item: &traffic::TrafficRenderItem) -> (String, String) {
+        let label = item.label(true);
         let row = |index: usize| {
             label
                 .rows
@@ -317,6 +317,7 @@ status = "pushback"
                 airport,
                 &cached.state.aircraft,
                 crate::core::visibility::AircraftVisibilityPolicy::all(),
+                cached.state.transition_altitude_ft,
             )
             .collect();
             assert_eq!(items.len(), 2);
@@ -330,7 +331,7 @@ status = "pushback"
                 expanded_lines(&items[1]),
                 ("CST202 A320/M".to_owned(), "ZZCD · PUSH".to_owned())
             );
-            assert_ne!(items[0].accent_rgb, items[1].accent_rgb);
+            assert_ne!(items[0].control_state, items[1].control_state);
         }
 
         drop(student_ws);

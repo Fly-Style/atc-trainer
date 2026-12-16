@@ -7,6 +7,7 @@ use std::{
 use atc_shared::{
     AnchorCapability, AnchorSpeedClass, GroundAnchor, GroundAnchorId, TrafficPatternDefinition,
 };
+use super::projection::AirportProjection;
 use serde::Deserialize;
 use thiserror::Error;
 
@@ -61,14 +62,15 @@ pub(super) fn load(
     directory: &Path,
     airport_id: &str,
     layout_icao: Option<&str>,
+    projection: AirportProjection,
 ) -> Result<LoadedAnchorCatalog, AnchorFileError> {
     let path = directory.join(format!("{airport_id}.toml"));
-    if let Some(catalog) = load_file(&path)? {
+    if let Some(catalog) = load_file(&path, projection)? {
         return Ok(catalog);
     }
     if let Some(icao) = layout_icao {
         let path = directory.join(format!("{icao}.toml"));
-        return Ok(load_file(&path)?.unwrap_or(LoadedAnchorCatalog {
+        return Ok(load_file(&path, projection)?.unwrap_or(LoadedAnchorCatalog {
             anchors: Vec::new(),
             traffic_patterns: Vec::new(),
         }));
@@ -79,7 +81,10 @@ pub(super) fn load(
     })
 }
 
-fn load_file(path: &Path) -> Result<Option<LoadedAnchorCatalog>, AnchorFileError> {
+fn load_file(
+    path: &Path,
+    projection: AirportProjection,
+) -> Result<Option<LoadedAnchorCatalog>, AnchorFileError> {
     let data = match fs::read_to_string(path) {
         Ok(data) => data,
         Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -127,7 +132,7 @@ fn load_file(path: &Path) -> Result<Option<LoadedAnchorCatalog>, AnchorFileError
             }
             Ok(Anchor {
                 ground,
-                position: [anchor.lon, anchor.lat],
+                position: projection.project_lat_lon(anchor.lat, anchor.lon),
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -213,7 +218,8 @@ mod tests {
         let directory = tempfile::tempdir().expect("temporary directory");
         let path = directory.path().join("ZZBB.toml");
         fs::write(&path, data).expect("anchor fixture");
-        Ok(load_file(&path)?.unwrap_or(LoadedAnchorCatalog {
+        let projection = AirportProjection::from_origin([0.0, 0.0]);
+        Ok(load_file(&path, projection)?.unwrap_or(LoadedAnchorCatalog {
             anchors: Vec::new(),
             traffic_patterns: Vec::new(),
         }))

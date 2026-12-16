@@ -8,6 +8,7 @@ use super::{
     action::{ActionOffer, AircraftAction},
     context::OpsContext,
 };
+use crate::core::UiTone;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TerminalGroundAction {
@@ -22,14 +23,6 @@ pub(crate) struct GroundMovementEligibility {
     pub can_move: bool,
     pub can_stop: bool,
     pub can_finish_taxi: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GroundStateTone {
-    Green,
-    Amber,
-    Cyan,
-    Muted,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,13 +102,13 @@ pub(crate) const fn ground_state_label(state: GroundState) -> &'static str {
 }
 
 #[must_use]
-pub const fn ground_state_tone(state: GroundState) -> GroundStateTone {
+pub const fn ground_state_tone(state: GroundState) -> UiTone {
     match state {
-        GroundState::Startup | GroundState::TaxiOut | GroundState::TaxiIn => GroundStateTone::Green,
-        GroundState::Pushback => GroundStateTone::Amber,
-        GroundState::Cleared | GroundState::Arrived => GroundStateTone::Cyan,
+        GroundState::Startup | GroundState::TaxiOut | GroundState::TaxiIn => UiTone::Active,
+        GroundState::Pushback => UiTone::Warning,
+        GroundState::Cleared | GroundState::Arrived => UiTone::Info,
         GroundState::New | GroundState::DepReady | GroundState::Shutdown | GroundState::Flight => {
-            GroundStateTone::Muted
+            UiTone::Muted
         }
     }
 }

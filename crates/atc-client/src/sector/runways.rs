@@ -121,9 +121,9 @@ fn push_runway_end(airport: &mut Airport, name: &str, course_deg: Option<u16>) {
     });
 }
 
-fn push_threshold(airport: &mut Airport, name: &str, position: [f64; 2], reciprocal: [f64; 2]) {
+fn push_threshold(airport: &mut Airport, name: &str, geo: [f64; 2], reciprocal_geo: [f64; 2]) {
     if name.is_empty()
-        || position == reciprocal
+        || geo == reciprocal_geo
         || airport
             .runway_thresholds
             .iter()
@@ -133,8 +133,12 @@ fn push_threshold(airport: &mut Airport, name: &str, position: [f64; 2], recipro
     }
     airport.runway_thresholds.push(RunwayThreshold {
         runway: name.to_ascii_uppercase(),
-        position,
-        reciprocal_position: reciprocal,
+        lat_deg: geo[1],
+        lon_deg: geo[0],
+        reciprocal_lat_deg: reciprocal_geo[1],
+        reciprocal_lon_deg: reciprocal_geo[0],
+        position: airport.projection.project(geo),
+        reciprocal_position: airport.projection.project(reciprocal_geo),
     });
 }
 
@@ -143,23 +147,24 @@ fn push_threshold(airport: &mut Airport, name: &str, position: [f64; 2], recipro
     reason = "Only coordinates parsed to identical points are duplicate labels."
 )]
 fn push_label(airport: &mut Airport, kind: LabelKind, name: &str, lat: &str, lon: &str) {
-    let Some(position) = coordinates(lat, lon).filter(|_| !name.is_empty()) else {
+    let Some(geo) = coordinates(lat, lon).filter(|_| !name.is_empty()) else {
         return;
     };
+    let position = airport.projection.project(geo);
     let exists = airport.labels.iter().any(|existing| {
-        existing.kind == kind && existing.position == position && existing.text == name
+        existing.kind == kind && existing.position == position && existing.text.as_ref() == name
     });
     if !exists {
         airport.labels.push(Label {
-            text: name.to_owned(),
+            text: name.to_owned().into(),
             position,
             kind,
         });
         if kind == LabelKind::Stand {
             airport.stands.push(Stand {
                 name: name.to_owned(),
-                lat_deg: position[1],
-                lon_deg: position[0],
+                lat_deg: geo[1],
+                lon_deg: geo[0],
                 position,
             });
         }

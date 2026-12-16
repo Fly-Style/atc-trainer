@@ -6,7 +6,7 @@ use std::{
 use atc_shared::runway::{RunwayCatalog, RunwayDesignator, RunwayThresholdCoords};
 
 use super::{
-    airspace::load_airspace_boundaries,
+    airspace::{load_airspace_boundaries, own_ctr_zones},
     anchors,
     atc::load_atc_positions,
     color::load_colors,
@@ -14,9 +14,8 @@ use super::{
     layout_icao,
     package::{canonicalize, read_utf8, records, relative_path, PackageFiles},
     procedures::{load_sids, load_vfr_points},
-    projection::{linework_center, project, scale_x},
     runways::load_runways_and_stands,
-    Airport, Sector, SectorError,
+    Airport, AirspaceBoundary, Sector, SectorError,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -115,7 +114,7 @@ pub fn load(path: &Path) -> Result<Sector, SectorError> {
     airspace_boundaries.shrink_to_fit();
 
     for airport in &mut airports {
-        finalize_airport(airport);
+        finalize_airport(airport, &airspace_boundaries);
     }
 
     let name = path
@@ -236,30 +235,34 @@ fn load_airports(
         .filter(|(kind, _)| *kind == Geometry::Linework)
     {
         let source = files.resolve_include(reference, false)?;
-        let lines = parse_lines(&source, files.read(&source)?)?;
-        if lines.is_empty() {
-            continue;
-        }
         let id = airport_id(reference);
-        if let Some(airport) = airports.iter_mut().find(|airport| airport.id == id) {
-            airport.lines.extend(lines);
+        let existing_index = airports.iter().position(|airport| airport.id == id);
+        let existing_projection = existing_index.map(|index| airports[index].projection);
+        let Some((projection, lines)) =
+            parse_lines(&source, files.read(&source)?, existing_projection)?
+        else {
+            continue;
+        };
+        if let Some(index) = existing_index {
+            airports[index].lines.extend(lines);
         } else {
-            let origin_lon_lat = lines[0].start;
-            let sx = scale_x(origin_lon_lat[1]);
             // Anchor files belong to the instructor and stay outside the sector identity.
-            let (anchors, traffic_patterns) =
-                match anchors::load(&files.package().join("anchors"), &id, layout_icao(&id)) {
-                    Ok(catalog) => (Ok(catalog.anchors), catalog.traffic_patterns),
-                    Err(error) => (Err(error), Vec::new()),
-                };
+            let (anchors, traffic_patterns) = match anchors::load(
+                &files.package().join("anchors"),
+                &id,
+                layout_icao(&id),
+                projection,
+            ) {
+                Ok(catalog) => (Ok(catalog.anchors), catalog.traffic_patterns),
+                Err(error) => (Err(error), Vec::new()),
+            };
             airports.push(Airport {
                 anchors,
                 runway_catalog: RunwayCatalog::default(),
                 traffic_patterns,
                 id,
-                origin_lon_lat,
-                reference_lon_lat: origin_lon_lat,
-                scale_x: sx,
+                projection,
+                reference_lon_lat: projection.origin_lon_lat,
                 lines,
                 fills: Vec::new(),
                 labels: Vec::new(),
@@ -268,6 +271,7 @@ fn load_airports(
                 runway_thresholds: Vec::new(),
                 sids: Vec::new(),
                 vfr_points: Vec::new(),
+                ctr_zones: Vec::new(),
             });
         }
     }
@@ -280,27 +284,27 @@ fn load_airports(
         let id = airport_id(reference);
         if let Some(airport) = airports.iter_mut().find(|airport| airport.id == id) {
             let source = files.resolve_include(reference, true)?;
-            airport
-                .fills
-                .extend(parse_fills(&source, files.read(&source)?, colors)?);
+            airport.fills.extend(parse_fills(
+                &source,
+                files.read(&source)?,
+                colors,
+                airport.projection,
+            )?);
         }
     }
 
     Ok(airports)
 }
 
-fn finalize_airport(airport: &mut Airport) {
+fn finalize_airport(airport: &mut Airport, airspace_boundaries: &[AirspaceBoundary]) {
     let thresholds: Vec<RunwayThresholdCoords> = airport
         .runway_thresholds
         .iter()
         .filter_map(|threshold| {
             Some(RunwayThresholdCoords {
                 designator: RunwayDesignator::parse(&threshold.runway)?,
-                threshold: (threshold.position[1], threshold.position[0]),
-                reciprocal: (
-                    threshold.reciprocal_position[1],
-                    threshold.reciprocal_position[0],
-                ),
+                threshold: (threshold.lat_deg, threshold.lon_deg),
+                reciprocal: (threshold.reciprocal_lat_deg, threshold.reciprocal_lon_deg),
             })
         })
         .collect();
@@ -311,8 +315,8 @@ fn finalize_airport(airport: &mut Airport) {
         ),
         Err(_) => RunwayCatalog::from_anchors_and_thresholds([], &thresholds),
     };
-    project(airport);
-    airport.reference_lon_lat = linework_center(airport);
+    airport.reference_lon_lat = airport.projection.linework_center(&airport.lines);
+    airport.ctr_zones = own_ctr_zones(airspace_boundaries, airport);
     airport.lines.shrink_to_fit();
     airport.fills.shrink_to_fit();
     for fill in &mut airport.fills {
@@ -325,6 +329,10 @@ fn finalize_airport(airport: &mut Airport) {
     airport.sids.shrink_to_fit();
     airport.vfr_points.shrink_to_fit();
     airport.traffic_patterns.shrink_to_fit();
+    airport.ctr_zones.shrink_to_fit();
+    for zone in &mut airport.ctr_zones {
+        zone.vertices.shrink_to_fit();
+    }
 }
 
 fn airport_id(reference: &Path) -> String {

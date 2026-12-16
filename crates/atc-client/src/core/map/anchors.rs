@@ -11,6 +11,18 @@ pub(crate) enum AnchorFilter {
     TdzOnly,
 }
 
+impl AnchorFilter {
+    #[must_use]
+    pub(crate) fn matches(self, anchor: &Anchor) -> bool {
+        match self {
+            Self::All => true,
+            Self::PushbackOnly => supports_pushback(anchor),
+            Self::TaxiOnly => supports_taxi(anchor),
+            Self::TdzOnly => supports_runway_landing(anchor),
+        }
+    }
+}
+
 pub(crate) fn pushback_headings(anchor: &Anchor) -> impl Iterator<Item = u16> + '_ {
     anchor
         .ground
@@ -71,12 +83,7 @@ pub(crate) fn map_anchor_at(
         anchors
             .iter()
             .enumerate()
-            .filter(|(_, anchor)| match filter {
-                AnchorFilter::All => true,
-                AnchorFilter::PushbackOnly => supports_pushback(anchor),
-                AnchorFilter::TaxiOnly => supports_taxi(anchor),
-                AnchorFilter::TdzOnly => supports_runway_landing(anchor),
-            })
+            .filter(|(_, anchor)| filter.matches(anchor))
             .map(|(index, anchor)| (index, project(anchor.position))),
         cursor,
         bounds,
@@ -89,6 +96,30 @@ pub(crate) enum AnchorPaintMode {
     PickingPushback { selected_target: Option<usize> },
     PickingRoute,
     PickingLanding,
+}
+
+impl AnchorPaintMode {
+    /// Capability filter identifying emphasized anchors in this paint mode.
+    #[must_use]
+    pub(crate) const fn filter(self) -> AnchorFilter {
+        match self {
+            Self::Normal => AnchorFilter::All,
+            Self::PickingPushback { .. } => AnchorFilter::PushbackOnly,
+            Self::PickingRoute => AnchorFilter::TaxiOnly,
+            Self::PickingLanding => AnchorFilter::TdzOnly,
+        }
+    }
+
+    /// Hover hit-test filter for this mode, suppressing hover while the pushback popover is open.
+    #[must_use]
+    pub(crate) const fn hover_filter(self) -> Option<AnchorFilter> {
+        match self {
+            Self::PickingPushback {
+                selected_target: Some(_),
+            } => None,
+            _ => Some(self.filter()),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -295,7 +326,7 @@ mod tests {
     use super::*;
     use crate::core::{
         view_model::{ScreenViewModel, WorkspaceViewModel},
-        workspace::{WorkspaceConfig, WorkspaceIntent, WorkspaceState},
+        workspace::{RuntimeEvent, UserIntent, WorkspaceConfig, WorkspaceState},
     };
     use crate::{
         core::{
@@ -487,6 +518,7 @@ mod tests {
             airport,
             &resolved.aircraft,
             crate::core::visibility::AircraftVisibilityPolicy::surface(),
+            atc_shared::session::DEFAULT_TRANSITION_ALTITUDE_FT,
         )
         .next()
         .expect("student session still produces aircraft render items");
@@ -507,17 +539,17 @@ mod tests {
         let broken_anchors_sector = sector::load(&manifest).unwrap();
 
         let mut workspace = WorkspaceState::new(WorkspaceConfig::default());
-        workspace.apply(WorkspaceIntent::ShowJoinForm);
-        workspace.apply(WorkspaceIntent::SubmitJoin {
+        workspace.apply(UserIntent::ShowJoinForm);
+        workspace.apply(UserIntent::SubmitJoin {
             address_result: Ok("http://localhost".into()),
             raw_invitation: "join-123".into(),
         });
-        workspace.apply(WorkspaceIntent::JoinCompleted {
+        workspace.apply(RuntimeEvent::JoinCompleted {
             address: "http://localhost".into(),
             result: Ok(Box::new(admission)),
         });
-        workspace.apply(WorkspaceIntent::StartSectorLoad(manifest));
-        workspace.apply(WorkspaceIntent::SectorLoaded {
+        workspace.apply(RuntimeEvent::StartSectorLoad(manifest));
+        workspace.apply(RuntimeEvent::SectorLoaded {
             file_name: "UKBU.isc".into(),
             result: Ok(Box::new(broken_anchors_sector)),
         });

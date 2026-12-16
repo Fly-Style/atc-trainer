@@ -81,14 +81,14 @@ fn push_vfr_point(airport: &mut Airport, record: &str) {
     else {
         return;
     };
-    let Some(position) = coordinates(lat, lon).filter(|_| !name.is_empty()) else {
+    let Some(geo) = coordinates(lat, lon).filter(|_| !name.is_empty()) else {
         return;
     };
     airport.vfr_points.push(VfrPoint {
-        name: name.to_owned(),
-        lat_deg: position[1],
-        lon_deg: position[0],
-        position,
+        name: name.to_owned().into(),
+        lat_deg: geo[1],
+        lon_deg: geo[0],
+        position: airport.projection.project(geo),
         altitude_ft: altitude.parse().ok(),
     });
 }

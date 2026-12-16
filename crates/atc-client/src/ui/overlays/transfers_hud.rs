@@ -1,21 +1,22 @@
-use gpui::{div, prelude::*, px, rgb, FontWeight, MouseButton, SharedString};
+use gpui::{div, prelude::*, px, rgb, FontWeight, MouseButton};
 
 use crate::{
-    core::instructor::{
-        action::AircraftAction,
-        transfer::{TransferHudRow, TransfersHudProps, TRANSFERS_HUD_WIDTH},
+    core::{
+        instructor::{
+            action::AircraftAction,
+            transfer::{TransferHudRow, TransfersHudProps, TRANSFERS_HUD_WIDTH},
+        },
+        workspace::UserIntent,
+        UiTone,
     },
     ui::{
         theme::{
-            AIRCRAFT_SELECTED, ANCHOR_MAIN, BORDER, BUTTON_BG, BUTTON_HOVER, LIST_ROW_HOVER, MUTED,
-            PANEL, PILL_CYAN_BG, ROUTE_AMBER, SELECTED, SID_MISMATCH_CORAL, TEXT,
+            ANCHOR_MAIN, BORDER, LIST_ROW_HOVER, MUTED, PILL_CYAN_BG, ROUTE_AMBER, SELECTED, TEXT,
         },
-        UiDispatcher, UiEvent,
+        widgets::{action_button, empty_note, overlay_shell, popover_header, ButtonSize},
+        UiDispatcher,
     },
 };
-
-const REJECT_BG: u32 = 0x35_20_20;
-const REJECT_HOVER_BG: u32 = 0x47_29_29;
 
 pub(crate) fn render_transfers_hud(
     props: &TransfersHudProps,
@@ -23,24 +24,16 @@ pub(crate) fn render_transfers_hud(
 ) -> impl IntoElement {
     let empty = props.from_student.is_empty() && props.to_student.is_empty();
 
-    div()
-        .id("transfers-hud")
+    overlay_shell("transfers-hud", TRANSFERS_HUD_WIDTH)
         .absolute()
         .bottom(px(12.0))
         .right(px(12.0))
-        .w(TRANSFERS_HUD_WIDTH)
         .max_w_full()
-        .flex()
-        .flex_col()
-        .occlude()
-        .rounded_sm()
-        .border_1()
-        .border_color(rgb(BORDER))
-        .bg(rgb(PANEL))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
-        .child(render_header(props.header.clone(), dispatch))
+        .child(popover_header(
+            props.header.clone(),
+            "transfers-hud-close",
+            dispatch.intent_callback(UserIntent::CloseTransfersHud),
+        ))
         .child(
             div()
                 .id("transfers-hud-body")
@@ -50,14 +43,7 @@ pub(crate) fn render_transfers_hud(
                 .overflow_y_scroll()
                 .py_1()
                 .when(empty, |body| {
-                    body.child(
-                        div()
-                            .px_3()
-                            .py_2()
-                            .text_xs()
-                            .text_color(rgb(MUTED))
-                            .child("No pending transfers."),
-                    )
+                    body.child(empty_note("No pending transfers."))
                 })
                 .when(!props.from_student.is_empty(), |body| {
                     body.child(section_label("FROM STUDENT")).children(
@@ -81,41 +67,6 @@ pub(crate) fn render_transfers_hud(
                             .map(|(index, row)| render_inbound_row(index, row, dispatch)),
                     )
                 }),
-        )
-}
-
-fn render_header(header: SharedString, dispatch: &UiDispatcher) -> impl IntoElement {
-    div()
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap_2()
-        .px_3()
-        .py_1()
-        .border_b_1()
-        .border_color(rgb(BORDER))
-        .child(
-            div()
-                .text_xs()
-                .text_color(rgb(MUTED))
-                .truncate()
-                .child(header),
-        )
-        .child(
-            div()
-                .id("transfers-hud-close")
-                .w(px(20.0))
-                .h(px(20.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_sm()
-                .text_sm()
-                .text_color(rgb(MUTED))
-                .cursor_pointer()
-                .hover(|button| button.bg(rgb(BUTTON_BG)).text_color(rgb(TEXT)))
-                .on_click(dispatch.callback(UiEvent::CloseTransfersHud))
-                .child("×"),
         )
 }
 
@@ -148,7 +99,7 @@ fn render_outbound_row(
             el.hover(|style| style.bg(rgb(LIST_ROW_HOVER)))
         })
         .cursor_pointer()
-        .on_click(dispatch.callback(UiEvent::SelectListRow(aircraft_id.clone())))
+        .on_click(dispatch.intent_callback(UserIntent::SelectAircraft(Some(aircraft_id.clone()))))
         .child(
             div()
                 .flex()
@@ -180,7 +131,7 @@ fn render_outbound_row(
                 .child(hud_action_button(
                     ("trf-accept", index),
                     "✓",
-                    (SELECTED, AIRCRAFT_SELECTED, AIRCRAFT_SELECTED, BUTTON_HOVER),
+                    UiTone::Active,
                     aircraft_id.clone(),
                     AircraftAction::AcceptOutboundTransfer,
                     dispatch,
@@ -188,12 +139,7 @@ fn render_outbound_row(
                 .child(hud_action_button(
                     ("trf-reject", index),
                     "×",
-                    (
-                        REJECT_BG,
-                        SID_MISMATCH_CORAL,
-                        SID_MISMATCH_CORAL,
-                        REJECT_HOVER_BG,
-                    ),
+                    UiTone::Danger,
                     aircraft_id,
                     AircraftAction::RejectOutboundTransfer,
                     dispatch,
@@ -220,7 +166,7 @@ fn render_inbound_row(
             el.hover(|style| style.bg(rgb(LIST_ROW_HOVER)))
         })
         .cursor_pointer()
-        .on_click(dispatch.callback(UiEvent::SelectListRow(aircraft_id.clone())))
+        .on_click(dispatch.intent_callback(UserIntent::SelectAircraft(Some(aircraft_id.clone()))))
         .child(
             div()
                 .flex()
@@ -246,7 +192,7 @@ fn render_inbound_row(
         .child(hud_action_button(
             ("trf-cancel", index),
             "Cancel",
-            (BUTTON_BG, BORDER, TEXT, BUTTON_HOVER),
+            UiTone::Neutral,
             aircraft_id,
             AircraftAction::CancelInboundTransfer,
             dispatch,
@@ -256,36 +202,30 @@ fn render_inbound_row(
 fn hud_action_button(
     id: (&'static str, usize),
     label: &'static str,
-    colors: (u32, u32, u32, u32),
+    tone: UiTone,
     aircraft_id: atc_shared::ids::AircraftId,
     action: AircraftAction,
     dispatch: &UiDispatcher,
 ) -> impl IntoElement {
-    let (bg, border, text, hover_bg) = colors;
     let dispatch = dispatch.clone();
-    div()
-        .id(id)
-        .px_2()
-        .py(px(1.0))
-        .rounded_sm()
-        .border_1()
-        .bg(rgb(bg))
-        .border_color(rgb(border))
-        .text_xs()
-        .text_color(rgb(text))
-        .cursor_pointer()
-        .hover(move |style| style.bg(rgb(hover_bg)))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(move |_, window, cx| {
+    action_button(
+        id,
+        label,
+        tone,
+        true,
+        ButtonSize::Compact,
+        false,
+        move |_, window, cx| {
             cx.stop_propagation();
-            dispatch.emit(
-                UiEvent::TransferHudAction {
+            dispatch.emit_intent(
+                UserIntent::TransferHudAction {
                     aircraft_id: aircraft_id.clone(),
                     action: action.clone(),
                 },
                 window,
                 cx,
             );
-        })
-        .child(label)
+        },
+    )
+    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }

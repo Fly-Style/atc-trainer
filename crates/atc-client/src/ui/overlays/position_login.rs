@@ -1,13 +1,13 @@
 use gpui::{div, prelude::*, px, rgb, FontWeight, SharedString};
 
 use crate::{
-    core::student::login::{PositionLoginOption, PositionLoginProps},
+    core::{student::login::{PositionLoginOption, PositionLoginProps}, workspace::UserIntent},
     ui::{
         theme::{
             error_banner, AIRCRAFT_SELECTED, BORDER, BUTTON_BG, BUTTON_DISABLED, BUTTON_HOVER,
             LIST_ROW_HOVER, MUTED, PANEL, SELECTED, TEXT,
         },
-        UiDispatcher, UiEvent,
+        UiDispatcher,
     },
 };
 
@@ -59,7 +59,7 @@ pub(crate) fn render_position_login(
                 .text_color(rgb(AIRCRAFT_SELECTED))
                 .hover(|style| style.bg(rgb(BUTTON_HOVER)))
                 .cursor_pointer()
-                .on_click(dispatch.callback(UiEvent::ConfirmPositionLogin))
+                .on_click(dispatch.intent_callback(UserIntent::ConfirmPositionLogin))
         })
         .when(!props.confirm_enabled, |button| {
             button
@@ -144,7 +144,7 @@ fn render_option_row(
         })
         .when(!submitting, |row| {
             row.cursor_pointer()
-                .on_click(dispatch.callback(UiEvent::SelectLoginPosition(callsign)))
+                .on_click(dispatch.intent_callback(UserIntent::SelectLoginPosition(callsign)))
         })
         .child(
             div()

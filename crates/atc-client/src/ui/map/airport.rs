@@ -18,27 +18,47 @@ pub(super) fn paint_airport(
     window: &mut Window,
     cx: &mut App,
 ) -> Vec<Bounds<Pixels>> {
-    // Fills share the same transform as the linework and are painted beneath it.
+    let left = bounds.left();
+    let right = bounds.right();
+    let top = bounds.top();
+    let bottom = bounds.bottom();
+
+    // Fills share the same transform as the linework and are painted beneath it,
+    // culling polygons whose bounding boxes lie completely outside the viewport.
+    let mut projected_fill: Vec<Point<Pixels>> = Vec::new();
     for fill in &airport.fills {
-        if let Some((first, rest)) = fill.vertices.split_first() {
-            let mut path = PathBuilder::fill();
-            path.move_to(project(*first));
-            for vertex in rest {
-                path.line_to(project(*vertex));
-            }
-            path.close();
-            if let Ok(path) = path.build() {
-                window.paint_path(path, rgb(fill.color));
-            }
+        let Some((&first, rest)) = fill.vertices.split_first() else {
+            continue;
+        };
+        projected_fill.clear();
+        let first_px = project(first);
+        projected_fill.push(first_px);
+        let (mut min_x, mut max_x) = (first_px.x, first_px.x);
+        let (mut min_y, mut max_y) = (first_px.y, first_px.y);
+        for &vertex in rest {
+            let pt = project(vertex);
+            min_x = min_x.min(pt.x);
+            max_x = max_x.max(pt.x);
+            min_y = min_y.min(pt.y);
+            max_y = max_y.max(pt.y);
+            projected_fill.push(pt);
+        }
+        if max_x < left || min_x > right || max_y < top || min_y > bottom {
+            continue;
+        }
+        let mut path = PathBuilder::fill();
+        path.move_to(first_px);
+        for &vertex in &projected_fill[1..] {
+            path.line_to(vertex);
+        }
+        path.close();
+        if let Ok(path) = path.build() {
+            window.paint_path(path, rgb(fill.color));
         }
     }
 
     // Batch equal styles without heap-heavy BTreeMap nodes (there are at most 5 styles),
     // culling lines whose bounding boxes lie completely outside the viewport.
-    let left = bounds.left();
-    let right = bounds.right();
-    let top = bounds.top();
-    let bottom = bounds.bottom();
     let mut paths: Vec<((bool, u32), PathBuilder)> = Vec::with_capacity(6);
     for line in &airport.lines {
         let start = project(line.start);
@@ -125,7 +145,7 @@ fn paint_labels(
             let text =
                 window
                     .text_system()
-                    .shape_line(label.text.clone().into(), font_size, &[run], None);
+                    .shape_line(label.text.clone(), font_size, &[run], None);
             let gap = px(match (runway, anchors.is_empty()) {
                 (true, _) => 8.0,
                 (false, true) => 4.0,

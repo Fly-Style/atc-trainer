@@ -16,8 +16,8 @@ use atc_client::{
         },
         student::marks::EditableListCell,
         workspace::{
-            KeyCommand, Transition, WorkspaceConfig, WorkspaceEffect, WorkspaceIntent,
-            WorkspaceState,
+            AtcNeighborsIntent, KeyCommand, ListIntent, PushbackIntent, RouteIntent, RuntimeEvent,
+            Transition, UserIntent, VectorIntent, WorkspaceConfig, WorkspaceEffect, WorkspaceState,
         },
     },
     sector,
@@ -69,7 +69,7 @@ fn is_ctrl_hold_vectoring(workspace: &WorkspaceState) -> bool {
 }
 
 fn press_escape(workspace: &mut WorkspaceState) -> Transition {
-    workspace.apply(WorkspaceIntent::Key(KeyCommand::Escape, map_bounds()))
+    workspace.apply(UserIntent::Key(KeyCommand::Escape, map_bounds()))
 }
 
 fn anchor_index(workspace: &WorkspaceState, id: &str) -> usize {
@@ -173,15 +173,15 @@ fn airborne_workspace() -> (WorkspaceState, AircraftId, SectorId) {
     };
 
     let mut workspace = WorkspaceState::new(WorkspaceConfig::default());
-    workspace.apply(WorkspaceIntent::StartSectorLoad(manifest));
-    workspace.apply(WorkspaceIntent::SectorLoaded {
+    workspace.apply(RuntimeEvent::StartSectorLoad(manifest));
+    workspace.apply(RuntimeEvent::SectorLoaded {
         file_name: "UKBU.isc".into(),
         result: Ok(Box::new(loaded)),
     });
-    workspace.apply(WorkspaceIntent::ServerEventReceived(Box::new(
+    workspace.apply(RuntimeEvent::ServerEventReceived(Box::new(
         ServerEvent::SessionState(Box::new(snapshot)),
     )));
-    workspace.apply(WorkspaceIntent::SelectAircraft(Some(ac_id.clone())));
+    workspace.apply(UserIntent::SelectAircraft(Some(ac_id.clone())));
     (workspace, ac_id, sector_id)
 }
 
@@ -234,21 +234,21 @@ fn mixed_traffic_workspace() -> (WorkspaceState, AircraftId, AircraftId, Aircraf
         server_time: OffsetDateTime::now_utc(),
         revision: 2,
     };
-    workspace.apply(WorkspaceIntent::ServerEventReceived(Box::new(
+    workspace.apply(RuntimeEvent::ServerEventReceived(Box::new(
         ServerEvent::SessionState(Box::new(snapshot)),
     )));
-    workspace.apply(WorkspaceIntent::SelectAircraft(Some(air_id.clone())));
+    workspace.apply(UserIntent::SelectAircraft(Some(air_id.clone())));
     (workspace, air_id, gnd_id, taxi_id)
 }
 
 fn joined_student_workspace(label_control: LabelControlState) -> (WorkspaceState, AircraftId) {
     let (mut workspace, ac_id, sector_id) = airborne_workspace();
-    workspace.apply(WorkspaceIntent::ShowJoinForm);
-    workspace.apply(WorkspaceIntent::SubmitJoin {
+    workspace.apply(UserIntent::ShowJoinForm);
+    workspace.apply(UserIntent::SubmitJoin {
         address_result: Ok("http://127.0.0.1:8080".into()),
         raw_invitation: "join-C".into(),
     });
-    workspace.apply(WorkspaceIntent::JoinCompleted {
+    workspace.apply(RuntimeEvent::JoinCompleted {
         address: "http://127.0.0.1:8080".into(),
         result: Ok(Box::new(JoinStudentResponse {
             student_token: StudentToken::new("stu_1"),
@@ -291,7 +291,7 @@ fn joined_student_workspace(label_control: LabelControlState) -> (WorkspaceState
         server_time: OffsetDateTime::now_utc(),
         revision: 1,
     };
-    workspace.apply(WorkspaceIntent::ServerEventReceived(Box::new(
+    workspace.apply(RuntimeEvent::ServerEventReceived(Box::new(
         ServerEvent::SessionState(Box::new(snapshot)),
     )));
     (workspace, ac_id)
@@ -304,7 +304,7 @@ fn dismissing_airborne_speed_editor_after_invalid_input_clears_inline_hint() {
     // Because `hint` lives inside `AirborneEditor`, dismissing the editor drops the hint too.
     let (mut workspace, _ac_id, _sector_id) = airborne_workspace();
 
-    let open = workspace.apply(WorkspaceIntent::ControlPanelAction(
+    let open = workspace.apply(UserIntent::ControlPanelAction(
         ControlPanelAction::OpenAirborneEditor(AirborneEditField::Speed),
     ));
     assert!(open
@@ -312,7 +312,7 @@ fn dismissing_airborne_speed_editor_after_invalid_input_clears_inline_hint() {
         .iter()
         .any(|e| matches!(e, WorkspaceEffect::OpenAirborneInput { .. })));
 
-    let invalid = workspace.apply(WorkspaceIntent::SubmitAirborneInput("999".into()));
+    let invalid = workspace.apply(UserIntent::SubmitAirborneInput("999".into()));
     assert!(invalid.changed);
     assert!(matches!(
         instructor(&workspace).interaction.airborne_editor,
@@ -322,7 +322,7 @@ fn dismissing_airborne_speed_editor_after_invalid_input_clears_inline_hint() {
         })
     ));
 
-    let dismiss = workspace.apply(WorkspaceIntent::ControlPanelAction(
+    let dismiss = workspace.apply(UserIntent::ControlPanelAction(
         ControlPanelAction::DismissAirborneEditor,
     ));
     assert!(dismiss
@@ -332,7 +332,7 @@ fn dismissing_airborne_speed_editor_after_invalid_input_clears_inline_hint() {
     assert_eq!(instructor(&workspace).interaction.airborne_editor, None);
 
     // Re-opening starts with no stale hint.
-    workspace.apply(WorkspaceIntent::ControlPanelAction(
+    workspace.apply(UserIntent::ControlPanelAction(
         ControlPanelAction::OpenAirborneEditor(AirborneEditField::Speed),
     ));
     assert_eq!(
@@ -352,14 +352,14 @@ fn context_menu_vector_heading_closes_open_airborne_editor() {
     // the inline speed editor and emits `CloseAirborneInput`.
     let (mut workspace, ac_id, _sector_id) = airborne_workspace();
 
-    workspace.apply(WorkspaceIntent::ControlPanelAction(
+    workspace.apply(UserIntent::ControlPanelAction(
         ControlPanelAction::OpenAirborneEditor(AirborneEditField::Speed),
     ));
-    workspace.apply(WorkspaceIntent::OpenAircraftMenu {
+    workspace.apply(UserIntent::OpenAircraftMenu {
         aircraft_id: Some(ac_id),
         anchor: point(px(200.0), px(200.0)),
     });
-    let vector = workspace.apply(WorkspaceIntent::ChooseAircraftMenuAction(
+    let vector = workspace.apply(UserIntent::ChooseAircraftMenuAction(
         MenuAction::StartVectorHeading,
     ));
     assert!(vector.changed);
@@ -382,11 +382,11 @@ fn instructor_escape_dismissal_precedence_unwinds_stacked_layers_in_order() {
     // 1) airspace menu -> ATC neighbors -> airborne editor -> selection (and separately vectoring
     //    -> context menu -> selection, since starting vectoring closes any open airborne editor).
     let (mut workspace, ac_id, _sector_id) = airborne_workspace();
-    workspace.apply(WorkspaceIntent::ControlPanelAction(
+    workspace.apply(UserIntent::ControlPanelAction(
         ControlPanelAction::OpenAirborneEditor(AirborneEditField::Speed),
     ));
-    workspace.apply(WorkspaceIntent::ToggleAtcNeighbors);
-    workspace.apply(WorkspaceIntent::ToggleAirspaceMenu);
+    workspace.apply(UserIntent::AtcNeighbors(AtcNeighborsIntent::Toggle));
+    workspace.apply(UserIntent::ToggleAirspaceMenu);
 
     assert!(instructor(&workspace).atc_neighbors_open);
     assert_eq!(
@@ -440,7 +440,7 @@ fn instructor_escape_dismissal_precedence_unwinds_stacked_layers_in_order() {
     );
 
     // Vectoring: Escape #4 cancels vectoring while preserving selection.
-    workspace.apply(WorkspaceIntent::ControlPanelAction(
+    workspace.apply(UserIntent::ControlPanelAction(
         ControlPanelAction::ToggleVectorHeading,
     ));
     assert!(is_vectoring(&workspace));
@@ -453,7 +453,7 @@ fn instructor_escape_dismissal_precedence_unwinds_stacked_layers_in_order() {
     );
 
     // Open aircraft menu: Escape #5 closes menu while preserving selection; Escape #6 deselects.
-    workspace.apply(WorkspaceIntent::OpenAircraftMenu {
+    workspace.apply(UserIntent::OpenAircraftMenu {
         aircraft_id: Some(ac_id.clone()),
         anchor: point(px(150.0), px(150.0)),
     });
@@ -473,20 +473,20 @@ fn instructor_escape_unwinds_pushback_popover_landing_pick_and_route_pick() {
     let (mut workspace, air_id, gnd_id, taxi_id) = mixed_traffic_workspace();
 
     // Pushback heading popover -> pushback mode -> selection.
-    workspace.apply(WorkspaceIntent::SelectAircraft(Some(gnd_id.clone())));
-    workspace.apply(WorkspaceIntent::OpenAircraftMenu {
+    workspace.apply(UserIntent::SelectAircraft(Some(gnd_id.clone())));
+    workspace.apply(UserIntent::OpenAircraftMenu {
         aircraft_id: Some(gnd_id.clone()),
         anchor: point(px(100.0), px(100.0)),
     });
-    workspace.apply(WorkspaceIntent::ChooseAircraftMenuAction(
+    workspace.apply(UserIntent::ChooseAircraftMenuAction(
         MenuAction::Pushback {
             with_startup: false,
         },
     ));
     let pb2 = anchor_index(&workspace, "PB-2");
-    workspace.apply(WorkspaceIntent::ClickPushbackMap {
+    workspace.apply(UserIntent::Pushback(PushbackIntent::ClickMap {
         hit_anchor: Some(pb2),
-    });
+    }));
     assert!(matches!(
         instructor(&workspace).interaction.mode,
         InteractionMode::PickPushback {
@@ -514,8 +514,8 @@ fn instructor_escape_unwinds_pushback_popover_landing_pick_and_route_pick() {
     );
 
     // Route picking -> Escape exits to Idle, keeping selection.
-    workspace.apply(WorkspaceIntent::SelectAircraft(Some(taxi_id.clone())));
-    workspace.apply(WorkspaceIntent::ToggleRoutePicking);
+    workspace.apply(UserIntent::SelectAircraft(Some(taxi_id.clone())));
+    workspace.apply(UserIntent::Route(RouteIntent::TogglePicking));
     assert_eq!(
         instructor(&workspace).interaction.mode,
         InteractionMode::PickRoute
@@ -531,8 +531,8 @@ fn instructor_escape_unwinds_pushback_popover_landing_pick_and_route_pick() {
     );
 
     // Landing pick -> Escape exits to Idle, keeping selection.
-    workspace.apply(WorkspaceIntent::SelectAircraft(Some(air_id.clone())));
-    workspace.apply(WorkspaceIntent::ControlPanelAction(
+    workspace.apply(UserIntent::SelectAircraft(Some(air_id.clone())));
+    workspace.apply(UserIntent::ControlPanelAction(
         ControlPanelAction::PickLanding(LandingOption::FullStop),
     ));
     assert_eq!(
@@ -556,7 +556,7 @@ fn instructor_escape_unwinds_pushback_popover_landing_pick_and_route_pick() {
 fn student_escape_precedence_and_join_form_dismissal() {
     // 1. JoinForm Escape returns to Instructor role.
     let (mut join_ws, _, _) = airborne_workspace();
-    join_ws.apply(WorkspaceIntent::ShowJoinForm);
+    join_ws.apply(UserIntent::ShowJoinForm);
     assert!(matches!(
         join_ws.role(),
         ClientRole::Student(StudentRoleState::JoinForm { .. })
@@ -566,13 +566,13 @@ fn student_escape_precedence_and_join_form_dismissal() {
 
     // 2. Assumed aircraft: airspace menu -> cell editor -> selection.
     let (mut assumed_ws, ac_id) = joined_student_workspace(LabelControlState::Assumed);
-    assumed_ws.apply(WorkspaceIntent::SelectAircraft(Some(ac_id.clone())));
-    assumed_ws.apply(WorkspaceIntent::OpenListCellEditor {
+    assumed_ws.apply(UserIntent::SelectAircraft(Some(ac_id.clone())));
+    assumed_ws.apply(UserIntent::List(ListIntent::OpenCellEditor {
         list: TrafficListKind::Departures,
         aircraft_id: ac_id.clone(),
         cell: EditableListCell::Remarks,
-    });
-    assumed_ws.apply(WorkspaceIntent::ToggleAirspaceMenu);
+    }));
+    assumed_ws.apply(UserIntent::ToggleAirspaceMenu);
 
     // Escape #1: airspace menu closes first (cell editor stays open).
     assert!(press_escape(&mut assumed_ws).changed);
@@ -589,12 +589,12 @@ fn student_escape_precedence_and_join_form_dismissal() {
 
     // 3. Free aircraft: aircraft menu -> runway picker -> selection.
     let (mut menu_ws, menu_id) = joined_student_workspace(LabelControlState::Free);
-    menu_ws.apply(WorkspaceIntent::SelectAircraft(Some(menu_id.clone())));
-    menu_ws.apply(WorkspaceIntent::OpenAircraftMenu {
+    menu_ws.apply(UserIntent::SelectAircraft(Some(menu_id.clone())));
+    menu_ws.apply(UserIntent::OpenAircraftMenu {
         aircraft_id: Some(menu_id.clone()),
         anchor: point(px(120.0), px(120.0)),
     });
-    menu_ws.apply(WorkspaceIntent::ToggleRunwayPicker);
+    menu_ws.apply(UserIntent::ToggleRunwayPicker);
     assert!(student(&menu_ws).menu_anchor().is_some());
     assert!(student(&menu_ws).runway_picker_open);
 
@@ -610,13 +610,13 @@ fn student_escape_precedence_and_join_form_dismissal() {
 
     // 4. Free aircraft: runway picker -> edit_hint -> selection (`||` short-circuit).
     let (mut free_ws, free_id) = joined_student_workspace(LabelControlState::Free);
-    free_ws.apply(WorkspaceIntent::SelectAircraft(Some(free_id.clone())));
-    free_ws.apply(WorkspaceIntent::OpenListCellEditor {
+    free_ws.apply(UserIntent::SelectAircraft(Some(free_id.clone())));
+    free_ws.apply(UserIntent::List(ListIntent::OpenCellEditor {
         list: TrafficListKind::Departures,
         aircraft_id: free_id.clone(),
         cell: EditableListCell::Remarks,
-    });
-    free_ws.apply(WorkspaceIntent::ToggleRunwayPicker);
+    }));
+    free_ws.apply(UserIntent::ToggleRunwayPicker);
     assert!(student(&free_ws).runway_picker_open);
     assert!(student(&free_ws).edit_hint.is_some());
 
@@ -645,31 +645,31 @@ fn pointer_matrix_idle_and_ctrl_hold_vectoring() {
     let vector_cursor = point(px(620.0), px(250.0));
 
     // Idle + Left (Ctrl=false) on empty map clears selection; on aircraft selects it.
-    ws.apply(WorkspaceIntent::SelectAircraft(None));
+    ws.apply(UserIntent::SelectAircraft(None));
     assert_eq!(instructor(&ws).interaction.selected_aircraft, None);
 
     // Idle + Ctrl=true on ground (non-vectorable) aircraft stays Idle.
-    ws.apply(WorkspaceIntent::SelectAircraft(Some(gnd_id)));
-    let ctrl_gnd = ws.apply(WorkspaceIntent::ControlKeyChanged {
+    ws.apply(UserIntent::SelectAircraft(Some(gnd_id)));
+    let ctrl_gnd = ws.apply(UserIntent::Vector(VectorIntent::ControlKeyChanged {
         pressed: true,
         cursor: Some(vector_cursor),
-    });
+    }));
     assert!(!ctrl_gnd.changed);
     assert!(!is_vectoring(&ws));
 
     // Idle + Ctrl=true on airborne aircraft enters ControlHold; Left/Ctrl-Right commits heading.
-    ws.apply(WorkspaceIntent::SelectAircraft(Some(air_id.clone())));
-    let ctrl_air = ws.apply(WorkspaceIntent::ControlKeyChanged {
+    ws.apply(UserIntent::SelectAircraft(Some(air_id.clone())));
+    let ctrl_air = ws.apply(UserIntent::Vector(VectorIntent::ControlKeyChanged {
         pressed: true,
         cursor: Some(vector_cursor),
-    });
+    }));
     assert!(ctrl_air.changed);
     assert!(is_ctrl_hold_vectoring(&ws));
 
-    let commit = ws.apply(WorkspaceIntent::ClickVectorMap {
+    let commit = ws.apply(UserIntent::Vector(VectorIntent::ClickMap {
         cursor: vector_cursor,
         map_bounds: map,
-    });
+    }));
     assert!(commit.stop_propagation);
     assert!(commit.effects.iter().any(|e| matches!(
         e,
@@ -678,26 +678,26 @@ fn pointer_matrix_idle_and_ctrl_hold_vectoring() {
     assert!(!is_vectoring(&ws));
 
     // Idle + Ctrl=true is blocked while aircraft context menu or airborne editor is open.
-    ws.apply(WorkspaceIntent::OpenAircraftMenu {
+    ws.apply(UserIntent::OpenAircraftMenu {
         aircraft_id: Some(air_id),
         anchor: point(px(100.0), px(100.0)),
     });
     assert!(!ws
-        .apply(WorkspaceIntent::ControlKeyChanged {
+        .apply(UserIntent::Vector(VectorIntent::ControlKeyChanged {
             pressed: true,
             cursor: Some(vector_cursor),
-        })
+        }))
         .changed);
-    ws.apply(WorkspaceIntent::DismissAircraftMenu);
+    ws.apply(UserIntent::DismissAircraftMenu);
 
-    ws.apply(WorkspaceIntent::ControlPanelAction(
+    ws.apply(UserIntent::ControlPanelAction(
         ControlPanelAction::OpenAirborneEditor(AirborneEditField::Altitude),
     ));
     assert!(!ws
-        .apply(WorkspaceIntent::ControlKeyChanged {
+        .apply(UserIntent::Vector(VectorIntent::ControlKeyChanged {
             pressed: true,
             cursor: Some(vector_cursor),
-        })
+        }))
         .changed);
 }
 
@@ -707,19 +707,19 @@ fn pointer_matrix_vectoring_manual_vs_ctrl_hold() {
     let vector_cursor = point(px(620.0), px(250.0));
 
     // Manual vectoring: Ctrl release does NOT cancel; Right-click (Ctrl=false) cancels without menu.
-    ws.apply(WorkspaceIntent::ControlPanelAction(
+    ws.apply(UserIntent::ControlPanelAction(
         ControlPanelAction::ToggleVectorHeading,
     ));
     assert!(is_vectoring(&ws) && !is_ctrl_hold_vectoring(&ws));
     assert!(!ws
-        .apply(WorkspaceIntent::ControlKeyChanged {
+        .apply(UserIntent::Vector(VectorIntent::ControlKeyChanged {
             pressed: false,
             cursor: Some(vector_cursor),
-        })
+        }))
         .changed);
     assert!(is_vectoring(&ws));
 
-    let right_cancel = ws.apply(WorkspaceIntent::OpenAircraftMenu {
+    let right_cancel = ws.apply(UserIntent::OpenAircraftMenu {
         aircraft_id: Some(air_id),
         anchor: point(px(200.0), px(200.0)),
     });
@@ -728,15 +728,15 @@ fn pointer_matrix_vectoring_manual_vs_ctrl_hold() {
     assert_eq!(instructor(&ws).interaction.menu_anchor(), None);
 
     // ControlHold vectoring: Ctrl release cancels back to Idle.
-    ws.apply(WorkspaceIntent::ControlKeyChanged {
+    ws.apply(UserIntent::Vector(VectorIntent::ControlKeyChanged {
         pressed: true,
         cursor: Some(vector_cursor),
-    });
+    }));
     assert!(is_ctrl_hold_vectoring(&ws));
-    let release = ws.apply(WorkspaceIntent::ControlKeyChanged {
+    let release = ws.apply(UserIntent::Vector(VectorIntent::ControlKeyChanged {
         pressed: false,
         cursor: Some(vector_cursor),
-    });
+    }));
     assert!(release.changed);
     assert!(!is_vectoring(&ws));
 }
@@ -748,13 +748,13 @@ fn pointer_matrix_pushback_and_popover_outside_clicks() {
     let pb1 = anchor_index(&ws, "PB-1");
     let pb2 = anchor_index(&ws, "PB-2");
 
-    ws.apply(WorkspaceIntent::SelectAircraft(Some(gnd_id.clone())));
+    ws.apply(UserIntent::SelectAircraft(Some(gnd_id.clone())));
     let enter_pushback = |ws: &mut WorkspaceState, with_startup| {
-        ws.apply(WorkspaceIntent::OpenAircraftMenu {
+        ws.apply(UserIntent::OpenAircraftMenu {
             aircraft_id: Some(gnd_id.clone()),
             anchor: point(px(100.0), px(100.0)),
         });
-        ws.apply(WorkspaceIntent::ChooseAircraftMenuAction(
+        ws.apply(UserIntent::ChooseAircraftMenuAction(
             MenuAction::Pushback { with_startup },
         ));
     };
@@ -762,14 +762,14 @@ fn pointer_matrix_pushback_and_popover_outside_clicks() {
     // Ctrl-hold ignored while picking pushback; single-heading anchor dispatches immediately.
     enter_pushback(&mut ws, false);
     assert!(!ws
-        .apply(WorkspaceIntent::ControlKeyChanged {
+        .apply(UserIntent::Vector(VectorIntent::ControlKeyChanged {
             pressed: true,
             cursor: Some(vector_cursor),
-        })
+        }))
         .changed);
-    let single = ws.apply(WorkspaceIntent::ClickPushbackMap {
+    let single = ws.apply(UserIntent::Pushback(PushbackIntent::ClickMap {
         hit_anchor: Some(pb1),
-    });
+    }));
     assert!(single.effects.iter().any(|e| matches!(
         e,
         WorkspaceEffect::SendTrainerCommand(cmd) if matches!(**cmd, TrainerCommand::StartPushback { .. })
@@ -778,51 +778,51 @@ fn pointer_matrix_pushback_and_popover_outside_clicks() {
 
     // Multi-heading anchor opens popover -> outside-click (Right, Left-switch, Left-empty, outside-map).
     enter_pushback(&mut ws, true);
-    ws.apply(WorkspaceIntent::ClickPushbackMap {
+    ws.apply(UserIntent::Pushback(PushbackIntent::ClickMap {
         hit_anchor: Some(pb2),
-    });
-    let right_popover = ws.apply(WorkspaceIntent::PushbackPopoverOutsideClick {
+    }));
+    let right_popover = ws.apply(UserIntent::Pushback(PushbackIntent::OutsideClick {
         in_map: true,
         button: OutsideClickButton::Right,
         hit_pushback_anchor: None,
-    });
+    }));
     assert!(!right_popover.changed && !right_popover.stop_propagation);
 
-    let switch_anchor = ws.apply(WorkspaceIntent::PushbackPopoverOutsideClick {
+    let switch_anchor = ws.apply(UserIntent::Pushback(PushbackIntent::OutsideClick {
         in_map: true,
         button: OutsideClickButton::Left,
         hit_pushback_anchor: Some(pb1),
-    });
+    }));
     assert!(switch_anchor.changed && !switch_anchor.stop_propagation);
 
-    ws.apply(WorkspaceIntent::ClickPushbackMap {
+    ws.apply(UserIntent::Pushback(PushbackIntent::ClickMap {
         hit_anchor: Some(pb2),
-    });
-    let empty_map = ws.apply(WorkspaceIntent::PushbackPopoverOutsideClick {
+    }));
+    let empty_map = ws.apply(UserIntent::Pushback(PushbackIntent::OutsideClick {
         in_map: true,
         button: OutsideClickButton::Left,
         hit_pushback_anchor: None,
-    });
+    }));
     assert!(empty_map.changed && empty_map.stop_propagation);
 
-    ws.apply(WorkspaceIntent::ClickPushbackMap {
+    ws.apply(UserIntent::Pushback(PushbackIntent::ClickMap {
         hit_anchor: Some(pb2),
-    });
-    let outside_map = ws.apply(WorkspaceIntent::PushbackPopoverOutsideClick {
+    }));
+    let outside_map = ws.apply(UserIntent::Pushback(PushbackIntent::OutsideClick {
         in_map: false,
         button: OutsideClickButton::Left,
         hit_pushback_anchor: None,
-    });
+    }));
     assert!(outside_map.changed && !outside_map.stop_propagation);
     assert_eq!(instructor(&ws).interaction.mode, InteractionMode::Idle);
 
     // Miss cancels pushback; Right-click on aircraft cancels pushback and opens context menu.
     enter_pushback(&mut ws, false);
-    ws.apply(WorkspaceIntent::ClickPushbackMap { hit_anchor: None });
+    ws.apply(UserIntent::Pushback(PushbackIntent::ClickMap { hit_anchor: None }));
     assert_eq!(instructor(&ws).interaction.mode, InteractionMode::Idle);
 
     enter_pushback(&mut ws, false);
-    ws.apply(WorkspaceIntent::OpenAircraftMenu {
+    ws.apply(UserIntent::OpenAircraftMenu {
         aircraft_id: Some(gnd_id),
         anchor: point(px(120.0), px(120.0)),
     });
@@ -838,16 +838,16 @@ fn pointer_matrix_landing_pick_and_route_pick() {
     let twy = anchor_index(&ws, "TWY-A");
 
     // PickLanding: Ctrl ignored, hit TDZ dispatches Land + Idle, miss cancels, Right opens menu.
-    ws.apply(WorkspaceIntent::ControlPanelAction(
+    ws.apply(UserIntent::ControlPanelAction(
         ControlPanelAction::PickLanding(LandingOption::FullStop),
     ));
     assert!(!ws
-        .apply(WorkspaceIntent::ControlKeyChanged {
+        .apply(UserIntent::Vector(VectorIntent::ControlKeyChanged {
             pressed: true,
             cursor: Some(vector_cursor),
-        })
+        }))
         .changed);
-    let land = ws.apply(WorkspaceIntent::ClickLandingMap {
+    let land = ws.apply(UserIntent::ClickLandingMap {
         hit_tdz_anchor: Some(tdz),
     });
     assert!(land.effects.iter().any(|e| matches!(
@@ -856,18 +856,18 @@ fn pointer_matrix_landing_pick_and_route_pick() {
     )));
     assert_eq!(instructor(&ws).interaction.mode, InteractionMode::Idle);
 
-    ws.apply(WorkspaceIntent::ControlPanelAction(
+    ws.apply(UserIntent::ControlPanelAction(
         ControlPanelAction::PickLanding(LandingOption::TouchAndGo),
     ));
-    ws.apply(WorkspaceIntent::ClickLandingMap {
+    ws.apply(UserIntent::ClickLandingMap {
         hit_tdz_anchor: None,
     });
     assert_eq!(instructor(&ws).interaction.mode, InteractionMode::Idle);
 
-    ws.apply(WorkspaceIntent::ControlPanelAction(
+    ws.apply(UserIntent::ControlPanelAction(
         ControlPanelAction::PickLanding(LandingOption::FullStop),
     ));
-    ws.apply(WorkspaceIntent::OpenAircraftMenu {
+    ws.apply(UserIntent::OpenAircraftMenu {
         aircraft_id: Some(air_id.clone()),
         anchor: point(px(150.0), px(150.0)),
     });
@@ -876,43 +876,43 @@ fn pointer_matrix_landing_pick_and_route_pick() {
 
     // PickRoute: Ctrl ignored, taxi click appends route (stays PickRoute), empty Left/Right stay PickRoute,
     // clicking another aircraft switches selection and resets to Idle.
-    ws.apply(WorkspaceIntent::SelectAircraft(Some(taxi_id)));
-    ws.apply(WorkspaceIntent::ToggleRoutePicking);
+    ws.apply(UserIntent::SelectAircraft(Some(taxi_id)));
+    ws.apply(UserIntent::Route(RouteIntent::TogglePicking));
     assert!(!ws
-        .apply(WorkspaceIntent::ControlKeyChanged {
+        .apply(UserIntent::Vector(VectorIntent::ControlKeyChanged {
             pressed: true,
             cursor: Some(vector_cursor),
-        })
+        }))
         .changed);
 
-    let route_step = ws.apply(WorkspaceIntent::ClickRouteMap {
+    let route_step = ws.apply(UserIntent::Route(RouteIntent::ClickMap {
         hit_taxi_anchor: Some(twy),
         hit_aircraft: None,
-    });
+    }));
     assert!(route_step.effects.iter().any(|e| matches!(
         e,
         WorkspaceEffect::SendTrainerCommand(cmd) if matches!(**cmd, TrainerCommand::SetGroundRoute { .. })
     )));
     assert_eq!(instructor(&ws).interaction.mode, InteractionMode::PickRoute);
 
-    let empty_left = ws.apply(WorkspaceIntent::ClickRouteMap {
+    let empty_left = ws.apply(UserIntent::Route(RouteIntent::ClickMap {
         hit_taxi_anchor: None,
         hit_aircraft: None,
-    });
+    }));
     assert!(!empty_left.changed && empty_left.effects.is_empty());
     assert_eq!(instructor(&ws).interaction.mode, InteractionMode::PickRoute);
 
-    let empty_right = ws.apply(WorkspaceIntent::OpenAircraftMenu {
+    let empty_right = ws.apply(UserIntent::OpenAircraftMenu {
         aircraft_id: None,
         anchor: point(px(50.0), px(50.0)),
     });
     assert!(!empty_right.changed);
     assert_eq!(instructor(&ws).interaction.mode, InteractionMode::PickRoute);
 
-    let switch_ac = ws.apply(WorkspaceIntent::ClickRouteMap {
+    let switch_ac = ws.apply(UserIntent::Route(RouteIntent::ClickMap {
         hit_taxi_anchor: None,
         hit_aircraft: Some(air_id.clone()),
-    });
+    }));
     assert!(switch_ac.changed);
     assert_eq!(
         instructor(&ws).interaction.selected_aircraft,
