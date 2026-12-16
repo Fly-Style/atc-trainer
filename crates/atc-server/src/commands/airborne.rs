@@ -174,7 +174,7 @@ pub(super) fn orbit(
     )))
 }
 
-/// Assign a target MSL altitude in feet to an airborne aircraft outside a traffic pattern.
+/// Assign a target field-relative altitude in feet to an airborne aircraft outside a traffic pattern.
 ///
 /// Updates an active `Approach`, `AirborneMotion`, or `DirectToPoint` in place without cancelling
 /// lateral navigation; falls back to starting heading-hold vectoring otherwise.

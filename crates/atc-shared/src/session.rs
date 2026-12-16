@@ -7,7 +7,8 @@ use crate::validation::is_valid_atc_callsign;
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
-/// Transition altitude used when a scenario does not give one (feet AMSL).
+/// Transition altitude used when a scenario does not give one (field-relative feet under the
+/// current no-weather baseline; MSL with field elevation is planned before Phase 7).
 pub const DEFAULT_TRANSITION_ALTITUDE_FT: i32 = 4_000;
 
 #[must_use]

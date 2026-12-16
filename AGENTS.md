@@ -5,7 +5,7 @@
 - `crates/atc-client/` contains the GPUI desktop app. `src/core/` owns state and projections, `src/shell/` wires GPUI and effects, and `src/ui/` renders the workspace. `src/transport/` handles HTTP and WebSocket connections, `src/sector.rs` loads local sector files, and `src/host.rs` runs the embedded server.
 - `crates/atc-server/` owns the Axum HTTP and WebSocket endpoints, authentication, and session state. Put protocol types shared by the client and server in `crates/atc-shared/`.
 - `crates/atc-test-support/` provides reusable server, client, and fixture helpers. Integration tests live in `crates/atc-server/tests/` and `crates/atc-client/tests/`.
-- `docs/` contains the [design specification](docs/superpowers/specs/design-doc.md), [client architecture](docs/superpowers/specs/client-architecture.md), screenshots, and `scenario-gnd-36-medium.toml`. The local `ukbu-sector/` checkout contains sector data when available.
+- `docs/` contains the [design specification](docs/superpowers/specs/design-doc.md), [client architecture](docs/superpowers/specs/client-architecture.md), phase specifications, sample scenarios under `docs/scenarios/`, airport anchors under `docs/anchors/`, and screenshots. The local `ukbu-sector/` checkout contains sector data when available.
 
 ## Development Workflow
 
@@ -26,7 +26,15 @@ Use four-space indentation and rustfmt defaults. Use `snake_case` for modules, f
 
 Apply `rust-best-practices` to Rust changes and `rust-async-patterns` to Tokio work. Keep blocking work off Tokio workers, release locks before awaiting, and handle cancellation.
 
-When adding or refactoring `crates/atc-client/` UI, interaction, or session code, read [client-architecture.md](docs/superpowers/specs/client-architecture.md) and follow its three-layer split: keep state machines, role guards, command builders, and view-model projections in a pure, unit-testable Functional Core; isolate async/runtime and GPUI handles in a thin Shell; and keep `Render` views dumb.
+When adding or refactoring `crates/atc-client/` UI, interaction, or session code, read [client-architecture.md](docs/superpowers/specs/client-architecture.md) and follow its three-layer split: keep state machines, role guards, command builders, pointer/hover arbitration (`core/pointer.rs`), and view-model projections (`core/view_model/{mod,toolbar,map,overlays}.rs`) in a pure, unit-testable Functional Core; isolate async/runtime and GPUI handles in a thin Shell; and keep `Render` views dumb.
+
+### Architecture & Refactoring Guidelines
+
+- **Single owner for domain rules and specs:** Keep shared eligibility predicates (`atc_shared::rules`), runway/pattern/visibility geometry (`RunwayCatalog`, `TrafficPatternGeometry`, `ControlledVolume`), and protocol constants in `crates/atc-shared/` so client and server enforce identical rules. Record every new domain rule or numeric threshold in `docs/superpowers/specs/`.
+- **Exhaustive state & intents:** Split client messages into `UserIntent` and `RuntimeEvent` with exhaustive `match` dispatch (no `_ => {}` catch-alls). Model exclusive states as enums rather than parallel `Option`/`bool` flags that must stay in sync.
+- **Load-time projection & cheap paint paths:** Project sector geometry and airport airspace once at load time (`AirportProjection`), build render items in `WorkspaceViewModel::project` rather than GPUI paint closures, cull off-screen fills, use `SharedString` for repeated UI labels, and gate `cx.notify()` in `shell/` on actual state or hover-ID changes.
+- **Shared UI primitives & semantic styling:** Put colours in `ui/theme.rs`, shared buttons/shells/popovers/badges in `ui/widgets.rs`, and return semantic `UiTone` / `ActionButton` / typed cell models from `core/` so views never embed hex literals, editability guards, or string-sentinel checks.
+- **Unified server pipelines & function size:** Route server commands through the shared lookup/broadcast/logging pipeline and start airborne/runway motions through `SessionRecord::start_motion`. Keep functions concise enough to satisfy `-D clippy::too_many_lines` without adding suppressions.
 
 ## Testing
 

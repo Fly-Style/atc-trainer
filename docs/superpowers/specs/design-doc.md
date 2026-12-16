@@ -143,7 +143,7 @@ The following details have already been agreed and should be preserved when the 
   - A **stop-and-go** brings the aircraft to a stop on the runway ready for subsequent takeoff; **touch-and-go** and **low-pass** initially share go-around climb-out behavior and expand into full circuit maneuvers during VFR traffic pattern implementation.
 - A single anchor may support several pushback-facing directions as well as taxi movement.
 
-These labels describe semantics, not a finalized file grammar. Heading notation and reference conventions remain to be defined. Live route-editing behaviour was explicitly left undecided and must not be inferred from this route-selection requirement.
+These labels describe semantics; concrete anchor schemas and live route-editing behaviour (draft vs. active route mutation while holding or taxiing) are specified in [Phase 3 — Ground Anchors & Movement](2026-11-30-phase-3-ground-anchors-and-movement.md) (§4.1).
 
 ### Taxi speeds
 
@@ -163,6 +163,7 @@ Until the dedicated Aircraft Motion and Ground Operations specifications define 
 - **No-weather kinematics baseline**: While weather influence is deferred to the final development stage, wind is zero and standard atmosphere applies (`GS = TAS` for airborne horizontal speed).
 - **Ground movement & occupied-anchor stopping**: Ground movement commands are **move** and **stop** only (no manual ground speed override). Target taxi speed follows anchor classification (`15 kt` / `30 kt`), and a moving aircraft stops before entering a next anchor occupied by a holding (non-moving) aircraft.
 - **Finite monotonic speed response**: Speed changes must occur over multiple simulation ticks via finite computed acceleration/deceleration — never snapping instantaneously to the target speed in a single tick.
+- **Altitude reference convention (current baseline):** All runtime simulation altitudes, commanded vertical targets, visibility ceilings, and pattern heights operate in **field-relative height (`0 ft` at the aerodrome surface)** under the no-weather baseline. Published `pattern_altitude_ft` fields in airport anchor files are stored as chart display and future-MSL metadata; migrating runtime altitudes to true MSL with per-airport field elevation is planned **before Phase 7** (see [Phase 5 specification](2026-12-16-phase-5-tower-operations-and-airborne-sim.md) §2).
 - **Heading & unit conventions**: `.lnmperf` speeds are TAS in knots and vertical rates are feet per minute. `PUSHBACK_FACING_XXX` defines the required final heading at the pushback endpoint; the exact heading reference frame (magnetic vs. true) and zero/360 normalization belong in the Sector Data and Ground Operations specifications.
 - **Deferred formulas (very low priority)**: Exact acceleration/braking curves, turn-radius/cornering speed limits, exact anchor speed-activation trigger points, and supplementary `.lnmperf` fallback constants are deferred to the Aircraft Motion and Ground Operations specifications at **very low priority**.
 
@@ -216,8 +217,10 @@ Ground operational requirements beyond the agreed baseline, and detailed tower/a
 
 ### Phase 5 VFR traffic pattern baseline
 
-- **Pattern height & leg tracking**: Traffic pattern height is always **1,000 ft** above ground (e.g., **1,500 ft** published traffic pattern altitude at UKBB, elevation 420 ft). Aircraft in a pattern automatically track four states: `UPWIND` → `CROSSWIND` → `DOWNWIND` → `BASE-TO-FINAL`.
-- **Entry & takeoff**: From a `TORA` anchor (or after `StopAndGo`), instructors may issue either a standard departure `Takeoff` or `Takeoff & Traffic Pattern` (which climbs on runway course and automatically turns onto `CROSSWIND` → `DOWNWIND` after passing **500 ft** height and the departure runway threshold). Airborne aircraft may also join a pattern directly to a leg, overhead, or via a sector VFR reporting point.
+See [2026-12-16-phase-5-tower-operations-and-airborne-sim.md](2026-12-16-phase-5-tower-operations-and-airborne-sim.md) for the complete Phase 5 specification, constants, and unified rules.
+
+- **Pattern height & leg tracking**: Traffic pattern height is always **1,000 ft** field-relative above the aerodrome baseline (with published `pattern_altitude_ft`, e.g., **1,500 ft** at UKBB elevation 420 ft, retained as display/future-MSL metadata). Aircraft in a pattern automatically track four states: `UPWIND` → `CROSSWIND` → `DOWNWIND` → `BASE-TO-FINAL`.
+- **Entry & takeoff**: From a `TORA` anchor (or after `StopAndGo`), instructors may issue either a standard departure `Takeoff` or `Takeoff & Traffic Pattern` (which climbs on runway course and automatically turns onto `CROSSWIND` → `DOWNWIND` after passing **500 ft** height and reaching the charted upwind turn corner past the departure runway threshold). Airborne aircraft may also join a pattern directly to a leg (excluding dead-side `BASE-TO-FINAL` joins), overhead, or via a sector VFR reporting point.
 - **Tactical maneuvers**: Instructors can command **Extend Upwind** (on `UPWIND`, continues upwind course), **Extend Downwind** (on `DOWNWIND`, continues downwind course), continuous **Orbit Left / Orbit Right** on any pattern leg, **Resume Pattern** (advancing extended upwind → `CROSSWIND`, extended downwind → `BASE-TO-FINAL`, or resuming the paused leg from orbit), and **Depart Pattern** (heading or VFR reporting point).
 - **Landing gate & looping**: For aircraft inside a traffic pattern, landing clearances (`Full Stop`, `Touch & Go`, `Stop & Go`, `Low Pass`) are issuable only in `BASE-TO-FINAL` (straight-in non-pattern arrivals remain landable anytime). Reaching `TDZ` without a landing clearance triggers an automatic go-around back into `UPWIND`; `Touch & Go`, `Low Pass`, and `Go Around` remain in the pattern, while `Full Stop` exits to ground rollout and `Stop & Go` stops on the runway ready for the next takeoff.
 - **Published patterns & chart toggle**: Published aerodrome patterns live alongside airport anchors (initially UKBB west-side `36L` left-hand and `18R` right-hand in `docs/anchors/UKBB.toml`, shared across all UKBB training scenarios) with automatic `TORA`/`TDZ`-derived fallback for any other runway. In GPUI, airport map toggles (`CTR`, `VFR`, `PAT`) are grouped into an `ARPT` toolbar dropdown available to both instructors and students.
@@ -295,7 +298,7 @@ The following observations ground this specification in the current prototype. T
 - `crates/atc-client/src/host.rs` runs an in-process Axum server bound to `127.0.0.1:0` over plain HTTP with `StudentPositionType::Gnd` and empty `trainer_hashes`, while `crates/atc-server` already exists as a separate server binary crate.
 - `crates/atc-client/src/shell/` starts a host from a loaded sector and accepts a host address and join string in student mode.
 - `crates/atc-client/src/core/session.rs` compares the host's sector identity with the sector loaded locally by the student.
-- `crates/atc-server/src/commands.rs` moves aircraft along instructor paths and currently shares `AircraftStatus` across movement and student metadata commands (allowing trainers to mutate student metadata), which must be decoupled to meet Section 5.
-- Additional sector format support, realistic aircraft responses, label-control transfers, and durable replay must be implemented and verified separately.
+- `crates/atc-server/src/commands/` enforces role separation and routes instructor movement (`TrainerCommand`) and student informational marks (`StudentCommand`) independently across `PhysicalAircraftState` and `StudentAircraftState`, backed by shared eligibility rules in `crates/atc-shared/src/rules.rs`.
+- Durable movement persistence/replay, multi-instructor conflict handling, `.lnmperf` loading, approach/area procedures, and weather modeling remain planned for Phases 6–11.
 
 The existing code and historical documents are useful migration inputs, but passing their current tests would not establish compliance with this specification.
