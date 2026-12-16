@@ -1,6 +1,7 @@
 use crate::core::{
-    context_menu::{ContextMenuProps, InstructorMenuRowTone, HEADER_HEIGHT, ROW_HEIGHT},
-    student_menu::{StudentMenuProps, StudentMenuRowTone},
+    instructor::menu::ContextMenuProps,
+    menu::{MenuRow, MenuTone, HEADER_HEIGHT, ROW_HEIGHT},
+    student::menu::StudentMenuProps,
     view_model::AircraftMenuProps,
 };
 use crate::ui::{
@@ -23,6 +24,17 @@ pub(crate) fn render_context_menu(
     match props {
         AircraftMenuProps::Instructor(instructor) => render_instructor_menu(instructor, dispatch),
         AircraftMenuProps::Student(student) => render_student_menu(student, cell_input, dispatch),
+    }
+}
+
+const fn tone_color(tone: MenuTone) -> u32 {
+    match tone {
+        MenuTone::Normal => TEXT,
+        MenuTone::AccentGreen => AIRCRAFT_SELECTED,
+        MenuTone::AccentAmber => ROUTE_AMBER,
+        MenuTone::AccentOrange => VECTOR_ORANGE,
+        MenuTone::AccentCyan => ANCHOR_MAIN,
+        MenuTone::Muted => MUTED,
     }
 }
 
@@ -67,52 +79,58 @@ fn menu_shell(
         )
 }
 
+fn render_menu_row<A: Clone>(
+    id: (&'static str, usize),
+    row: &MenuRow<A>,
+    to_event: impl FnOnce(A) -> UiEvent,
+    dispatch: &UiDispatcher,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .h(ROW_HEIGHT)
+        .flex_shrink_0()
+        .when(row.section_break, |el| {
+            el.border_t_1().border_color(rgb(BORDER))
+        })
+        .when(row.indented, |el| {
+            el.pl(px(20.0)).pr_3().bg(rgb(LIST_ROW_HOVER))
+        })
+        .when(!row.indented, |el| el.px_3())
+        .text_sm()
+        .text_color(rgb(tone_color(row.tone)))
+        .child(div().truncate().child(row.label.clone()))
+        .when_some(row.detail.as_ref(), |el, detail| {
+            el.child(
+                div()
+                    .flex_shrink_0()
+                    .text_xs()
+                    .text_color(rgb(MUTED))
+                    .child(detail.clone()),
+            )
+        })
+        .when_some(row.action.clone(), |el, action| {
+            el.cursor_pointer()
+                .hover(|style| style.bg(rgb(SELECTED)))
+                .on_click(dispatch.callback(to_event(action)))
+        })
+}
+
 fn render_instructor_menu(
     props: &ContextMenuProps,
     dispatch: &UiDispatcher,
 ) -> gpui::Stateful<gpui::Div> {
     menu_shell(props.bounds, props.header.clone(), dispatch).children(
         props.rows.iter().enumerate().map(|(index, row)| {
-            let color = match row.tone {
-                InstructorMenuRowTone::Normal => TEXT,
-                InstructorMenuRowTone::AccentGreen => AIRCRAFT_SELECTED,
-                InstructorMenuRowTone::AccentAmber => ROUTE_AMBER,
-                InstructorMenuRowTone::AccentOrange => VECTOR_ORANGE,
-                InstructorMenuRowTone::AccentCyan => ANCHOR_MAIN,
-                InstructorMenuRowTone::Muted => MUTED,
-            };
-            div()
-                .id(("instructor-menu-row", index))
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .h(ROW_HEIGHT)
-                .flex_shrink_0()
-                .when(row.section_break, |el| {
-                    el.border_t_1().border_color(rgb(BORDER))
-                })
-                .when(row.indented, |el| {
-                    el.pl(px(20.0)).pr_3().bg(rgb(LIST_ROW_HOVER))
-                })
-                .when(!row.indented, |el| el.px_3())
-                .text_sm()
-                .text_color(rgb(color))
-                .child(div().truncate().child(row.label.clone()))
-                .when_some(row.detail.as_ref(), |el, detail| {
-                    el.child(
-                        div()
-                            .flex_shrink_0()
-                            .text_xs()
-                            .text_color(rgb(MUTED))
-                            .child(detail.clone()),
-                    )
-                })
-                .when_some(row.action.clone(), |el, action| {
-                    el.cursor_pointer()
-                        .hover(|style| style.bg(rgb(SELECTED)))
-                        .on_click(dispatch.callback(UiEvent::ChooseAircraftMenuAction(action)))
-                })
+            render_menu_row(
+                ("instructor-menu-row", index),
+                row,
+                UiEvent::ChooseAircraftMenuAction,
+                dispatch,
+            )
         }),
     )
 }
@@ -124,49 +142,16 @@ fn render_student_menu(
 ) -> gpui::Stateful<gpui::Div> {
     menu_shell(props.bounds, props.header.clone(), dispatch).children(
         props.rows.iter().enumerate().map(|(index, row)| {
-            let color = match row.tone {
-                StudentMenuRowTone::Normal => TEXT,
-                StudentMenuRowTone::AccentGreen => AIRCRAFT_SELECTED,
-                StudentMenuRowTone::AccentAmber => ROUTE_AMBER,
-                StudentMenuRowTone::AccentCyan => ANCHOR_MAIN,
-                StudentMenuRowTone::Muted => MUTED,
-            };
             let expanded = props
                 .active_editor
                 .as_ref()
                 .filter(|editor| editor.row_index == index);
-            let row_el = div()
-                .id(("student-menu-row", index))
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .h(ROW_HEIGHT)
-                .flex_shrink_0()
-                .when(row.section_break, |el| {
-                    el.border_t_1().border_color(rgb(BORDER))
-                })
-                .when(row.indented, |el| {
-                    el.pl(px(20.0)).pr_3().bg(rgb(LIST_ROW_HOVER))
-                })
-                .when(!row.indented, |el| el.px_3())
-                .text_sm()
-                .text_color(rgb(color))
-                .child(div().truncate().child(row.label.clone()))
-                .when_some(row.detail.as_ref(), |el, detail| {
-                    el.child(
-                        div()
-                            .flex_shrink_0()
-                            .text_xs()
-                            .text_color(rgb(MUTED))
-                            .child(detail.clone()),
-                    )
-                })
-                .when_some(row.action.clone(), |el, action| {
-                    el.cursor_pointer()
-                        .hover(|style| style.bg(rgb(SELECTED)))
-                        .on_click(dispatch.callback(UiEvent::ChooseStudentMenuAction(action)))
-                });
+            let row_el = render_menu_row(
+                ("student-menu-row", index),
+                row,
+                UiEvent::ChooseStudentMenuAction,
+                dispatch,
+            );
             div()
                 .flex()
                 .flex_col()

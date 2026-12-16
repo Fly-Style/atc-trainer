@@ -8,11 +8,11 @@ use atc_shared::{
 };
 use gpui::{point, px, size, Bounds, Pixels, Point, Size};
 
-use super::{
+use crate::core::{
+    instructor::transfer::{control_accent_rgb, control_visual_state, transfer_badge_parts},
     lists::{classify_list_bucket, ListBucket},
+    map::silhouettes::SILHOUETTE_VERTEX_COUNT,
     session::CachedSession,
-    silhouettes::SILHOUETTE_VERTEX_COUNT,
-    transfers::{control_accent_rgb, control_visual_state, transfer_badge_parts},
     visibility::AircraftVisibilityPolicy,
 };
 use crate::sector::{self, Airport};
@@ -928,7 +928,7 @@ mod tests {
 
     fn stand_scenario(sector: &Sector) -> Vec<AircraftState> {
         let mut scenario = ScenarioFile::from_toml_str(include_str!(
-            "../../../../docs/scenarios/ukbb-ground-sample.toml"
+            "../../../../../docs/scenarios/ukbb-ground-sample.toml"
         ))
         .unwrap();
         scenario.aircraft.truncate(1);
@@ -1110,8 +1110,13 @@ mod tests {
         ] {
             airport.id = viewed.into();
             assert_eq!(
-                build_render_items(required, airport, &aircraft, AircraftVisibilityPolicy::all())
-                    .count(),
+                build_render_items(
+                    required,
+                    airport,
+                    &aircraft,
+                    AircraftVisibilityPolicy::all()
+                )
+                .count(),
                 expected
             );
         }
@@ -1524,7 +1529,10 @@ mod tests {
         let landed_item = build_render_items(Some("UKBB"), airport, &aircraft, tower)
             .next()
             .unwrap();
-        assert_eq!(landed_item.label(false, 4_000).surface, LabelSurface::Ground);
+        assert_eq!(
+            landed_item.label(false, 4_000).surface,
+            LabelSurface::Ground
+        );
     }
 
     #[test]
@@ -1563,7 +1571,7 @@ mod tests {
             bounds: Bounds::new(point(px(100.0), px(100.0)), size(px(60.0), px(26.0))),
         });
         let mut vertices =
-            [point(px(0.0), px(0.0)); crate::core::silhouettes::SILHOUETTE_VERTEX_COUNT];
+            [point(px(0.0), px(0.0)); crate::core::map::silhouettes::SILHOUETTE_VERTEX_COUNT];
         vertices[..4].copy_from_slice(&[
             point(px(0.0), px(0.0)),
             point(px(20.0), px(0.0)),

@@ -5,7 +5,7 @@ use gpui::SharedString;
 
 use crate::{
     core::{
-        camera::{MapBounds, SectorCamera},
+        map::camera::{MapBounds, SectorCamera},
         role::{HostedInvitation, HostingState, InstructorInteraction, PendingOp},
     },
     sector::{Airport, Sector},
@@ -48,17 +48,10 @@ impl WorkspaceState {
         match result {
             Ok(sector) => {
                 self.sector = Some((file_name, Arc::from(sector)));
-                self.flight_plan_open = false;
-                self.airspace_menu_open = false;
+                self.close_popovers();
                 if let Some(instructor) = self.role.instructor_mut() {
                     instructor.scenario = None;
-                    self.scenario_summary = None;
                     instructor.interaction = InstructorInteraction::default();
-                    if instructor.atc_neighbors_open {
-                        instructor.atc_neighbors_open = false;
-                        instructor.atc_neighbors_filter.clear();
-                        transition.push(WorkspaceEffect::CloseAtcNeighborsFilter);
-                    }
                 }
                 transition.push(WorkspaceEffect::ResetTrafficLayout);
                 self.select_airport(0, transition);
@@ -89,15 +82,6 @@ impl WorkspaceState {
             Ok((airport, scenario)) => {
                 if let Some(instructor) = self.role.instructor_mut() {
                     instructor.interaction = InstructorInteraction::default();
-                    self.scenario_summary = Some(
-                        format!(
-                            "{} · {} · {} aircraft",
-                            scenario.name,
-                            scenario.airport_icao,
-                            scenario.aircraft.len()
-                        )
-                        .into(),
-                    );
                     instructor.scenario = Some(Arc::from(scenario));
                     self.select_airport(airport, transition);
                     if self.auto_host {
@@ -156,17 +140,10 @@ impl WorkspaceState {
                 student.runway_picker_open = false;
                 student.dismiss_menu();
                 student.edit_hint = None;
-                if student.active_cell_editor.take().is_some() {
-                    transition.push(WorkspaceEffect::CloseListCellInput);
-                }
+                student.active_cell_editor = None;
             }
         }
         self.selected = index;
-        self.anchor_error = airport
-            .anchors
-            .as_ref()
-            .err()
-            .map(|error| error.to_string().into());
         self.airport_bounds = MapBounds::from_points(
             airport
                 .lines

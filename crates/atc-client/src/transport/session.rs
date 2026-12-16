@@ -91,7 +91,7 @@ mod tests {
 
     use super::*;
     use crate::core::session::matches_sector;
-    use crate::core::traffic;
+    use crate::core::map::traffic;
     use crate::core::CachedSession;
     use crate::host;
     use crate::sector;

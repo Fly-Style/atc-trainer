@@ -187,7 +187,7 @@ pub(crate) fn anchor_marker_style(
 
 pub(crate) fn visible_anchors<'a>(
     airport: Option<&'a Airport>,
-    role: &super::role::ClientRole,
+    role: &crate::core::role::ClientRole,
 ) -> &'a [Anchor] {
     if role.instructor().is_some() {
         airport_anchors(airport)
@@ -299,8 +299,8 @@ mod tests {
     };
     use crate::{
         core::{
+            map::traffic,
             role::{ClientRole, StudentRoleState},
-            traffic,
         },
         sector,
     };
@@ -467,21 +467,17 @@ mod tests {
         let sector = sector::load(&manifest).unwrap();
         let airport = &sector.airports[0];
         assert_eq!(
-            visible_anchors(
-                Some(airport),
-                &ClientRole::Instructor(Box::default())
-            )
-            .len(),
+            visible_anchors(Some(airport), &ClientRole::Instructor(Box::default())).len(),
             1
         );
         assert!(visible_anchors(
             Some(airport),
-            &ClientRole::Student(StudentRoleState::JoinForm)
+            &ClientRole::Student(StudentRoleState::JoinForm { suspended: None })
         )
         .is_empty());
 
         let mut scenario = ScenarioFile::from_toml_str(include_str!(
-            "../../../../docs/scenarios/ukbb-ground-sample.toml"
+            "../../../../../docs/scenarios/ukbb-ground-sample.toml"
         ))
         .unwrap();
         scenario.aircraft.truncate(1);
@@ -531,11 +527,13 @@ mod tests {
         };
         assert!(view.error.is_none());
         assert!(!props.chrome.allow_aircraft_menu);
-        assert!(props.anchor_paint.is_none()
-            && props.menu.is_none()
-            && props.pushback.is_none()
-            && props.selected_route.is_none()
-            && props.control_panel.is_none());
+        assert!(
+            props.anchor_paint.is_none()
+                && props.menu.is_none()
+                && props.pushback.is_none()
+                && props.selected_route.is_none()
+                && props.control_panel.is_none()
+        );
         assert!(props.toolbar.host.is_none() && props.scenario.is_none());
         assert!(props.student.is_some());
         assert!(props.status.unwrap().prompt.is_none());
@@ -627,7 +625,7 @@ mod tests {
 
         let map = Bounds::new(point(px(0.0), px(0.0)), size(px(100.0), px(100.0)));
         let anchors = [pushback_only, taxi_main];
-        let project = |pos| crate::core::camera::pixel_point(gpui::Point::default(), pos);
+        let project = |pos| crate::core::map::camera::pixel_point(gpui::Point::default(), pos);
         let cursor = point(px(20.0), px(20.0));
         assert_eq!(
             map_anchor_at(&anchors, project, cursor, map, AnchorFilter::All),
@@ -668,7 +666,7 @@ mod tests {
 
         let map = Bounds::new(point(px(0.0), px(0.0)), size(px(100.0), px(100.0)));
         let anchors = [tdz_only, tora_taxi];
-        let project = |pos| crate::core::camera::pixel_point(gpui::Point::default(), pos);
+        let project = |pos| crate::core::map::camera::pixel_point(gpui::Point::default(), pos);
         let cursor = point(px(20.0), px(20.0));
         assert_eq!(
             map_anchor_at(&anchors, project, cursor, map, AnchorFilter::All),
@@ -704,7 +702,10 @@ mod tests {
                     lat_deg: 0.0,
                     lon_deg: 0.0,
                     speed_class: AnchorSpeedClass::Standard,
-                    capabilities: vec![AnchorCapability::Taxi, AnchorCapability::PushbackFacing(90)],
+                    capabilities: vec![
+                        AnchorCapability::Taxi,
+                        AnchorCapability::PushbackFacing(90),
+                    ],
                 },
                 position: [26.0, 20.0],
             },

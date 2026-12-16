@@ -12,11 +12,15 @@ use std::sync::Arc;
 use gpui::{canvas, div, prelude::*, px, rgb, FontWeight, MouseButton};
 
 use crate::core::{
-    anchors::{airport_anchors, AnchorPaintMode},
-    camera::{project_map_point, viewport},
-    control_panel::{CONTROL_PANEL_INSET, CONTROL_PANEL_WIDTH},
-    traffic::{self, TrafficSource},
-    transfers::TRANSFERS_HUD_WIDTH,
+    instructor::{
+        panel::{CONTROL_PANEL_INSET, CONTROL_PANEL_WIDTH},
+        transfer::TRANSFERS_HUD_WIDTH,
+    },
+    map::{
+        anchors::{airport_anchors, AnchorPaintMode},
+        camera::{project_map_point, viewport},
+        traffic::{self, TrafficSource},
+    },
     view_model::MapWorkspaceViewModel,
 };
 

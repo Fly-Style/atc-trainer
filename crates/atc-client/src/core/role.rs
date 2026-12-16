@@ -11,11 +11,16 @@ use atc_shared::{
 use gpui::{Pixels, Point, SharedString};
 
 use super::{
-    lists::{ActiveCellEditor, MarkEditorHost, TrafficListKind},
-    pushback::PushbackTarget,
-    route::PendingRouteEdit,
-    runways::ActiveRunways,
-    vectoring::{is_vectorable, AirborneEditField, AirborneMenuSubmenu, VectorTrigger},
+    instructor::{
+        pushback::PushbackTarget,
+        route::PendingRouteEdit,
+        vectoring::{is_vectorable, AirborneEditField, AirborneMenuSubmenu, VectorTrigger},
+    },
+    lists::TrafficListKind,
+    student::{
+        marks::{ActiveCellEditor, MarkEditorHost},
+        runways::ActiveRunways,
+    },
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,14 +58,27 @@ pub struct InstructorRoleState {
     pub transfers_hud_open: bool,
 }
 
+/// Preserved local instructor exercise while the student join form is open.
+#[derive(Debug, Default)]
+pub struct SuspendedScenario {
+    pub pending_scenario: Option<PathBuf>,
+    pub scenario: Option<Arc<ResolvedScenario>>,
+}
+
+/// Open student context menu anchor plus its optional transfer submenu state.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StudentOpenMenu {
+    pub anchor: Point<Pixels>,
+    pub transfer_submenu_open: bool,
+}
+
 #[derive(Debug, Default)]
 pub struct StudentInteraction {
     active_runways_by_airport: Vec<(String, ActiveRunways)>,
     pub runways_seeded: bool,
     pub runway_picker_open: bool,
     pub selected_aircraft: Option<AircraftId>,
-    pub menu_anchor: Option<Point<Pixels>>,
-    pub transfer_submenu_open: bool,
+    pub menu: Option<StudentOpenMenu>,
     pub active_cell_editor: Option<ActiveCellEditor>,
     pub edit_hint: Option<(TrafficListKind, SharedString)>,
 }
@@ -93,15 +111,29 @@ impl StudentInteraction {
         self.runways_seeded = true;
     }
 
+    #[must_use]
+    pub fn menu_anchor(&self) -> Option<Point<Pixels>> {
+        self.menu.as_ref().map(|menu| menu.anchor)
+    }
+
+    pub fn open_menu(&mut self, aircraft: AircraftId, anchor: Point<Pixels>) {
+        self.selected_aircraft = Some(aircraft);
+        self.runway_picker_open = false;
+        self.active_cell_editor = None;
+        self.edit_hint = None;
+        self.menu = Some(StudentOpenMenu {
+            anchor,
+            transfer_submenu_open: false,
+        });
+    }
+
     pub fn select(&mut self, aircraft: Option<AircraftId>) -> bool {
         let changed = self.selected_aircraft != aircraft
-            || self.menu_anchor.is_some()
-            || self.transfer_submenu_open
+            || self.menu.is_some()
             || self.active_cell_editor.is_some()
             || self.edit_hint.is_some();
         self.selected_aircraft = aircraft;
-        self.menu_anchor = None;
-        self.transfer_submenu_open = false;
+        self.menu = None;
         self.active_cell_editor = None;
         self.edit_hint = None;
         changed
@@ -125,25 +157,19 @@ impl StudentInteraction {
         } else {
             false
         };
-        let changed =
-            self.menu_anchor.take().is_some() || self.transfer_submenu_open || closed_map_editor;
-        self.transfer_submenu_open = false;
-        changed
+        let closed_menu = self.menu.take().is_some();
+        closed_menu || closed_map_editor
     }
 
     /// Reconciles student selection and active inline editor against the latest aircraft list.
-    ///
-    /// Returns `true` if an open inline cell editor had to be closed (so the shell can drop its
-    /// text input handle).
-    pub fn retain_selection(&mut self, aircraft: &[AircraftState]) -> bool {
+    pub fn retain_selection(&mut self, aircraft: &[AircraftState]) {
         if let Some(selected_id) = self.selected_aircraft.as_ref() {
             if !aircraft
                 .iter()
                 .any(|entry| &entry.aircraft_id == selected_id)
             {
                 self.selected_aircraft = None;
-                self.menu_anchor = None;
-                self.transfer_submenu_open = false;
+                self.menu = None;
             }
         }
         let close_editor = self.active_cell_editor.as_ref().is_some_and(|editor| {
@@ -155,15 +181,15 @@ impl StudentInteraction {
         });
         if close_editor {
             self.active_cell_editor = None;
-            return true;
         }
-        false
     }
 }
 
 #[derive(Debug)]
 pub enum StudentRoleState {
-    JoinForm,
+    JoinForm {
+        suspended: Option<SuspendedScenario>,
+    },
     SelectPosition {
         address: String,
         admission: Box<JoinStudentResponse>,
@@ -203,9 +229,9 @@ impl ClientRole {
         match self {
             Self::Student(StudentRoleState::Admitted { interaction, .. }) => Some(interaction),
             Self::Instructor(_)
-            | Self::Student(StudentRoleState::JoinForm | StudentRoleState::SelectPosition { .. }) => {
-                None
-            }
+            | Self::Student(
+                StudentRoleState::JoinForm { .. } | StudentRoleState::SelectPosition { .. },
+            ) => None,
         }
     }
 
@@ -213,9 +239,9 @@ impl ClientRole {
         match self {
             Self::Student(StudentRoleState::Admitted { interaction, .. }) => Some(interaction),
             Self::Instructor(_)
-            | Self::Student(StudentRoleState::JoinForm | StudentRoleState::SelectPosition { .. }) => {
-                None
-            }
+            | Self::Student(
+                StudentRoleState::JoinForm { .. } | StudentRoleState::SelectPosition { .. },
+            ) => None,
         }
     }
 
@@ -227,7 +253,7 @@ impl ClientRole {
                 StudentRoleState::SelectPosition { interaction, .. }
                 | StudentRoleState::Admitted { interaction, .. },
             ) => Some(interaction),
-            Self::Instructor(_) | Self::Student(StudentRoleState::JoinForm) => None,
+            Self::Instructor(_) | Self::Student(StudentRoleState::JoinForm { .. }) => None,
         }
     }
 }
@@ -266,22 +292,76 @@ impl InteractionMode {
     }
 }
 
+/// Active submenu inside an open instructor aircraft context menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstructorSubmenu {
+    Transfer,
+    Pattern,
+    Airborne(AirborneMenuSubmenu),
+}
+
+/// Open instructor aircraft context menu anchor and optional expanded submenu.
+///
+/// Encoding the submenu inside `OpenMenu` makes a submenu without a menu or two simultaneous
+/// submenus unrepresentable.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OpenMenu {
+    pub anchor: Point<Pixels>,
+    pub submenu: Option<InstructorSubmenu>,
+}
+
+impl OpenMenu {
+    #[must_use]
+    pub const fn new(anchor: Point<Pixels>) -> Self {
+        Self {
+            anchor,
+            submenu: None,
+        }
+    }
+}
+
+/// Active inline numeric editor inside the `AIRBORNE` section of `AIRCRAFT CONTROL`.
+///
+/// Coupling `hint` to `AirborneEditor` ensures dismissing the editor always drops its validation
+/// hint (preventing stale hints).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AirborneEditor {
+    pub field: AirborneEditField,
+    pub hint: Option<SharedString>,
+}
+
+impl AirborneEditor {
+    #[must_use]
+    pub const fn new(field: AirborneEditField) -> Self {
+        Self { field, hint: None }
+    }
+}
+
+/// Instructor's in-progress traffic pattern join selection shared between panel and menu.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct PatternJoinDraft {
+    pub runway: Option<String>,
+    pub direction: Option<PatternDirection>,
+    /// Leg entered after a join via a VFR point; `None` means `DOWNWIND`.
+    pub via_leg: Option<PatternLeg>,
+}
+
+impl PatternJoinDraft {
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.runway.is_none() && self.direction.is_none() && self.via_leg.is_none()
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct InstructorInteraction {
     pub selected_aircraft: Option<AircraftId>,
     pub mode: InteractionMode,
-    pub menu_anchor: Option<Point<Pixels>>,
-    pub transfer_submenu_open: bool,
-    pub pattern_submenu_open: bool,
-    pub airborne_submenu: Option<AirborneMenuSubmenu>,
-    pub pattern_join_runway: Option<String>,
-    pub pattern_join_direction: Option<PatternDirection>,
-    /// Leg entered after a join via a VFR point; `None` means `DOWNWIND`.
-    pub pattern_via_leg: Option<PatternLeg>,
+    pub menu: Option<OpenMenu>,
+    pub pattern_join: PatternJoinDraft,
     pub vector_turn_direction: TurnDirection,
     pub vector_cursor: Option<Point<Pixels>>,
-    pub airborne_editor: Option<AirborneEditField>,
-    pub airborne_edit_hint: Option<SharedString>,
+    pub airborne_editor: Option<AirborneEditor>,
     pub(crate) pending_route: Option<PendingRouteEdit>,
 }
 
@@ -291,14 +371,17 @@ impl InstructorInteraction {
         self.mode.vector_trigger()
     }
 
+    #[must_use]
+    pub fn menu_anchor(&self) -> Option<Point<Pixels>> {
+        self.menu.as_ref().map(|menu| menu.anchor)
+    }
+
+    pub(crate) fn open_menu(&mut self, anchor: Point<Pixels>) {
+        self.menu = Some(OpenMenu::new(anchor));
+    }
+
     pub(crate) const fn dismiss_menu(&mut self) -> bool {
-        let changed = self.menu_anchor.take().is_some()
-            || self.transfer_submenu_open
-            || self.pattern_submenu_open
-            || self.airborne_submenu.take().is_some();
-        self.transfer_submenu_open = false;
-        self.pattern_submenu_open = false;
-        changed
+        self.menu.take().is_some()
     }
 
     pub(crate) fn select(&mut self, aircraft: Option<AircraftId>) -> bool {
@@ -307,15 +390,9 @@ impl InstructorInteraction {
         }
         let changed = self.selected_aircraft != aircraft
             || self.mode != InteractionMode::Idle
-            || self.menu_anchor.is_some()
-            || self.transfer_submenu_open
-            || self.pattern_submenu_open
-            || self.airborne_submenu.is_some()
-            || self.pattern_join_runway.is_some()
-            || self.pattern_join_direction.is_some()
-            || self.pattern_via_leg.is_some()
+            || self.menu.is_some()
+            || !self.pattern_join.is_empty()
             || self.airborne_editor.is_some()
-            || self.airborne_edit_hint.is_some()
             || self.pending_route.is_some();
         let cursor = self.vector_cursor;
         *self = Self {
@@ -326,21 +403,23 @@ impl InstructorInteraction {
         changed
     }
 
-    pub(crate) fn retain_selection(&mut self, aircraft: &[AircraftState]) -> bool {
+    pub(crate) fn retain_selection(&mut self, aircraft: &[AircraftState]) {
         let Some(selected_id) = self.selected_aircraft.as_ref() else {
             self.pending_route = None;
-            return false;
+            return;
         };
-        let Some(selected) = aircraft.iter().find(|entry| &entry.aircraft_id == selected_id) else {
-            let had_editor = self.airborne_editor.is_some();
+        let Some(selected) = aircraft
+            .iter()
+            .find(|entry| &entry.aircraft_id == selected_id)
+        else {
             let cursor = self.vector_cursor;
             *self = Self {
                 vector_cursor: cursor,
                 ..Self::default()
             };
-            return had_editor;
+            return;
         };
-        if !super::route::can_edit_ground_route(selected.physical.ground_state) {
+        if !super::instructor::route::can_edit_ground_route(selected.physical.ground_state) {
             self.pending_route = None;
             if matches!(self.mode, InteractionMode::PickRoute) {
                 self.mode = InteractionMode::Idle;
@@ -359,13 +438,13 @@ impl InstructorInteraction {
             if matches!(self.mode, InteractionMode::VectorHeading { .. }) {
                 self.mode = InteractionMode::Idle;
             }
-            self.airborne_submenu = None;
-            if self.airborne_editor.take().is_some() {
-                self.airborne_edit_hint = None;
-                return true;
+            if let Some(menu) = self.menu.as_mut() {
+                if matches!(menu.submenu, Some(InstructorSubmenu::Airborne(_))) {
+                    menu.submenu = None;
+                }
             }
+            self.airborne_editor = None;
         }
-        false
     }
 }
 
@@ -374,6 +453,7 @@ mod tests {
     use super::*;
     use crate::sector::Anchor;
     use atc_shared::{AnchorCapability, AnchorSpeedClass};
+
     #[test]
     fn selecting_and_deselecting_aircraft_resets_mode() {
         let first = AircraftId::new("ac_1");

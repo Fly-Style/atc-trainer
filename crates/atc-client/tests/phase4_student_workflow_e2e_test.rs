@@ -7,16 +7,17 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use atc_client::core::context_menu::MenuAction;
-use atc_client::core::control_panel::{self, ControlPanelAction};
 use atc_client::core::flight_plan::{self, EMPTY_FIELD};
-use atc_client::core::lists::{
-    self, EditableListCell, ListFilter, SidMatch, TrafficListKind, ASSUME_TO_EDIT_HINT,
-};
+use atc_client::core::instructor::action::AircraftAction;
+use atc_client::core::instructor::context::OpsContext;
+use atc_client::core::instructor::menu::MenuAction;
+use atc_client::core::instructor::panel::{self as control_panel, ControlPanelAction};
+use atc_client::core::instructor::transfer::{self as transfers, ControlVisualState};
+use atc_client::core::lists::{self, ListFilter, ListQuery, SidMatch, TrafficListKind};
+use atc_client::core::map::traffic;
 use atc_client::core::role::{ClientRole, StudentRoleState};
-use atc_client::core::student_menu::{self, StudentMenuAction};
-use atc_client::core::traffic;
-use atc_client::core::transfers::{self, ControlVisualState, TransferHudAction};
+use atc_client::core::student::marks::{EditableListCell, ASSUME_TO_EDIT_HINT};
+use atc_client::core::student::menu::{self as student_menu, StudentMenuAction};
 use atc_client::core::visibility::AircraftVisibilityPolicy;
 use atc_client::core::workspace::{
     HostStartedPayload, WorkspaceConfig, WorkspaceEffect, WorkspaceIntent, WorkspaceState,
@@ -452,15 +453,14 @@ async fn phase4_student_ground_workflow_end_to_end() {
     assert_eq!(instructor_map_ids.len(), 6);
     assert!(instructor_map_ids.iter().any(|id| id.as_str() == "ac_006"));
 
-    let student_lists = lists::build_lists(
-        Some("UKBB"),
-        student_airport,
-        harness.student_workspace.aircraft(),
-        harness.student_workspace.visibility_policy(),
-        ListFilter::All,
-        ListFilter::All,
-        None,
-    );
+    let student_lists = lists::build_lists(&ListQuery {
+        required_airport: Some("UKBB"),
+        ..ListQuery::new(
+            student_airport,
+            harness.student_workspace.aircraft(),
+            harness.student_workspace.visibility_policy(),
+        )
+    });
     assert_eq!(student_lists.total_departures, 4);
     assert_eq!(student_lists.total_arrivals, 1);
     assert!(!student_lists
@@ -468,15 +468,14 @@ async fn phase4_student_ground_workflow_end_to_end() {
         .iter()
         .any(|row| row.aircraft_id.as_str() == "ac_006"));
 
-    let instructor_lists = lists::build_lists(
-        Some("UKBB"),
-        instructor_airport,
-        harness.instructor_workspace.aircraft(),
-        harness.instructor_workspace.visibility_policy(),
-        ListFilter::All,
-        ListFilter::All,
-        None,
-    );
+    let instructor_lists = lists::build_lists(&ListQuery {
+        required_airport: Some("UKBB"),
+        ..ListQuery::new(
+            instructor_airport,
+            harness.instructor_workspace.aircraft(),
+            harness.instructor_workspace.visibility_policy(),
+        )
+    });
     assert_eq!(instructor_lists.total_departures, 4);
     assert_eq!(instructor_lists.total_arrivals, 2);
     assert!(instructor_lists
@@ -577,15 +576,16 @@ async fn phase4_student_ground_workflow_end_to_end() {
             "KEDUB1L".into(),
         )))
         .await;
-    let mismatched_lists = lists::build_lists(
-        Some("UKBB"),
-        harness.student_workspace.airport().unwrap(),
-        harness.student_workspace.aircraft(),
-        harness.student_workspace.visibility_policy(),
-        ListFilter::All,
-        ListFilter::All,
-        Some(&AircraftId::new("ac_002")),
-    );
+    let selected_ac2 = AircraftId::new("ac_002");
+    let mismatched_lists = lists::build_lists(&ListQuery {
+        required_airport: Some("UKBB"),
+        selected_aircraft: Some(&selected_ac2),
+        ..ListQuery::new(
+            harness.student_workspace.airport().unwrap(),
+            harness.student_workspace.aircraft(),
+            harness.student_workspace.visibility_policy(),
+        )
+    });
     let ac2_row = mismatched_lists
         .departures
         .iter()
@@ -690,15 +690,17 @@ async fn phase4_student_ground_workflow_end_to_end() {
     assert_eq!(marks_props.control_label.as_ref(), "ASSUMED");
     assert_eq!(marks_props.control_state, ControlVisualState::Assumed);
 
-    let instructor_dep = lists::build_lists(
-        Some("UKBB"),
-        harness.instructor_workspace.airport().unwrap(),
-        harness.instructor_workspace.aircraft(),
-        harness.instructor_workspace.visibility_policy(),
-        ListFilter::All,
-        ListFilter::All,
-        Some(&AircraftId::new("ac_002")),
-    );
+    let instructor_dep = lists::build_lists(&ListQuery {
+        required_airport: Some("UKBB"),
+        dep_filter: ListFilter::All,
+        arr_filter: ListFilter::All,
+        selected_aircraft: Some(&selected_ac2),
+        ..ListQuery::new(
+            harness.instructor_workspace.airport().unwrap(),
+            harness.instructor_workspace.aircraft(),
+            harness.instructor_workspace.visibility_policy(),
+        )
+    });
     let instructor_ac2_row = instructor_dep
         .departures
         .iter()
@@ -779,9 +781,9 @@ async fn phase4_student_ground_workflow_end_to_end() {
             anchor: point(px(180.0), px(180.0)),
         });
     harness
-        .apply_instructor_command_intent(WorkspaceIntent::ChooseAircraftMenuAction(
-            MenuAction::ClearanceReceived,
-        ))
+        .apply_instructor_command_intent(WorkspaceIntent::ChooseAircraftMenuAction(MenuAction::Run(
+            AircraftAction::ClearanceReceived,
+        )))
         .await;
     assert_eq!(
         harness.instructor_aircraft("ac_002").physical.ground_state,
@@ -845,7 +847,7 @@ async fn phase4_student_ground_workflow_end_to_end() {
         ))));
     harness
         .apply_instructor_command_intent(WorkspaceIntent::ControlPanelAction(
-            ControlPanelAction::Move,
+            ControlPanelAction::Run(AircraftAction::Move),
         ))
         .await;
     assert_eq!(
@@ -943,9 +945,9 @@ async fn phase4_student_ground_workflow_end_to_end() {
             anchor: point(px(200.0), px(200.0)),
         });
     harness
-        .apply_instructor_command_intent(WorkspaceIntent::ChooseAircraftMenuAction(
-            MenuAction::InitiateInboundTransfer(AtcCallsign::new("UKBB_1_TWR")),
-        ))
+        .apply_instructor_command_intent(WorkspaceIntent::ChooseAircraftMenuAction(MenuAction::Run(
+            AircraftAction::InitiateInboundTransfer(AtcCallsign::new("UKBB_1_TWR")),
+        )))
         .await;
     assert_eq!(
         harness.student_aircraft("ac_005").student.pending_transfer,
@@ -957,20 +959,21 @@ async fn phase4_student_ground_workflow_end_to_end() {
     assert_eq!(hud_inbound.to_student.len(), 1);
     assert_eq!(hud_inbound.to_student[0].aircraft_id.as_str(), "ac_005");
     assert_eq!(hud_inbound.to_student[0].position_tag.as_ref(), "TWR1");
-    let inbound_bar = control_panel::transfer_action_bar_props(
-        &harness.instructor_aircraft("ac_005").student,
-        &harness
+    let inbound_bar = control_panel::transfer_action_bar_props(&OpsContext {
+        emulated_neighbors: &harness
             .instructor_workspace
             .session()
             .unwrap()
             .state
             .emulated_neighbors,
-    )
+        in_session: true,
+        ..OpsContext::new(harness.instructor_aircraft("ac_005"), &[])
+    })
     .unwrap();
     assert!(inbound_bar
         .buttons
         .iter()
-        .any(|btn| btn.action == ControlPanelAction::CancelInboundTransfer));
+        .any(|btn| btn.action == ControlPanelAction::Run(AircraftAction::CancelInboundTransfer)));
 
     harness
         .student_workspace
@@ -1018,29 +1021,30 @@ async fn phase4_student_ground_workflow_end_to_end() {
     assert_eq!(hud_outbound.from_student.len(), 1);
     assert_eq!(hud_outbound.from_student[0].aircraft_id.as_str(), "ac_002");
     assert_eq!(hud_outbound.from_student[0].position_tag.as_ref(), "TWR1");
-    let outbound_bar = control_panel::transfer_action_bar_props(
-        &harness.instructor_aircraft("ac_002").student,
-        &harness
+    let outbound_bar = control_panel::transfer_action_bar_props(&OpsContext {
+        emulated_neighbors: &harness
             .instructor_workspace
             .session()
             .unwrap()
             .state
             .emulated_neighbors,
-    )
+        in_session: true,
+        ..OpsContext::new(harness.instructor_aircraft("ac_002"), &[])
+    })
     .unwrap();
     assert!(outbound_bar
         .buttons
         .iter()
-        .any(|btn| btn.action == ControlPanelAction::AcceptOutboundTransfer));
+        .any(|btn| btn.action == ControlPanelAction::Run(AircraftAction::AcceptOutboundTransfer)));
     assert!(outbound_bar
         .buttons
         .iter()
-        .any(|btn| btn.action == ControlPanelAction::RejectOutboundTransfer));
+        .any(|btn| btn.action == ControlPanelAction::Run(AircraftAction::RejectOutboundTransfer)));
 
     harness
         .apply_instructor_command_intent(WorkspaceIntent::TransferHudAction {
             aircraft_id: AircraftId::new("ac_002"),
-            action: TransferHudAction::AcceptOutbound,
+            action: AircraftAction::AcceptOutboundTransfer,
         })
         .await;
     let ac2_transferred = &harness.student_aircraft("ac_002").student;
@@ -1063,9 +1067,9 @@ async fn phase4_student_ground_workflow_end_to_end() {
             anchor: point(px(220.0), px(220.0)),
         });
     harness
-        .apply_instructor_command_intent(WorkspaceIntent::ChooseAircraftMenuAction(
-            MenuAction::InitiateInboundTransfer(AtcCallsign::new("UKBB_DEL")),
-        ))
+        .apply_instructor_command_intent(WorkspaceIntent::ChooseAircraftMenuAction(MenuAction::Run(
+            AircraftAction::InitiateInboundTransfer(AtcCallsign::new("UKBB_DEL")),
+        )))
         .await;
     harness
         .student_workspace
@@ -1095,14 +1099,14 @@ async fn phase4_student_ground_workflow_end_to_end() {
             anchor: point(px(220.0), px(220.0)),
         });
     harness
-        .apply_instructor_command_intent(WorkspaceIntent::ChooseAircraftMenuAction(
-            MenuAction::InitiateInboundTransfer(AtcCallsign::new("UKBB_DEL")),
-        ))
+        .apply_instructor_command_intent(WorkspaceIntent::ChooseAircraftMenuAction(MenuAction::Run(
+            AircraftAction::InitiateInboundTransfer(AtcCallsign::new("UKBB_DEL")),
+        )))
         .await;
     harness
         .apply_instructor_command_intent(WorkspaceIntent::TransferHudAction {
             aircraft_id: AircraftId::new("ac_004"),
-            action: TransferHudAction::CancelInbound,
+            action: AircraftAction::CancelInboundTransfer,
         })
         .await;
     assert_eq!(
@@ -1129,7 +1133,7 @@ async fn phase4_student_ground_workflow_end_to_end() {
     harness
         .apply_instructor_command_intent(WorkspaceIntent::TransferHudAction {
             aircraft_id: AircraftId::new("ac_001"),
-            action: TransferHudAction::RejectOutbound,
+            action: AircraftAction::RejectOutboundTransfer,
         })
         .await;
     assert_eq!(

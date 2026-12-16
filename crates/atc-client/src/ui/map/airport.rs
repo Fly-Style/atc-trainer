@@ -2,7 +2,7 @@ use super::anchors::{
     paint_anchors, ANCHOR_DIAMOND_RADIUS, ANCHOR_RADIUS, ANCHOR_SQUARE_HALF,
 };
 use crate::{
-    core::{
+    core::map::{
         anchors::{classify_anchor_visual, AnchorMarkerShape, AnchorPaintMode},
         traffic::{dot_bounds, label_placement},
     },

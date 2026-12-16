@@ -1,7 +1,7 @@
 use gpui::{div, prelude::*, px, rgb, Entity, FontWeight, MouseButton, SharedString};
 
 use crate::{
-    core::transfers::{
+    core::instructor::transfer::{
         AtcNeighborGroup, AtcNeighborRow, AtcNeighborsPopoverProps, ATC_NEIGHBORS_WIDTH,
     },
     ui::{

@@ -2,8 +2,8 @@ use gpui::{fill, point, px, rgb, App, Bounds, PathBuilder, Pixels, Point, TextRu
 
 use crate::{
     core::{
-        route::{project_route_overlay, waypoint_number_label, RouteOverlayModel},
-        traffic::dot_bounds,
+        instructor::route::{project_route_overlay, waypoint_number_label, RouteOverlayModel},
+        map::traffic::dot_bounds,
     },
     ui::theme::{MAP, ROUTE_AMBER},
 };

@@ -17,7 +17,7 @@ use tokio::sync::oneshot;
 
 use crate::{
     core::{
-        traffic::TrafficLayout,
+        map::traffic::TrafficLayout,
         workspace::{
             ConnectWebSocketEffect, FileKind, HostStartedPayload, StartHostEffect, WorkspaceEffect,
             WorkspaceIntent,

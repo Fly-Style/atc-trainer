@@ -1,4 +1,4 @@
-use crate::core::pushback::{
+use crate::core::instructor::pushback::{
     PushbackPopoverProps, HEADING_GAP, HEADING_HEADER, HEADING_HEIGHT, HEADING_PADDING,
     HEADING_WIDTH,
 };

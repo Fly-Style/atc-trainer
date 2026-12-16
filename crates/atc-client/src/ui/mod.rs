@@ -13,14 +13,10 @@ use gpui::{
 };
 
 use crate::core::{
-    airspace::AirspaceLayer,
-    context_menu::MenuAction,
-    control_panel::ControlPanelAction,
-    lists::{EditableListCell, ListFilter, TrafficListKind},
-    runways::RunwayUse,
-    student_menu::StudentMenuAction,
-    traffic::TrafficLayout,
-    transfers::TransferHudAction,
+    instructor::{action::AircraftAction, menu::MenuAction, panel::ControlPanelAction},
+    lists::{ListFilter, TrafficListKind},
+    map::{airspace::AirspaceLayer, traffic::TrafficLayout},
+    student::{marks::EditableListCell, menu::StudentMenuAction, runways::RunwayUse},
     view_model::{ScreenViewModel, WorkspaceViewModel},
 };
 
@@ -85,7 +81,7 @@ pub(crate) enum UiEvent {
     CloseTransfersHud,
     TransferHudAction {
         aircraft_id: AircraftId,
-        action: TransferHudAction,
+        action: AircraftAction,
     },
     DismissAircraftMenu,
     ChooseAircraftMenuAction(MenuAction),

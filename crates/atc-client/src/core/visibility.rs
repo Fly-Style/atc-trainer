@@ -127,7 +127,7 @@ mod tests {
     #[test]
     fn for_role_selects_expected_policy_for_instructor_ground_and_tower() {
         let instructor = ClientRole::Instructor(Box::default());
-        let student = ClientRole::Student(StudentRoleState::JoinForm);
+        let student = ClientRole::Student(StudentRoleState::JoinForm { suspended: None });
         let aerodrome = Some([30.0, 50.0]);
 
         assert_eq!(

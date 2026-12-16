@@ -4,7 +4,7 @@ use crate::ui::theme::{
     PANEL, TEXT,
 };
 use crate::{
-    core::{
+    core::map::{
         anchors::{
             anchor_marker_style, anchor_tooltip, map_anchor_at, supports_pushback,
             supports_runway_landing, supports_taxi, AnchorFilter, AnchorMarkerShape,

@@ -1,15 +1,17 @@
 use gpui::{div, prelude::*, px, rgb, Entity, FontWeight, MouseButton};
 
 use crate::{
-    core::{
-        control_panel::{
-            AirborneControlProps, ControlPanelAction, ControlPanelProps, GroundStateTone,
-            PatternControlBody, PatternControlProps, PatternSelectorPill, RouteSlotProps,
-            RunwayActionButton, RunwayButtonTone, RunwayControlProps, StudentMarksProps,
-            TerminalActionProps, TransferActionBarProps, TransferActionButton, TransferButtonTone,
-            CONTROL_PANEL_INSET, CONTROL_PANEL_WIDTH,
+    core::instructor::{
+        action::AircraftAction,
+        ground::GroundStateTone,
+        panel::{
+            AirborneControlProps, ControlPanelAction, ControlPanelProps, PatternControlBody,
+            PatternControlProps, PatternSelectorPill, RouteSlotProps, RunwayActionButton,
+            RunwayButtonTone, RunwayControlProps, StudentMarksProps, TerminalActionProps,
+            TransferActionBarProps, TransferActionButton, TransferButtonTone, CONTROL_PANEL_INSET,
+            CONTROL_PANEL_WIDTH,
         },
-        transfers::control_accent_rgb,
+        transfer::control_accent_rgb,
         vectoring::AirborneEditField,
     },
     ui::{
@@ -473,7 +475,7 @@ fn render_airborne_section(
                             el.cursor_pointer()
                                 .hover(|style| style.bg(rgb(OFFER_HOVER_BG)))
                                 .on_click(dispatch.callback(UiEvent::ControlPanelAction(
-                                    ControlPanelAction::AssignSpeed(None),
+                                    ControlPanelAction::Run(AircraftAction::AssignSpeed(None)),
                                 )))
                         })
                         .child("Normal Spd")
@@ -965,7 +967,7 @@ fn render_actions(props: &ControlPanelProps, dispatch: &UiDispatcher) -> impl In
                     "Move",
                     props.can_move,
                     false,
-                    ControlPanelAction::Move,
+                    ControlPanelAction::Run(AircraftAction::Move),
                     dispatch,
                 ))
                 .child(action_button(
@@ -973,7 +975,7 @@ fn render_actions(props: &ControlPanelProps, dispatch: &UiDispatcher) -> impl In
                     "Stop",
                     props.can_stop,
                     true,
-                    ControlPanelAction::Stop,
+                    ControlPanelAction::Run(AircraftAction::Stop),
                     dispatch,
                 )),
         )

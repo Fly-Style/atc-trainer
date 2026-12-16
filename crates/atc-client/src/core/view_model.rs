@@ -6,41 +6,50 @@ use gpui::{Bounds, Pixels, SharedString};
 use crate::sector::{Airport, Sector};
 
 use super::{
-    airspace::{
-        airspace_menu_props, airspace_paint, AirspaceMenuButtonProps, AirspaceMenuPopoverProps,
-        AirspacePaint,
-    },
-    anchors::{
-        supports_pushback, supports_runway_landing, supports_taxi, visible_anchors, AnchorPaintMode,
-    },
-    approach_gate::{approach_gates, ApproachGate},
-    camera::{project_map_point, viewport, MapBounds, SectorCamera},
-    context_menu::{context_menu_props_with_patterns, ContextMenuProps},
-    control_panel::{control_panel_props_with_patterns, ControlPanelProps},
     flight_plan::{
         flight_plan_overlay_props, FlightPlanButtonProps, FlightPlanOverlayProps,
     },
+    instructor::{
+        menu::{context_menu_props, ContextMenuProps},
+        panel::{control_panel_props, ControlPanelProps},
+        pushback::{pushback_popover, PushbackPopoverProps},
+        route::{build_route_overlay, RouteOverlayModel},
+        runway::landing_picking_prompt,
+        transfer::{
+            atc_neighbors_button_props, atc_neighbors_popover_props, pending_transfer_count,
+            transfers_button_props, transfers_hud_props, AtcNeighborsButtonProps,
+            AtcNeighborsPopoverProps, TransfersButtonProps, TransfersHudProps,
+        },
+        vectoring::{compute_cursor_vector, vectoring_prompt, VectorOverlayModel},
+    },
     lists::{
-        build_lists_with_transition, cell_editor_props, list_toggle_buttons,
-        traffic_lists_overlay_props, ListToggleButtonProps, TrafficListsOverlayProps,
+        build_lists, list_toggle_buttons, traffic_lists_overlay_props, ListQuery,
+        ListToggleButtonProps, TrafficListsOverlayProps,
     },
-    pattern_ops::{
-        airport_has_traffic_patterns, build_pattern_overlay, PatternCircuitOverlay, PatternContext,
+    map::{
+        airspace::{
+            airspace_menu_props, airspace_paint, AirspaceMenuButtonProps,
+            AirspaceMenuPopoverProps, AirspacePaint,
+        },
+        anchors::{
+            supports_pushback, supports_runway_landing, supports_taxi, visible_anchors,
+            AnchorPaintMode,
+        },
+        approach_gate::{approach_gates, ApproachGate},
+        camera::{project_map_point, viewport, MapBounds, SectorCamera},
+        pattern_overlay::{
+            airport_has_traffic_patterns, build_pattern_overlay, PatternCircuitOverlay,
+        },
+        traffic::TrafficSource,
     },
-    pushback::{pushback_popover, PushbackPopoverProps},
     role::{ClientRole, HostingState, InteractionMode, StudentRoleState},
-    route::{build_route_overlay, RouteOverlayModel},
-    runway_ops::landing_picking_prompt,
-    runways::{runway_button_props, runway_picker_props, RunwayButtonProps, RunwayPickerProps},
     session::{session_summary, CachedSession, StreamState},
-    student_menu::{student_menu_props, StudentMenuProps},
-    traffic::TrafficSource,
-    transfers::{
-        atc_neighbors_button_props, atc_neighbors_popover_props, pending_transfer_count,
-        position_login_props, transfers_button_props, transfers_hud_props, AtcNeighborsButtonProps,
-        AtcNeighborsPopoverProps, PositionLoginProps, TransfersButtonProps, TransfersHudProps,
+    student::{
+        login::{position_login_props, PositionLoginProps},
+        marks::cell_editor_props,
+        menu::{student_menu_props, StudentMenuContext, StudentMenuProps},
+        runways::{runway_button_props, runway_picker_props, RunwayButtonProps, RunwayPickerProps},
     },
-    vectoring::{compute_cursor_vector, vectoring_prompt, VectorOverlayModel},
     visibility::AircraftVisibilityPolicy,
     workspace::WorkspaceState,
 };
@@ -80,8 +89,8 @@ pub(crate) struct HostButtonProps {
     pub enabled: bool,
 }
 
-pub(crate) struct ScenarioBarProps<'a> {
-    pub summary: Option<&'a SharedString>,
+pub(crate) struct ScenarioBarProps {
+    pub summary: Option<SharedString>,
     pub enabled: bool,
 }
 
@@ -135,7 +144,7 @@ pub(crate) enum AircraftMenuProps {
 
 pub(crate) struct MapWorkspaceViewModel<'a> {
     pub toolbar: ToolbarProps<'a>,
-    pub scenario: Option<ScenarioBarProps<'a>>,
+    pub scenario: Option<ScenarioBarProps>,
     pub host: Option<HostBannerProps<'a>>,
     pub student: Option<StudentBannerProps>,
     pub status: Option<StatusBarProps>,
@@ -223,23 +232,7 @@ impl<'a> WorkspaceViewModel<'a> {
         });
         let session = state.session.as_deref();
         let in_session = session.is_some();
-        let transition_altitude_ft = session
-            .map(|session| session.state.transition_altitude_ft)
-            .or_else(|| {
-                instructor
-                    .and_then(|role| role.scenario.as_ref())
-                    .map(|scenario| scenario.transition_altitude_ft)
-            })
-            .unwrap_or(atc_shared::session::DEFAULT_TRANSITION_ALTITUDE_FT);
-        let emulated_neighbors =
-            session.map_or(&[][..], |session| session.state.emulated_neighbors.as_slice());
-        let atc_positions =
-            session.map_or(&[][..], |session| session.state.atc_positions.as_slice());
         let session_patterns = session.map(|session| session.state.traffic_patterns.as_slice());
-        let published_patterns = session_patterns
-            .filter(|list| !list.is_empty())
-            .or_else(|| airport.map(|airport| airport.traffic_patterns.as_slice()))
-            .unwrap_or(&[]);
         let active_runway = session
             .map(|session| session.state.active_runway.as_str())
             .filter(|rwy| !rwy.trim().is_empty())
@@ -252,64 +245,33 @@ impl<'a> WorkspaceViewModel<'a> {
                         .map(String::as_str)
                 })
             });
-        let local_vfr_points;
-        let vfr_points = match session
-            .map(|session| session.state.vfr_points.as_slice())
-            .filter(|points| !points.is_empty())
-        {
-            Some(points) => points,
-            None if selected_aircraft_state
-                .is_some_and(|ac| ac.physical.ground_state == atc_shared::GroundState::Flight) =>
-            {
-                local_vfr_points = airport
-                    .map(Airport::vfr_reporting_points)
-                    .unwrap_or_default();
-                local_vfr_points.as_slice()
-            }
-            None => &[],
-        };
-        let pattern_ctx = PatternContext {
-            published: published_patterns,
-            vfr_points,
-            active_runway,
-        };
         let admitted_student = student.and_then(|_| state.role().student_interaction());
         let picker_airport = state.runway_picker_airport();
         let active_runways = state.active_runways();
         let menu = interaction
             .and_then(|interaction| {
-                interaction.menu_anchor?;
-                context_menu_props_with_patterns(
-                    interaction,
-                    selected_aircraft_state?,
-                    anchors,
-                    pattern_ctx,
-                    in_session,
-                    emulated_neighbors,
-                    atc_positions,
-                    transition_altitude_ft,
-                    map,
-                )
-                .map(AircraftMenuProps::Instructor)
+                interaction.menu.as_ref()?;
+                let target = selected_aircraft_state?;
+                state
+                    .with_ops_context(target, |ctx| context_menu_props(interaction, ctx, map))
+                    .map(AircraftMenuProps::Instructor)
             })
             .or_else(|| {
                 let student_interaction = admitted_student?;
-                student_interaction.menu_anchor?;
+                student_interaction.menu.as_ref()?;
                 let session = session?;
                 let target = selected_aircraft_state?;
                 let editor_airport = picker_airport.or(airport);
                 let sid_candidates = state.sid_candidates_for_aircraft(target);
-                student_menu_props(
-                    student_interaction,
-                    target,
-                    editor_airport,
+                let ctx = StudentMenuContext {
+                    aircraft: target,
+                    airport: editor_airport,
                     active_runways,
-                    &sid_candidates,
-                    &session.state.emulated_neighbors,
-                    &session.state.atc_positions,
-                    map,
-                )
-                .map(AircraftMenuProps::Student)
+                    sid_candidates: &sid_candidates,
+                    emulated_neighbors: &session.state.emulated_neighbors,
+                    atc_positions: &session.state.atc_positions,
+                };
+                student_menu_props(student_interaction, &ctx, map).map(AircraftMenuProps::Student)
             });
         let traffic = state.traffic();
         let visibility = state.visibility_policy();
@@ -322,16 +284,11 @@ impl<'a> WorkspaceViewModel<'a> {
                 required_airport,
             )
         });
-        let control_panel = control_panel_props_with_patterns(
-            state.role(),
-            selected_aircraft_state,
-            anchors,
-            pattern_ctx,
-            map,
-            in_session,
-            emulated_neighbors,
-            transition_altitude_ft,
-        );
+        let control_panel = selected_aircraft_state.and_then(|target| {
+            state.with_ops_context(target, |ctx| {
+                control_panel_props(state.role(), Some(ctx), map)
+            })
+        });
         let vector_overlay = interaction.and_then(|interaction| {
             interaction.vector_trigger()?;
             compute_cursor_vector(
@@ -382,7 +339,9 @@ impl<'a> WorkspaceViewModel<'a> {
         });
         let error = error.or_else(|| {
             instructor?;
-            state.anchor_error.clone()
+            airport
+                .and_then(|airport| airport.anchors.as_ref().err())
+                .map(|err| err.to_string().into())
         });
         let can_join = state.can_join();
         let student_interaction = admitted_student.filter(|interaction| interaction.runways_seeded);
@@ -401,16 +360,16 @@ impl<'a> WorkspaceViewModel<'a> {
         ) = (traffic.as_ref(), airport)
         {
             let lists_state = state.lists();
-            let projection = build_lists_with_transition(
+            let projection = build_lists(&ListQuery {
                 required_airport,
                 viewed_airport,
-                state.aircraft(),
+                aircraft: state.aircraft(),
                 visibility,
-                lists_state.departures.filter,
-                lists_state.arrivals.filter,
+                dep_filter: lists_state.departures.filter,
+                arr_filter: lists_state.arrivals.filter,
                 selected_aircraft,
-                traffic_source.transition_altitude_ft(),
-            );
+                transition_altitude_ft: traffic_source.transition_altitude_ft(),
+            });
             let show_altitude = matches!(visibility, AircraftVisibilityPolicy::Tower { .. })
                 || projection
                     .departures
@@ -528,9 +487,19 @@ impl<'a> WorkspaceViewModel<'a> {
                     host: host_button(instructor, file_name.is_some(), can_join),
                     join: can_join,
                 },
-                scenario: (local && file_name.is_some()).then_some(ScenarioBarProps {
+                scenario: (local && file_name.is_some()).then(|| ScenarioBarProps {
                     enabled: state.can_open(),
-                    summary: state.scenario_summary.as_ref(),
+                    summary: instructor
+                        .and_then(|role| role.scenario.as_deref())
+                        .map(|scenario| {
+                            format!(
+                                "{} · {} · {} aircraft",
+                                scenario.name,
+                                scenario.airport_icao,
+                                scenario.aircraft.len()
+                            )
+                            .into()
+                        }),
                 }),
                 host: instructor.and_then(|role| {
                     let HostingState::Hosting(host) = &role.hosting else {
@@ -600,9 +569,9 @@ impl<'a> WorkspaceViewModel<'a> {
                 vector_overlay,
                 has_overlay: control_panel.is_some()
                     || interaction.is_some_and(|interaction| {
-                        interaction.menu_anchor.is_some() || target.is_some()
+                        interaction.menu.is_some() || target.is_some()
                     })
-                    || admitted_student.is_some_and(|student| student.menu_anchor.is_some()),
+                    || admitted_student.is_some_and(|student| student.menu.is_some()),
                 control_panel,
                 traffic_lists,
                 transfers_hud,
@@ -667,7 +636,9 @@ fn join_screen(
     busy: bool,
 ) -> Option<JoinScreenProps> {
     match state.role() {
-        ClientRole::Student(StudentRoleState::JoinForm) => Some(JoinScreenProps::Form { busy }),
+        ClientRole::Student(StudentRoleState::JoinForm { .. }) => {
+            Some(JoinScreenProps::Form { busy })
+        }
         ClientRole::Student(
             StudentRoleState::Admitted { admission, .. }
             | StudentRoleState::SelectPosition { admission, .. },
@@ -816,7 +787,7 @@ mod tests {
     use atc_shared::{AnchorCapability, AnchorSpeedClass};
     #[test]
     fn footer_only_shows_instructor_actions_and_picking_prompts_to_instructors() {
-        let student = ClientRole::Student(StudentRoleState::JoinForm);
+        let student = ClientRole::Student(StudentRoleState::JoinForm { suspended: None });
         let mut instructor = ClientRole::Instructor(Box::default());
         assert_eq!(
             status_bar_hint(&student),
@@ -899,7 +870,6 @@ mod tests {
         let mut interaction = InstructorInteraction {
             selected_aircraft: Some(AircraftId::new("ac_1")),
             mode: InteractionMode::pick_pushback(false),
-            menu_anchor: None,
             ..Default::default()
         };
         let multi = Anchor {
@@ -928,7 +898,7 @@ mod tests {
     fn projects_runway_button_and_popover_only_for_joined_student() {
         use crate::{
             core::{
-                runways::RunwayUse,
+                student::runways::RunwayUse,
                 workspace::{WorkspaceConfig, WorkspaceIntent, WorkspaceState},
             },
             sector,
@@ -1065,8 +1035,11 @@ mod tests {
     fn projects_dep_arr_lists_read_only_for_instructor_and_live_sid_editor_for_student() {
         use crate::{
             core::{
-                lists::{CellEditorBodyProps, EditableListCell, TrafficListKind},
-                runways::RunwayUse,
+                lists::TrafficListKind,
+                student::{
+                    marks::{CellEditorBodyProps, EditableListCell},
+                    runways::RunwayUse,
+                },
                 workspace::{WorkspaceConfig, WorkspaceIntent, WorkspaceState},
             },
             sector,
@@ -1262,7 +1235,7 @@ mod tests {
     fn projects_position_login_then_transitions_to_workspace_with_student_transfer_menu() {
         use crate::{
             core::{
-                student_menu::StudentMenuAction,
+                student::menu::StudentMenuAction,
                 visibility::AircraftVisibilityPolicy,
                 workspace::{WorkspaceConfig, WorkspaceEffect, WorkspaceIntent, WorkspaceState},
             },
@@ -1548,7 +1521,7 @@ mod tests {
     fn projects_instructor_atc_neighbors_popover_and_transfers_hud() {
         use crate::{
             core::{
-                transfers::AtcNeighborGroup,
+                instructor::transfer::AtcNeighborGroup,
                 workspace::{KeyCommand, WorkspaceConfig, WorkspaceEffect, WorkspaceIntent, WorkspaceState},
             },
             sector,
@@ -1791,7 +1764,7 @@ mod tests {
     fn toolbar_toggles_turn_ctr_boundaries_and_vfr_points_on_and_off_on_the_map() {
         use crate::{
             core::{
-                airspace::AirspaceLayer,
+                map::airspace::AirspaceLayer,
                 workspace::{WorkspaceConfig, WorkspaceIntent, WorkspaceState},
             },
             sector,
@@ -1875,8 +1848,8 @@ mod tests {
     fn projects_flight_plan_strip_and_session_context_chrome_for_both_roles() {
         use crate::{
             core::{
-                context_menu::MenuAction,
-                student_menu::StudentMenuAction,
+                instructor::menu::MenuAction,
+                student::menu::StudentMenuAction,
                 workspace::{
                     HostStartedPayload, WorkspaceConfig, WorkspaceIntent, WorkspaceState,
                 },

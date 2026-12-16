@@ -1,6 +1,6 @@
 use super::aircraft::paint_closed_polygon;
 use crate::{
-    core::{airspace::own_ctr_boundaries, traffic::label_placement},
+    core::map::{airspace::own_ctr_boundaries, traffic::label_placement},
     sector::{Airport, Sector},
     ui::theme::{CTR_BOUNDARY, MAP, VFR_POINT},
 };

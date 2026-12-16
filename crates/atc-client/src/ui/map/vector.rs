@@ -3,7 +3,7 @@ use gpui::{point, px, rgb, rgba, Bounds, PathBuilder, Pixels, Point, Window};
 use atc_shared::pattern::PatternDirection;
 
 use crate::{
-    core::vectoring::VectorOverlayModel,
+    core::instructor::vectoring::VectorOverlayModel,
     ui::theme::{AIRCRAFT_SELECTED, VECTOR_ORANGE},
 };
 
