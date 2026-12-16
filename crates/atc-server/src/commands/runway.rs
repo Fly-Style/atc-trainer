@@ -1,68 +1,30 @@
-use atc_shared::aircraft::{LandingOption, MovementMode, RunwayClearance};
+use atc_shared::aircraft::{LandingOption, RunwayClearance};
 use atc_shared::performance::AircraftPerformance;
+use atc_shared::rules;
 use atc_shared::{AnchorCapability, GroundAnchorId, GroundState};
 
 use crate::error::AppError;
 use crate::sessions::SessionRecord;
-use crate::sim::runway::{
-    distance_m, go_around, runway_course_deg, runway_designator, Approach, Rollout, TakeoffRoll,
-    DEFAULT_DEPARTURE_CLIMB_FT,
-};
+use crate::sim::runway::{go_around, Approach, Rollout, TakeoffRoll, DEFAULT_DEPARTURE_CLIMB_FT};
 
 use super::ground::anchor_with;
-
-/// Largest distance from a `TORA` anchor where a stationary aircraft can take off.
-const TORA_TOLERANCE_M: f64 = 10.0;
 
 fn bad_request(message: impl Into<String>) -> AppError {
     AppError::BadRequest(message.into())
 }
 
 fn course(rec: &SessionRecord, runway: &str) -> Result<f64, AppError> {
-    runway_course_deg(&rec.anchors, runway)
+    rec.runways
+        .course_deg_str(runway)
         .ok_or_else(|| bad_request(format!("Unknown runway designator {runway}")))
 }
 
 /// Start a line-up and takeoff from a `TORA` anchor or after a stop-and-go.
 pub(super) fn takeoff(rec: &mut SessionRecord, idx: usize) -> Result<String, AppError> {
     let aircraft = &rec.aircraft[idx];
-    let p = &aircraft.physical;
-    let stationary = p.ground_speed_kt == 0.0
-        && matches!(
-            p.movement_mode,
-            MovementMode::Holding | MovementMode::Parked
-        );
-    if !stationary || !matches!(p.ground_state, GroundState::TaxiOut | GroundState::DepReady) {
-        return Err(bad_request(
-            "Takeoff requires a stationary aircraft in TaxiOut or DepReady",
-        ));
-    }
-    let runway = match &p.runway_clearance {
-        Some(RunwayClearance::Landing {
-            runway,
-            option: LandingOption::StopAndGo,
-        }) => runway.clone(),
-        _ => {
-            let tora = rec
-                .anchors
-                .iter()
-                .filter(|anchor| anchor.capabilities.contains(&AnchorCapability::Tora))
-                .find(|anchor| {
-                    distance_m((anchor.lat_deg, anchor.lon_deg), (p.lat_deg, p.lon_deg))
-                        <= TORA_TOLERANCE_M
-                })
-                .ok_or_else(|| {
-                    bad_request("Takeoff requires a TORA anchor or a stop-and-go on the runway")
-                })?;
-            runway_designator(tora.id.as_str()).ok_or_else(|| {
-                bad_request(format!(
-                    "TORA anchor {} does not name a runway (RWY-<designator>-TORA)",
-                    tora.id
-                ))
-            })?
-        }
-    };
-    let course_deg = course(rec, &runway)?;
+    let grant = rules::takeoff(&aircraft.physical, &rec.runways)?;
+    let runway = grant.runway.to_string();
+    let course_deg = rec.runways.course_deg(grant.runway);
     let climb_ft = aircraft
         .flight_plan
         .cruise_altitude_ft
@@ -104,25 +66,10 @@ pub(super) fn land(
     option: LandingOption,
 ) -> Result<String, AppError> {
     let tdz = anchor_with(&rec.anchors, anchor_id, AnchorCapability::Tdz)?;
-    let runway = runway_designator(tdz.id.as_str()).ok_or_else(|| {
-        bad_request(format!(
-            "TDZ anchor {} does not name a runway (RWY-<designator>-TDZ)",
-            tdz.id
-        ))
-    })?;
+    let designator = rules::land(&rec.aircraft[idx].physical, tdz)?;
+    let runway = designator.to_string();
 
-    if let Some(tp) = rec.aircraft[idx].physical.traffic_pattern.as_ref() {
-        if !tp.can_accept_landing() {
-            return Err(bad_request(
-                "Landing in a traffic pattern is only available on BASE-TO-FINAL",
-            ));
-        }
-        if !runway.eq_ignore_ascii_case(&tp.runway) {
-            return Err(bad_request(format!(
-                "Landing runway {runway} must match active traffic pattern runway {}",
-                tp.runway
-            )));
-        }
+    if rec.aircraft[idx].physical.traffic_pattern.is_some() {
         let aircraft = &mut rec.aircraft[idx];
         aircraft.physical.runway_clearance = Some(RunwayClearance::Landing {
             runway: runway.clone(),
@@ -133,7 +80,7 @@ pub(super) fn land(
         return Ok(runway);
     }
 
-    let course_deg = course(rec, &runway)?;
+    let course_deg = rec.runways.course_deg(designator);
     let aircraft = &mut rec.aircraft[idx];
     let approach = Approach::new(
         AircraftPerformance::for_model(aircraft.model()),
@@ -155,9 +102,12 @@ pub(super) fn land(
     Ok(runway)
 }
 
-/// Climb out on the landing runway course, or on the current heading without an approach.
-/// If the aircraft is in a VFR traffic pattern, it re-enters `UPWIND` in the pattern.
+/// Climb out on the landing runway course, or restart `UPWIND` in an active pattern.
+///
+/// Requires an active landing clearance or an established `BASE-TO-FINAL` pattern leg.
 pub(super) fn trigger_go_around(rec: &mut SessionRecord, idx: usize) -> Result<(), AppError> {
+    rules::go_around(&rec.aircraft[idx].physical)?;
+
     if rec.aircraft[idx].physical.traffic_pattern.is_some() {
         let aircraft_id = rec.aircraft[idx].aircraft_id.clone();
         if let Some(pattern) = rec
@@ -189,24 +139,25 @@ pub(super) fn trigger_go_around(rec: &mut SessionRecord, idx: usize) -> Result<(
     Ok(())
 }
 
-/// Brake to a stop on the runway if the aircraft is in a line-up or takeoff roll.
-/// Return `false` when no takeoff is active.
-pub(super) fn reject_takeoff(rec: &mut SessionRecord, idx: usize) -> bool {
+/// Brake to a stop on the runway during an active line-up or takeoff roll.
+pub(super) fn reject_takeoff(rec: &mut SessionRecord, idx: usize) -> Result<(), AppError> {
+    rules::reject_takeoff(&rec.aircraft[idx].physical)?;
     let aircraft = &mut rec.aircraft[idx];
-    let Some(motion) = rec.motions.get_mut(&aircraft.aircraft_id) else {
-        return false;
-    };
-    if !motion.is_takeoff_active() {
-        return false;
-    }
     aircraft.physical.traffic_pattern = None;
-    motion.start_rollout(Rollout::new(
-        AircraftPerformance::for_model(aircraft.model()),
-        f64::from(aircraft.physical.heading_deg),
-        GroundState::TaxiOut,
-        false,
-    ));
-    true
+    aircraft.active_path = None;
+    aircraft.draft_path = None;
+    let performance = AircraftPerformance::for_model(aircraft.model());
+    let heading_deg = f64::from(aircraft.physical.heading_deg);
+    rec.motions
+        .entry(aircraft.aircraft_id.clone())
+        .or_default()
+        .start_rollout(Rollout::new(
+            performance,
+            heading_deg,
+            GroundState::TaxiOut,
+            false,
+        ));
+    Ok(())
 }
 
 #[cfg(test)]
@@ -223,7 +174,8 @@ mod tests {
     use crate::commands::tests::sample_record;
     use crate::error::AppError;
     use crate::sessions::SessionRecord;
-    use crate::sim::runway::{distance_m, runway_course_deg, TOWER_LINE_OF_SIGHT};
+    use atc_shared::geo::distance_m;
+    use atc_shared::visibility::ControlledVolume;
     use crate::sim::{step_session, PendingSimEmit, SIM_TICK_SECS};
 
     const TORA_18L: (f64, f64) = (50.358_79, 30.906_316_111_1);
@@ -254,7 +206,7 @@ mod tests {
         let arc = sample_record(StudentPositionType::Twr);
         {
             let mut rec = arc.lock().unwrap();
-            rec.anchors = vec![
+            rec.set_anchors(vec![
                 anchor("RWY-18L-TORA", TORA_18L, &[Taxi, Tora]),
                 anchor("RWY-18L-TDZ", TDZ_18L, &[Tdz]),
                 anchor(
@@ -264,7 +216,7 @@ mod tests {
                 ),
                 anchor("RWY-36R-TDZ", (50.328_552_152_8, 30.904_116_805_6), &[Tdz]),
                 anchor("EXIT", (50.345, 30.912), &[Taxi]),
-            ];
+            ]);
             let aircraft = &mut rec.aircraft[0];
             aircraft.aircraft_type = "A320".into();
             aircraft.flight_plan.cruise_altitude_ft = Some(34_000);
@@ -346,7 +298,7 @@ mod tests {
     fn takeoff_lines_up_rolls_to_vr_climbs_out_and_leaves_tower_view() {
         let arc = runway_session(TORA_18L, 90.0, GroundState::TaxiOut, 0.0);
         let student = arc.lock().unwrap().aircraft[0].student.clone();
-        let course = runway_course_deg(&arc.lock().unwrap().anchors, "18L").unwrap();
+        let course = arc.lock().unwrap().runways.course_deg_str("18L").unwrap();
         assert!((course - 180.0).abs() < 3.0, "18L true course {course}");
 
         send(&arc, TrainerCommand::Takeoff { aircraft_id: id() }).unwrap();
@@ -398,7 +350,7 @@ mod tests {
         }
         assert!(lifted_off && previous.altitude_ft > 1_000.0);
 
-        // Above 4,000 ft the server removes the departure from the session.
+        // Above the Tower controlled volume ceiling (5,000 ft) the server removes the departure.
         let mut removed = Vec::new();
         for _ in 0..300 {
             removed = tick(&arc);
@@ -421,7 +373,7 @@ mod tests {
         let arc = runway_session(TORA_18L, 180.0, GroundState::DepReady, 0.0);
         {
             let mut rec = arc.lock().unwrap();
-            let course = runway_course_deg(&rec.anchors, "18L").unwrap();
+            let course = rec.runways.course_deg_str("18L").unwrap();
             rec.aircraft[0].physical.heading_deg = course as f32;
             rec.aircraft[0].flight_plan.cruise_altitude_ft = Some(2_500);
         }
@@ -441,7 +393,7 @@ mod tests {
         assert!(last.altitude_ft <= 2_500.0);
         let travelled_nm = distance_m(TORA_18L, (last.lat_deg, last.lon_deg)) / 1_852.0;
         assert!(
-            travelled_nm > TOWER_LINE_OF_SIGHT.max_distance_nm - 1.0,
+            travelled_nm > ControlledVolume::TOWER.range_nm - 1.0,
             "removed after {travelled_nm} NM"
         );
     }

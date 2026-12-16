@@ -1,7 +1,7 @@
 use atc_shared::aircraft::{FlightPath, MovementMode, PhysicalAircraftState, TargetAltitude};
 
 use super::kinematics::{
-    normalize_heading_f32, sanitize_speed, LocalPlane, ARRIVAL_TOLERANCE_M,
+    locate_aircraft, normalize_heading_f32, sanitize_speed, LocalPlane, ARRIVAL_TOLERANCE_M,
     METRES_PER_SECOND_PER_KNOT,
 };
 
@@ -88,8 +88,7 @@ impl FlightPathMotion {
             } else {
                 self.progress_m += step_m;
                 let fraction = self.progress_m / leg.distance_m;
-                leg.plane
-                    .locate(leg.delta.map(|delta| delta * fraction), aircraft);
+                locate_aircraft(leg.plane, leg.delta.map(|delta| delta * fraction), aircraft);
                 apply_leg_kinematics(aircraft, leg, fraction);
                 break;
             }

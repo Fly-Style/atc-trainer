@@ -5,12 +5,10 @@
 
 use atc_shared::aircraft::{MovementMode, PhysicalAircraftState};
 pub use atc_shared::aircraft::TurnDirection;
+use atc_shared::geo::{turn_delta_deg, HEADING_EPSILON_DEG};
 use atc_shared::performance::AircraftPerformance;
 
-use super::{advance_speed, normalize_heading_f32, sanitize_speed, LocalPlane};
-
-/// Tolerance below which heading difference is treated as aligned (exceeds `f32` ULP at 360°).
-const HEADING_EPSILON_DEG: f64 = 1e-4;
+use super::{advance_speed, locate_aircraft, normalize_heading_f32, sanitize_speed, LocalPlane};
 
 /// Commanded target state for the pure airborne kinematics integrator.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -198,7 +196,7 @@ pub fn step_airborne(
     };
     let avg_tas = 0.5 * (current_tas + next_tas);
     let max_turn_deg = performance.turn_rate_deg_per_sec(avg_tas) * dt_secs;
-    let signed_delta = heading_delta_deg(current_hdg, target_hdg, target.turn_direction);
+    let signed_delta = turn_delta_deg(current_hdg, target_hdg, target.turn_direction);
     let actual_turn_deg = signed_delta.clamp(-max_turn_deg, max_turn_deg);
     let next_hdg = if (signed_delta - actual_turn_deg).abs() <= HEADING_EPSILON_DEG {
         normalize_heading_f32(target_hdg)
@@ -208,7 +206,7 @@ pub fn step_airborne(
 
     let (sin_hdg, cos_hdg) = (current_hdg + 0.5 * actual_turn_deg).to_radians().sin_cos();
     let plane = LocalPlane::at(aircraft.lat_deg, aircraft.lon_deg);
-    plane.locate([travel_m * sin_hdg, travel_m * cos_hdg], aircraft);
+    locate_aircraft(plane, [travel_m * sin_hdg, travel_m * cos_hdg], aircraft);
 
     let next_tas_f32 = next_tas as f32;
     aircraft.heading_deg = next_hdg;
@@ -220,40 +218,19 @@ pub fn step_airborne(
     true
 }
 
-pub(super) fn heading_delta_deg(
-    current_deg: f64,
-    target_deg: f64,
-    direction: TurnDirection,
-) -> f64 {
-    let cw_diff = (target_deg - current_deg).rem_euclid(360.0);
-    if cw_diff <= HEADING_EPSILON_DEG || 360.0 - cw_diff <= HEADING_EPSILON_DEG {
-        return 0.0;
-    }
-    match direction {
-        TurnDirection::Shortest => {
-            if cw_diff <= 180.0 {
-                cw_diff
-            } else {
-                cw_diff - 360.0
-            }
-        }
-        TurnDirection::Right => cw_diff,
-        TurnDirection::Left => cw_diff - 360.0,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use atc_shared::aircraft::{
         MovementMode, PhysicalAircraftState, SquawkMode, WakeTurbulenceCategory,
     };
+    use atc_shared::geo::{METRES_PER_DEGREE, METRES_PER_SECOND_PER_KNOT};
     use atc_shared::ground::GroundState;
     use atc_shared::performance::{
         AircraftPerformance, A320_PERFORMANCE, B737_800_PERFORMANCE, C172_PERFORMANCE,
     };
 
     use super::{step_airborne, AirborneTarget, TurnDirection};
-    use crate::sim::{METRES_PER_DEGREE, METRES_PER_SECOND_PER_KNOT, SIM_TICK_SECS};
+    use crate::sim::SIM_TICK_SECS;
 
     fn airborne_aircraft(heading_deg: f32, altitude_ft: f32, tas_kt: f32) -> PhysicalAircraftState {
         PhysicalAircraftState {

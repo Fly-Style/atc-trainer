@@ -2,6 +2,7 @@ use std::{collections::VecDeque, fmt::Write as _};
 
 use atc_shared::{
     aircraft::{AircraftState, PhysicalAircraftState},
+    geo::{LocalPlane, ARRIVAL_TOLERANCE_M},
     ground::bounded_corner_fillet_polyline,
     ids::AircraftId,
     protocol::TrainerCommand,
@@ -15,9 +16,6 @@ use super::{
     anchors::{airport_anchors, supports_taxi},
     role::{InstructorInteraction, InteractionMode},
 };
-
-const METRES_PER_DEGREE: f64 = 6_371_000.0 * std::f64::consts::PI / 180.0;
-const ARRIVAL_TOLERANCE_M: f64 = 0.000_01;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PendingRouteEdit {
@@ -246,13 +244,13 @@ impl InstructorInteraction {
         let current = effective_ground_route(self, aircraft);
         if current
             .last()
-            .is_some_and(|last| last.as_str().eq_ignore_ascii_case(&anchor.id))
+            .is_some_and(|last| last.as_str().eq_ignore_ascii_case(anchor.id()))
         {
             return None;
         }
         let mut anchor_ids = Vec::with_capacity(current.len() + 1);
         anchor_ids.extend(current.iter().cloned());
-        anchor_ids.push(GroundAnchorId::new(anchor.id.as_str()));
+        anchor_ids.push(anchor.ground.id.clone());
         self.record_pending_route(aircraft, &anchor_ids);
         Some(TrainerCommand::SetGroundRoute {
             aircraft_id: aircraft.aircraft_id.clone(),
@@ -345,7 +343,7 @@ pub(crate) fn route_box_props(
     let mut rows = Vec::with_capacity(route_ids.len());
     for (offset, id) in route_ids.iter().enumerate() {
         let anchor = find_anchor(anchors, id);
-        let to_class = anchor.map_or(AnchorSpeedClass::Standard, |entry| entry.speed_class);
+        let to_class = anchor.map_or(AnchorSpeedClass::Standard, |entry| entry.ground.speed_class);
         let leg_speed = if offset == 0 {
             first_leg_speed(&aircraft.physical, to_class, anchors, pending_first_changed)
         } else {
@@ -354,7 +352,7 @@ pub(crate) fn route_box_props(
         previous_class = to_class;
         let label: SharedString = anchor.map_or_else(
             || SharedString::from(id.as_str().to_owned()),
-            |entry| SharedString::from(entry.id.clone()),
+            |entry| SharedString::from(entry.id().to_owned()),
         );
         rows.push(RouteAnchorRow {
             anchor_id: label,
@@ -474,31 +472,21 @@ pub(crate) fn project_route_overlay(
 fn find_anchor<'a>(anchors: &'a [Anchor], id: &GroundAnchorId) -> Option<&'a Anchor> {
     anchors
         .iter()
-        .find(|anchor| anchor.id.eq_ignore_ascii_case(id.as_str()))
+        .find(|anchor| anchor.id().eq_ignore_ascii_case(id.as_str()))
 }
 
 fn origin_anchor_class(
     physical: &PhysicalAircraftState,
     anchors: &[Anchor],
 ) -> Option<AnchorSpeedClass> {
-    let east_scale = (METRES_PER_DEGREE * physical.lat_deg.to_radians().cos()).max(f64::EPSILON);
+    let plane = LocalPlane::at(physical.lat_deg, physical.lon_deg);
     anchors
         .iter()
         .find(|anchor| {
-            let lon_delta = wrap_longitude(anchor.lon_deg - physical.lon_deg);
-            let east = lon_delta * east_scale;
-            let north = (anchor.lat_deg - physical.lat_deg) * METRES_PER_DEGREE;
+            let [east, north] = plane.project(anchor.ground.lat_deg, anchor.ground.lon_deg);
             east.hypot(north) <= ARRIVAL_TOLERANCE_M
         })
-        .map(|anchor| anchor.speed_class)
-}
-
-fn wrap_longitude(degrees: f64) -> f64 {
-    if (-180.0..=180.0).contains(&degrees) {
-        degrees
-    } else {
-        (degrees + 180.0).rem_euclid(360.0) - 180.0
-    }
+        .map(|anchor| anchor.ground.speed_class)
 }
 
 #[must_use]
@@ -578,12 +566,14 @@ mod tests {
         capabilities: Vec<AnchorCapability>,
     ) -> Anchor {
         Anchor {
-            id: id.into(),
-            lat_deg,
-            lon_deg,
+            ground: atc_shared::GroundAnchor {
+                id: id.into(),
+                lat_deg,
+                lon_deg,
+                speed_class,
+                capabilities,
+            },
             position,
-            speed_class,
-            capabilities,
         }
     }
 

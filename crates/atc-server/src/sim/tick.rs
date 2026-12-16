@@ -5,6 +5,7 @@ use atc_shared::aircraft::MovementMode;
 use atc_shared::ids::AircraftId;
 use atc_shared::protocol::{AircraftEventPayload, AircraftRemovedPayload, ServerEvent};
 use atc_shared::session::SessionStatus;
+use atc_shared::visibility::ControlledVolume;
 use tokio::task::JoinHandle;
 use tokio::time::{interval_at, Instant, MissedTickBehavior};
 
@@ -100,12 +101,16 @@ pub fn step_session_into_with_logs(
 
         let SessionRecord {
             anchors,
+            runways,
+            student_position,
             motions,
             aircraft,
             revision,
             ..
         } = rec;
-        let airport = runway::airport_reference(anchors);
+        let airport = runways.centroid();
+        let departure_volume =
+            ControlledVolume::for_departures(student_position.as_ref().map(|pos| pos.position_type));
         let mut left_tower_view = false;
 
         for (idx, ac) in aircraft.iter_mut().enumerate() {
@@ -150,7 +155,7 @@ pub fn step_session_into_with_logs(
                 });
             }
 
-            if runway::departure_left_tower_view(&ac.physical, airport) {
+            if runway::departure_left_controlled_volume(&ac.physical, airport, departure_volume) {
                 motions.remove(&ac.aircraft_id);
                 left_tower_view = true;
                 *revision = revision.saturating_add(1);
@@ -180,7 +185,9 @@ pub fn step_session_into_with_logs(
         }
 
         if left_tower_view {
-            aircraft.retain(|ac| !runway::departure_left_tower_view(&ac.physical, airport));
+            aircraft.retain(|ac| {
+                !runway::departure_left_controlled_volume(&ac.physical, airport, departure_volume)
+            });
         }
     }
 

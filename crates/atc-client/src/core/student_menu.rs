@@ -224,7 +224,7 @@ fn append_mark_rows(
             detail: Some(if is_vfr {
                 SharedString::new_static("VFR")
             } else {
-                mark_detail(&climb_value, climb_open)
+                mark_detail(climb_value.as_deref().unwrap_or("---"), climb_open)
             }),
             indented: false,
             section_break: false,
@@ -561,8 +561,8 @@ impl StudentInteraction {
         }
 
         if matches!(action, StudentMenuAction::ToggleTransferSubmenu) {
-            let can_transfer = aircraft.student.label_control == LabelControlState::Assumed
-                && aircraft.student.pending_transfer.is_none()
+            let can_transfer = atc_shared::rules::initiate_outbound_transfer(&aircraft.student)
+                .is_ok()
                 && !emulated_neighbors.is_empty();
             if can_transfer {
                 self.transfer_submenu_open = !self.transfer_submenu_open;
@@ -584,36 +584,27 @@ impl StudentInteraction {
         let aircraft_id = aircraft.aircraft_id.clone();
         let command = match action {
             StudentMenuAction::Assume
-                if aircraft.student.label_control == LabelControlState::Free
-                    && aircraft.student.pending_transfer.is_none() =>
+                if atc_shared::rules::assume_aircraft(&aircraft.student).is_ok() =>
             {
                 StudentCommand::AssumeAircraft { aircraft_id }
             }
             StudentMenuAction::Release
-                if aircraft.student.label_control == LabelControlState::Assumed
-                    && aircraft.student.pending_transfer.is_none() =>
+                if atc_shared::rules::release_aircraft(&aircraft.student).is_ok() =>
             {
                 StudentCommand::ReleaseAircraft { aircraft_id }
             }
             StudentMenuAction::AcceptTransfer
-                if matches!(
-                    aircraft.student.pending_transfer,
-                    Some(PendingTransfer::Inbound { .. })
-                ) =>
+                if atc_shared::rules::require_pending_inbound(&aircraft.student).is_ok() =>
             {
                 StudentCommand::AcceptTransfer { aircraft_id }
             }
             StudentMenuAction::RejectTransfer
-                if matches!(
-                    aircraft.student.pending_transfer,
-                    Some(PendingTransfer::Inbound { .. })
-                ) =>
+                if atc_shared::rules::require_pending_inbound(&aircraft.student).is_ok() =>
             {
                 StudentCommand::RejectTransfer { aircraft_id }
             }
             StudentMenuAction::InitiateTransfer(target_position)
-                if aircraft.student.label_control == LabelControlState::Assumed
-                    && aircraft.student.pending_transfer.is_none()
+                if atc_shared::rules::initiate_outbound_transfer(&aircraft.student).is_ok()
                     && emulated_neighbors.iter().any(|neighbor| {
                         neighbor
                             .as_str()
@@ -626,10 +617,7 @@ impl StudentInteraction {
                 }
             }
             StudentMenuAction::CancelTransfer
-                if matches!(
-                    aircraft.student.pending_transfer,
-                    Some(PendingTransfer::Outbound { .. })
-                ) =>
+                if atc_shared::rules::require_pending_outbound(&aircraft.student).is_ok() =>
             {
                 StudentCommand::CancelTransfer { aircraft_id }
             }

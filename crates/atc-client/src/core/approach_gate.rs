@@ -1,11 +1,11 @@
 //! Approach gate geometry for the runways that the tower controller selects for arrivals.
 
+use atc_shared::geo::METRES_PER_NM;
+
 use crate::sector::Airport;
 
 /// The default gate length for every runway, until approach procedures give real fixes.
 pub const APPROACH_GATE_LENGTH_NM: u8 = 10;
-
-const METRES_PER_NM: f64 = 1_852.0;
 
 /// The extended centerline of one arrival runway, in map metres.
 #[derive(Debug, Clone, PartialEq)]

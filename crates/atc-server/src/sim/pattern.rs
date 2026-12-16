@@ -5,24 +5,23 @@
 //! `TouchAndGo` touchdown-and-liftoff loops, overhead/VFR-point joins, and VFR-point departures.
 
 use atc_shared::aircraft::{LandingOption, MovementMode, PhysicalAircraftState, RunwayClearance};
+use atc_shared::geo::{turn_delta_deg, METRES_PER_SECOND_PER_KNOT};
 use atc_shared::ground::GroundState;
 use atc_shared::pattern::{
     PatternDirection, PatternLeg, PatternManeuver, TrafficPatternGeometry, TrafficPatternState,
-    VfrReportingPoint, UPWIND_TURN_MIN_HEIGHT_FT,
+    VfrReportingPoint, OVERHEAD_JOIN_HEIGHT_FT, UPWIND_TURN_MIN_HEIGHT_FT,
 };
 use atc_shared::performance::AircraftPerformance;
 
-use super::airborne::heading_delta_deg;
-use super::runway::{Rollout, RunwayNext, TOUCHDOWN_MAX_ALTITUDE_FT};
+use super::runway::{
+    Rollout, RunwayNext, ESTABLISHED_CROSS_TRACK_M, ESTABLISHED_HEADING_DEG,
+    LINEUP_TURN_DEG_PER_SEC, TOUCHDOWN_MAX_ALTITUDE_FT,
+};
 use super::{
-    advance_speed, normalize_heading_f32, sanitize_speed, step_airborne, AirborneMotion,
-    AirborneTarget, LocalPlane, TurnDirection,
+    advance_speed, locate_aircraft, normalize_heading_f32, sanitize_speed, step_airborne,
+    AirborneMotion, AirborneTarget, LocalPlane, TurnDirection,
 };
 
-const METRES_PER_SECOND_PER_KNOT: f64 = 1_852.0 / 3_600.0;
-const LINEUP_TURN_DEG_PER_SEC: f64 = 15.0;
-const ESTABLISHED_CROSS_TRACK_M: f64 = 150.0;
-const ESTABLISHED_HEADING_DEG: f64 = 15.0;
 const LOW_PASS_MIN_ALTITUDE_FT: f64 = 100.0;
 const UNCLEARED_APPROACH_FLOOR_FT: f64 = 200.0;
 const TOUCH_AND_GO_DECEL_TICKS: u8 = 3;
@@ -257,7 +256,7 @@ impl TrafficPatternMotion {
         dt_secs: f64,
     ) -> RunwayNext {
         if aircraft.movement_mode == MovementMode::Lineup {
-            let delta = heading_delta_deg(
+            let delta = turn_delta_deg(
                 f64::from(aircraft.heading_deg),
                 self.geometry.course_deg,
                 TurnDirection::Shortest,
@@ -380,6 +379,7 @@ impl TrafficPatternMotion {
             .project(target_lat_deg, target_lon_deg);
         let dist_m = east.hypot(north);
         let capture_m = self
+            .performance
             .turn_radius_m(self.performance.circuit_kt)
             .max(WAYPOINT_CAPTURE_MIN_M);
         if dist_m <= capture_m {
@@ -428,7 +428,7 @@ impl TrafficPatternMotion {
 
         let (along_m, side_m) = self.geometry.to_local(aircraft.lat_deg, aircraft.lon_deg);
         let midfield_m = self.geometry.midfield_along_m();
-        let turn_r = self.turn_radius_m(self.performance.circuit_kt);
+        let turn_r = self.performance.turn_radius_m(self.performance.circuit_kt);
         if !crossed_midfield {
             let dist = (along_m - midfield_m).hypot(side_m);
             if dist <= turn_r.max(300.0) {
@@ -457,11 +457,7 @@ impl TrafficPatternMotion {
                 f64::from(self.geometry.pattern_height_ft),
             )
         } else {
-            (
-                midfield_m,
-                0.0,
-                f64::from(self.geometry.pattern_height_ft) + 500.0,
-            )
+            (midfield_m, 0.0, f64::from(OVERHEAD_JOIN_HEIGHT_FT))
         };
 
         let heading_deg = self.heading_to_local(
@@ -512,7 +508,7 @@ impl TrafficPatternMotion {
         }
 
         let (along_m, side_m) = self.geometry.to_local(aircraft.lat_deg, aircraft.lon_deg);
-        let circuit_turn_r = self.turn_radius_m(self.performance.circuit_kt);
+        let circuit_turn_r = self.performance.turn_radius_m(self.performance.circuit_kt);
         let lookahead_m = (1.5 * circuit_turn_r).max(400.0);
 
         match leg {
@@ -605,7 +601,7 @@ impl TrafficPatternMotion {
     ) -> DownwindEntry {
         let line_error_m = (side_m - self.geometry.downwind_offset_m).abs();
         let on_line = line_error_m <= turn_r
-            && heading_delta_deg(
+            && turn_delta_deg(
                 f64::from(aircraft.heading_deg),
                 self.geometry.downwind_course_deg,
                 TurnDirection::Shortest,
@@ -722,14 +718,14 @@ impl TrafficPatternMotion {
         mut established: bool,
     ) -> RunwayNext {
         let (along_m, side_m) = self.geometry.to_local(aircraft.lat_deg, aircraft.lon_deg);
-        let app_turn_r = self.turn_radius_m(self.performance.approach_kt);
+        let app_turn_r = self.performance.turn_radius_m(self.performance.approach_kt);
         let final_lookahead_m = (1.6 * app_turn_r).max(400.0);
 
         if !on_final && along_m < -300.0 && side_m.abs() <= app_turn_r {
             on_final = true;
         }
 
-        let heading_error = heading_delta_deg(
+        let heading_error = turn_delta_deg(
             f64::from(aircraft.heading_deg),
             self.geometry.course_deg,
             TurnDirection::Shortest,
@@ -895,16 +891,6 @@ impl TrafficPatternMotion {
         );
     }
 
-    fn turn_radius_m(&self, speed_kt: f64) -> f64 {
-        let speed_mps = speed_kt * METRES_PER_SECOND_PER_KNOT;
-        let turn_rad_per_sec = self
-            .performance
-            .turn_rate_deg_per_sec(speed_kt)
-            .to_radians()
-            .max(f64::EPSILON);
-        speed_mps / turn_rad_per_sec
-    }
-
     fn heading_to_local(
         &self,
         aircraft: &PhysicalAircraftState,
@@ -1009,7 +995,7 @@ fn touch_down(aircraft: &mut PhysicalAircraftState, course_deg: f64, ground_stat
 }
 
 fn heading_aligned(aircraft: &PhysicalAircraftState, course_deg: f64) -> bool {
-    heading_delta_deg(
+    turn_delta_deg(
         f64::from(aircraft.heading_deg),
         course_deg,
         TurnDirection::Shortest,
@@ -1020,8 +1006,11 @@ fn heading_aligned(aircraft: &PhysicalAircraftState, course_deg: f64) -> bool {
 
 fn move_along(aircraft: &mut PhysicalAircraftState, course_deg: f64, travel_m: f64) {
     let (sin, cos) = course_deg.to_radians().sin_cos();
-    LocalPlane::at(aircraft.lat_deg, aircraft.lon_deg)
-        .locate([travel_m * sin, travel_m * cos], aircraft);
+    locate_aircraft(
+        LocalPlane::at(aircraft.lat_deg, aircraft.lon_deg),
+        [travel_m * sin, travel_m * cos],
+        aircraft,
+    );
 }
 
 #[must_use]

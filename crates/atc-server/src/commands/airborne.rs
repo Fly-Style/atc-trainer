@@ -1,53 +1,10 @@
-use atc_shared::aircraft::{
-    normalize_aviation_heading, MovementMode, RunwayClearance, TurnDirection,
-};
-use atc_shared::ground::GroundState;
+use atc_shared::aircraft::{aviation_heading, RunwayClearance, TurnDirection};
 use atc_shared::pattern::PatternDirection;
-use atc_shared::performance::AircraftPerformance;
+use atc_shared::rules;
 
 use crate::error::AppError;
 use crate::sessions::SessionRecord;
 use crate::sim::AirborneMotion;
-
-fn bad_request(message: impl Into<String>) -> AppError {
-    AppError::BadRequest(message.into())
-}
-
-fn ensure_vectorable(rec: &SessionRecord, idx: usize) -> Result<AircraftPerformance, AppError> {
-    let aircraft = &rec.aircraft[idx];
-    if aircraft.physical.ground_state != GroundState::Flight
-        || aircraft.physical.movement_mode != MovementMode::Airborne
-    {
-        return Err(bad_request(
-            "Airborne vectoring commands require an airborne aircraft",
-        ));
-    }
-    if aircraft.physical.traffic_pattern.is_some() {
-        return Err(bad_request(
-            "Airborne vectoring commands are not available inside a VFR traffic pattern",
-        ));
-    }
-    Ok(AircraftPerformance::for_model(aircraft.model()))
-}
-
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "rem_euclid(360.0).round() is guaranteed finite in 0..=360"
-)]
-fn current_aviation_heading(heading_deg: f32) -> u16 {
-    let norm = if heading_deg.is_finite() {
-        heading_deg.rem_euclid(360.0)
-    } else {
-        0.0
-    };
-    let rounded = (norm.round() as u16) % 360;
-    if rounded == 0 {
-        360
-    } else {
-        rounded
-    }
-}
 
 #[expect(
     clippy::cast_possible_truncation,
@@ -72,12 +29,7 @@ pub(super) fn assign_heading(
     heading_deg: u16,
     turn_direction: TurnDirection,
 ) -> Result<u16, AppError> {
-    let performance = ensure_vectorable(rec, idx)?;
-    let normalized = normalize_aviation_heading(heading_deg).ok_or_else(|| {
-        bad_request(format!(
-            "Heading {heading_deg} is out of range (expected 0..=360)"
-        ))
-    })?;
+    let (performance, normalized) = rules::assign_heading(&rec.aircraft[idx], heading_deg)?;
 
     let aircraft_id = rec.aircraft[idx].aircraft_id.clone();
     let existing_alt_ft = rec
@@ -157,8 +109,8 @@ pub(super) fn orbit(
     idx: usize,
     direction: PatternDirection,
 ) -> Result<(), AppError> {
-    ensure_vectorable(rec, idx)?;
-    let heading_u16 = current_aviation_heading(rec.aircraft[idx].physical.heading_deg);
+    rules::vector(&rec.aircraft[idx])?;
+    let heading_u16 = aviation_heading(f64::from(rec.aircraft[idx].physical.heading_deg));
     assign_heading(rec, idx, heading_u16, TurnDirection::Shortest)?;
     let aircraft = &mut rec.aircraft[idx];
     if let Some(targets) = aircraft.physical.airborne_targets.as_mut() {
@@ -183,14 +135,7 @@ pub(super) fn assign_altitude(
     idx: usize,
     altitude_ft: i32,
 ) -> Result<i32, AppError> {
-    let performance = ensure_vectorable(rec, idx)?;
-    let max_alt_ft = performance.max_altitude_i32();
-    if altitude_ft < 0 || altitude_ft > max_alt_ft {
-        let model = rec.aircraft[idx].aircraft_type.as_str();
-        return Err(bad_request(format!(
-            "Target altitude {altitude_ft} ft is outside {model} envelope (0–{max_alt_ft} ft)"
-        )));
-    }
+    let performance = rules::assign_altitude(&rec.aircraft[idx], altitude_ft)?;
 
     let aircraft_id = rec.aircraft[idx].aircraft_id.clone();
     let mut targets = rec.aircraft[idx]
@@ -213,7 +158,7 @@ pub(super) fn assign_altitude(
     let aircraft = &mut rec.aircraft[idx];
     let heading_u16 = targets
         .heading_deg
-        .unwrap_or_else(|| current_aviation_heading(aircraft.physical.heading_deg));
+        .unwrap_or_else(|| aviation_heading(f64::from(aircraft.physical.heading_deg)));
     let mut airborne = AirborneMotion::with_normal_speed(
         performance,
         f64::from(heading_u16 % 360),
@@ -234,16 +179,7 @@ pub(super) fn assign_speed(
     idx: usize,
     speed_kt: Option<u16>,
 ) -> Result<Option<u16>, AppError> {
-    let performance = ensure_vectorable(rec, idx)?;
-    if let Some(spd) = speed_kt {
-        let (min_kt, max_kt) = performance.speed_envelope_kt();
-        if spd < min_kt || spd > max_kt {
-            let model = rec.aircraft[idx].aircraft_type.as_str();
-            return Err(bad_request(format!(
-                "Target speed {spd} kt is outside {model} operating envelope ({min_kt}–{max_kt} kt)"
-            )));
-        }
-    }
+    let performance = rules::assign_speed(&rec.aircraft[idx], speed_kt)?;
 
     let aircraft_id = rec.aircraft[idx].aircraft_id.clone();
     let mut targets = rec.aircraft[idx]
@@ -267,7 +203,7 @@ pub(super) fn assign_speed(
     let aircraft = &mut rec.aircraft[idx];
     let heading_u16 = targets
         .heading_deg
-        .unwrap_or_else(|| current_aviation_heading(aircraft.physical.heading_deg));
+        .unwrap_or_else(|| aviation_heading(f64::from(aircraft.physical.heading_deg)));
     let alt_ft = targets
         .altitude_ft
         .unwrap_or_else(|| current_altitude_ft(aircraft.physical.altitude_ft));

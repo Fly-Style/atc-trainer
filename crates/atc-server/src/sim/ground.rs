@@ -5,8 +5,8 @@ use atc_shared::ground::{
 };
 
 use super::kinematics::{
-    advance_speed, braking_limit, distance, normalize_heading_f32, sanitize_speed, wrap_longitude,
-    LocalPlane, ARRIVAL_TOLERANCE_M, METRES_PER_SECOND_PER_KNOT,
+    advance_speed, braking_limit, distance, locate_aircraft, normalize_heading_f32, sanitize_speed,
+    wrap_longitude, LocalPlane, ARRIVAL_TOLERANCE_M, METRES_PER_SECOND_PER_KNOT,
 };
 
 const TAXI_ACCEL_KT_PER_SEC: f64 = 2.5;
@@ -105,7 +105,8 @@ impl Trajectory {
             after.point[0] - before.point[0],
             after.point[1] - before.point[1],
         ];
-        plane.locate(
+        locate_aircraft(
+            plane,
             [
                 before.point[0] + tangent[0] * fraction,
                 before.point[1] + tangent[1] * fraction,

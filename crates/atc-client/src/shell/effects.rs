@@ -367,7 +367,7 @@ impl WorkspaceController {
             Some(handle) => handle
                 .commands
                 .send(ClientEvent::TrainerCommand(TrainerCommandEnvelope {
-                    correlation_id: atc_server::sessions::prefixed_id("cli_", 16),
+                    correlation_id: crate::transport::ws::next_client_id(),
                     command,
                 }))
                 .map_err(|error| format!("Could not send trainer command. {error}")),
@@ -383,7 +383,7 @@ impl WorkspaceController {
             Some(handle) => handle
                 .commands
                 .send(ClientEvent::StudentCommand(StudentCommandEnvelope {
-                    correlation_id: atc_server::sessions::prefixed_id("cli_", 16),
+                    correlation_id: crate::transport::ws::next_client_id(),
                     command,
                 }))
                 .map_err(|error| format!("Could not send student command. {error}")),

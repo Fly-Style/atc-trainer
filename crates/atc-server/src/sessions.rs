@@ -4,14 +4,13 @@ use std::hash::Hash;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 
 use atc_shared::aircraft::AircraftState;
-use atc_shared::ground::{AnchorCapability, GroundAnchor};
+use atc_shared::ground::GroundAnchor;
 use atc_shared::ids::{
     AircraftId, AtcCallsign, SectorId, SessionHash, SessionId, TrainerId,
 };
-use atc_shared::pattern::{
-    normalize_runway_designator, TrafficPatternDefinition, VfrReportingPoint,
-};
+use atc_shared::pattern::{TrafficPatternDefinition, VfrReportingPoint};
 use atc_shared::protocol::{ServerEvent, SessionUpdatedPayload};
+use atc_shared::runway::RunwayCatalog;
 use atc_shared::scenario::{ResolvedScenario, ScenarioFile};
 use atc_shared::sector::{SectorIdentity, BUILTIN_SECTOR_ID, BUILTIN_SECTOR_NAME};
 use atc_shared::session::{
@@ -37,6 +36,7 @@ const BROADCAST_CAPACITY: usize = 64;
 
 pub struct SessionRecord {
     pub anchors: Vec<GroundAnchor>,
+    pub runways: RunwayCatalog,
     pub traffic_patterns: Vec<TrafficPatternDefinition>,
     pub vfr_points: Vec<VfrReportingPoint>,
     pub motions: HashMap<AircraftId, AircraftMotion>,
@@ -78,6 +78,13 @@ impl Drop for SessionRecord {
 }
 
 impl SessionRecord {
+    /// Replace the session anchor catalog and rebuild the precomputed [`RunwayCatalog`].
+    #[cfg(test)]
+    pub fn set_anchors(&mut self, anchors: Vec<GroundAnchor>) {
+        self.runways = RunwayCatalog::from_anchors(&anchors);
+        self.anchors = anchors;
+    }
+
     pub(crate) fn ensure_sim_task(&mut self, arc: &Arc<Mutex<Self>>) {
         if self.sim_task.is_none() && self.status != SessionStatus::Ended {
             self.sim_task = spawn_session_loop(Arc::downgrade(arc));
@@ -364,8 +371,10 @@ impl SessionRegistry {
             ),
         };
 
+        let runways = RunwayCatalog::from_anchors(&anchors);
         let record = SessionRecord {
             anchors,
+            runways,
             traffic_patterns,
             vfr_points,
             motions,
@@ -461,35 +470,15 @@ fn normalize_atc_positions(positions: Vec<AtcPosition>) -> Result<Vec<AtcPositio
 
 fn validate_catalog(anchors: &[GroundAnchor]) -> Result<(), AppError> {
     let mut ids = HashSet::with_capacity(anchors.len());
-    let mut seen_capabilities = HashSet::new();
     for anchor in anchors {
-        let id = anchor.id.as_str();
-        if id.is_empty()
-            || id.trim() != id
-            || id.chars().any(char::is_control)
-            || !ids.insert(id.to_ascii_uppercase())
-        {
+        anchor
+            .validate()
+            .map_err(|reason| AppError::BadRequest(format!("Invalid ground anchor {:?}: {reason}", anchor.id.as_str())))?;
+        if !ids.insert(anchor.id.as_str().to_ascii_uppercase()) {
             return Err(AppError::BadRequest(format!(
-                "Invalid or duplicate ground anchor ID {id:?}"
+                "Duplicate ground anchor ID {:?}",
+                anchor.id.as_str()
             )));
-        }
-        if !is_valid_coordinates(anchor.lat_deg, anchor.lon_deg) || anchor.capabilities.is_empty() {
-            return Err(AppError::BadRequest(format!(
-                "Invalid position or missing capabilities for anchor {id}"
-            )));
-        }
-        seen_capabilities.clear();
-        for &capability in &anchor.capabilities {
-            if matches!(capability, AnchorCapability::PushbackFacing(heading) if heading >= 360) {
-                return Err(AppError::BadRequest(format!(
-                    "Invalid pushback heading on anchor {id}"
-                )));
-            }
-            if !seen_capabilities.insert(capability) {
-                return Err(AppError::BadRequest(format!(
-                    "Duplicate capability {capability:?} on anchor {id}"
-                )));
-            }
         }
     }
     Ok(())
@@ -580,28 +569,16 @@ fn normalize_traffic_patterns(
     let mut seen = HashSet::with_capacity(patterns.len());
     let mut normalized = Vec::with_capacity(patterns.len());
     for pattern in patterns {
-        let Some(runway) = normalize_runway_designator(&pattern.runway) else {
-            return Err(AppError::BadRequest(format!(
-                "invalid traffic pattern runway {:?}",
+        let designator = pattern.validate().map_err(|reason| {
+            AppError::BadRequest(format!(
+                "invalid traffic pattern {:?}: {reason}",
                 pattern.runway
-            )));
-        };
-        if !seen.insert(runway.clone()) {
+            ))
+        })?;
+        let runway = designator.to_string();
+        if !seen.insert(designator) {
             return Err(AppError::BadRequest(format!(
                 "duplicate traffic pattern for runway {runway}"
-            )));
-        }
-        if !pattern.pattern_altitude_ft.is_finite()
-            || !(500.0..=10_000.0).contains(&pattern.pattern_altitude_ft)
-            || !pattern.downwind_offset_nm.is_finite()
-            || pattern.downwind_offset_nm < 0.5
-            || !pattern.upwind_extension_nm.is_finite()
-            || pattern.upwind_extension_nm < 0.2
-            || !pattern.base_extension_nm.is_finite()
-            || pattern.base_extension_nm < 0.5
-        {
-            return Err(AppError::BadRequest(format!(
-                "invalid traffic pattern dimensions for runway {runway}"
             )));
         }
         normalized.push(TrafficPatternDefinition {

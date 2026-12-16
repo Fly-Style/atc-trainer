@@ -163,7 +163,7 @@ impl WorkspaceState {
         let aerodrome = self
             .runway_picker_airport()
             .or_else(|| self.airport())
-            .map(|airport| airport.reference_lon_lat);
+            .map(Airport::aerodrome_origin_lon_lat);
         AircraftVisibilityPolicy::for_role(&self.role, student_position_type, aerodrome)
     }
 

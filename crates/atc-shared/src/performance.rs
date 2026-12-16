@@ -4,9 +4,9 @@
 //! baseline, `GS = TAS`), and vertical speeds are in feet per minute (fpm).
 
 use crate::aircraft::{AircraftModel, WakeTurbulenceCategory};
+use crate::geo::METRES_PER_SECOND_PER_KNOT;
 
 const STANDARD_GRAVITY_MPS2: f64 = 9.806_65;
-const METRES_PER_SECOND_PER_KNOT: f64 = 1_852.0 / 3_600.0;
 
 /// Built-in aircraft performance envelope and maneuver rates for airborne simulation.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -233,6 +233,22 @@ impl AircraftPerformance {
             .min(self.max_turn_rate_deg_per_sec)
             .max(0.0)
     }
+
+    /// Compute the coordinated-turn radius in metres at `speed_kt`.
+    #[must_use]
+    pub fn turn_radius_m(self, speed_kt: f64) -> f64 {
+        let effective_tas_kt = if speed_kt.is_finite() {
+            speed_kt.max(self.min_operating_kt)
+        } else {
+            self.min_operating_kt
+        };
+        let speed_mps = effective_tas_kt * METRES_PER_SECOND_PER_KNOT;
+        let turn_rad_per_sec = self
+            .turn_rate_deg_per_sec(effective_tas_kt)
+            .to_radians()
+            .max(f64::EPSILON);
+        speed_mps / turn_rad_per_sec
+    }
 }
 
 impl AircraftModel {
@@ -316,6 +332,11 @@ mod tests {
         assert!(slow_turn > 2.5 && slow_turn <= A320_PERFORMANCE.max_turn_rate_deg_per_sec);
         assert!(fast_turn > 1.0 && fast_turn < slow_turn);
         assert!((slow_turn / fast_turn - 2.0).abs() < 1e-9);
+
+        // C172 at 90 kt with standard 3 deg/s turn rate flies an ~884 m radius orbit.
+        let c172_radius = C172_PERFORMANCE.turn_radius_m(C172_PERFORMANCE.circuit_kt);
+        assert!((c172_radius - 884.26).abs() < 0.5, "radius={c172_radius}");
+        assert!(A320_PERFORMANCE.turn_radius_m(180.0) > c172_radius);
     }
 
     #[test]

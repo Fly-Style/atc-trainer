@@ -3,6 +3,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use atc_shared::runway::{RunwayCatalog, RunwayDesignator, RunwayThresholdCoords};
+
 use super::{
     airspace::load_airspace_boundaries,
     anchors,
@@ -252,6 +254,7 @@ fn load_airports(
                 };
             airports.push(Airport {
                 anchors,
+                runway_catalog: RunwayCatalog::default(),
                 traffic_patterns,
                 id,
                 origin_lon_lat,
@@ -287,6 +290,27 @@ fn load_airports(
 }
 
 fn finalize_airport(airport: &mut Airport) {
+    let thresholds: Vec<RunwayThresholdCoords> = airport
+        .runway_thresholds
+        .iter()
+        .filter_map(|threshold| {
+            Some(RunwayThresholdCoords {
+                designator: RunwayDesignator::parse(&threshold.runway)?,
+                threshold: (threshold.position[1], threshold.position[0]),
+                reciprocal: (
+                    threshold.reciprocal_position[1],
+                    threshold.reciprocal_position[0],
+                ),
+            })
+        })
+        .collect();
+    airport.runway_catalog = match airport.anchors.as_ref() {
+        Ok(anchors) => RunwayCatalog::from_anchors_and_thresholds(
+            anchors.iter().map(|anchor| &anchor.ground),
+            &thresholds,
+        ),
+        Err(_) => RunwayCatalog::from_anchors_and_thresholds([], &thresholds),
+    };
     project(airport);
     airport.reference_lon_lat = linework_center(airport);
     airport.lines.shrink_to_fit();

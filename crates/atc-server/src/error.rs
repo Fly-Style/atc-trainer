@@ -1,7 +1,14 @@
 use atc_shared::protocol::{ApiError, ApiErrorBody};
+use atc_shared::rules::Refusal;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+
+impl From<Refusal> for AppError {
+    fn from(refusal: Refusal) -> Self {
+        Self::BadRequest(refusal.to_string())
+    }
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum AppError {

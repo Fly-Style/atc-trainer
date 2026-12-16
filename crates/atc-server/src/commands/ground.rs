@@ -1,4 +1,5 @@
 use atc_shared::aircraft::MovementMode;
+use atc_shared::rules;
 use atc_shared::{AnchorCapability, GroundAnchor, GroundAnchorId, GroundState, PushbackPlan};
 
 use crate::error::AppError;
@@ -20,10 +21,6 @@ pub(super) enum GroundCommand<'a> {
     StopGroundAircraft,
     MarkDepReady,
     MarkShutdown,
-}
-
-fn unavailable(state: GroundState) -> AppError {
-    AppError::BadRequest(format!("Ground command unavailable in state {state:?}"))
 }
 
 pub(super) fn anchor_with<'a>(
@@ -52,18 +49,12 @@ pub(crate) fn taxi_route<'a>(
         .collect()
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "Legacy ground command handler; scheduled for split in post-Phase 5 cleanup (#146)."
-)]
 pub(super) fn apply(
     rec: &mut SessionRecord,
     idx: usize,
     command: GroundCommand<'_>,
 ) -> Result<&'static str, AppError> {
-    use GroundState::{
-        Arrived, Cleared, DepReady, New, Pushback, Shutdown, Startup, TaxiIn, TaxiOut,
-    };
+    use GroundState::{Arrived, Cleared, DepReady, Pushback, Shutdown, Startup};
 
     let (before, rest) = rec.aircraft.split_at_mut(idx);
     let (aircraft, after) = rest.split_first_mut().ok_or(AppError::AircraftNotFound)?;
@@ -72,9 +63,7 @@ pub(super) fn apply(
     let state = p.ground_state;
     match command {
         GroundCommand::MarkClearanceReceived => {
-            if state != New {
-                return Err(unavailable(state));
-            }
+            rules::mark_clearance_received(p)?;
             p.ground_state = Cleared;
             Ok("mark_clearance_received")
         }
@@ -83,9 +72,7 @@ pub(super) fn apply(
             facing_deg,
             with_startup,
         } => {
-            if state != Cleared {
-                return Err(unavailable(state));
-            }
+            rules::start_pushback(p)?;
             let anchor = anchor_with(
                 &rec.anchors,
                 anchor_id,
@@ -104,11 +91,7 @@ pub(super) fn apply(
             Ok("start_pushback")
         }
         GroundCommand::ApproveStartup => {
-            if !(state == Cleared
-                || (state == Pushback && p.active_pushback.is_none() && p.ground_speed_kt == 0.0))
-            {
-                return Err(unavailable(state));
-            }
+            rules::approve_startup(p)?;
             p.ground_state = Startup;
             if state == Pushback {
                 p.movement_mode = MovementMode::Holding;
@@ -116,9 +99,7 @@ pub(super) fn apply(
             Ok("approve_startup")
         }
         GroundCommand::SetGroundRoute { anchor_ids } => {
-            if !matches!(state, Startup | Arrived | TaxiOut | TaxiIn) {
-                return Err(unavailable(state));
-            }
+            rules::set_ground_route(p)?;
             let route = taxi_route(&rec.anchors, anchor_ids)?;
             if matches!(state, Startup | Arrived) {
                 p.draft_ground_route.clear();
@@ -133,35 +114,16 @@ pub(super) fn apply(
             Ok("set_ground_route")
         }
         GroundCommand::MoveGroundAircraft => {
-            if !matches!(state, Startup | Arrived | TaxiOut | TaxiIn) {
-                return Err(unavailable(state));
-            }
-            if p.movement_mode == MovementMode::Taxiing {
-                return Err(AppError::BadRequest("Aircraft is already taxiing".into()));
-            }
-            if matches!(
-                p.movement_mode,
-                MovementMode::Lineup | MovementMode::TakeoffRoll | MovementMode::LandingRoll
-            ) {
-                return Err(AppError::BadRequest("Aircraft is on a runway roll".into()));
-            }
+            let next_state = rules::move_ground(p)?;
             let others = before
                 .iter()
                 .chain(after.iter())
                 .map(|other| TrafficSnapshot::from(&other.physical));
             let starting = matches!(state, Startup | Arrived);
-            let ids = if starting {
-                &p.draft_ground_route
-            } else {
-                &p.active_ground_route
-            };
-            if ids.is_empty() {
-                return Err(AppError::BadRequest("No remaining ground route".into()));
-            }
             let occupied =
                 || AppError::BadRequest("Occupied anchor within 35 m on the ground route".into());
             if starting {
-                let route = taxi_route(&rec.anchors, ids)?;
+                let route = taxi_route(&rec.anchors, &p.draft_ground_route)?;
                 let motion = AircraftMotion::start_taxi(p, &route, &rec.anchors, others)
                     .ok_or_else(occupied)?;
                 rec.motions.insert(id.clone(), motion);
@@ -175,40 +137,28 @@ pub(super) fn apply(
                     return Err(occupied());
                 }
             }
-            p.ground_state = if matches!(state, Startup | TaxiOut) {
-                TaxiOut
-            } else {
-                TaxiIn
-            };
+            p.ground_state = next_state;
             Ok("move_ground_aircraft")
         }
         GroundCommand::StopGroundAircraft => {
-            if !matches!(state, TaxiOut | TaxiIn) {
-                return Err(unavailable(state));
-            }
+            rules::stop_ground(p)?;
             if let Some(motion) = rec.motions.get_mut(id) {
                 motion.request_stop();
             }
             Ok("stop_ground_aircraft")
         }
         GroundCommand::MarkDepReady | GroundCommand::MarkShutdown => {
-            let (target_state, target_mode, action) = match (command, state) {
-                (GroundCommand::MarkDepReady, TaxiOut) => {
+            let (target_state, target_mode, action) = match command {
+                GroundCommand::MarkDepReady => {
+                    rules::mark_dep_ready(p)?;
                     (DepReady, MovementMode::Holding, "mark_dep_ready")
                 }
-                (GroundCommand::MarkShutdown, TaxiIn) => {
+                GroundCommand::MarkShutdown => {
+                    rules::mark_shutdown(p)?;
                     (Shutdown, MovementMode::Parked, "mark_shutdown")
                 }
-                _ => return Err(unavailable(state)),
+                _ => unreachable!(),
             };
-            if p.ground_speed_kt != 0.0
-                || !matches!(
-                    p.movement_mode,
-                    MovementMode::Parked | MovementMode::Holding
-                )
-            {
-                return Err(AppError::BadRequest("Aircraft must be stationary".into()));
-            }
             rec.motions.remove(id);
             p.active_ground_route.clear();
             p.draft_ground_route.clear();

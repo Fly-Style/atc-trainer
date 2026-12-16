@@ -1,18 +1,16 @@
-use atc_shared::aircraft::{LandingOption, MovementMode, RunwayClearance};
+use atc_shared::aircraft::RunwayClearance;
 use atc_shared::pattern::{
     PatternDeparture, PatternDirection, PatternJoinMode, PatternLeg, PatternManeuver,
     TrafficPatternGeometry, DEFAULT_PATTERN_HEIGHT_FT,
 };
 use atc_shared::performance::AircraftPerformance;
-use atc_shared::{AnchorCapability, GroundState, VfrReportingPoint};
+use atc_shared::rules;
+use atc_shared::{GroundState, VfrReportingPoint};
 
 use crate::error::AppError;
 use crate::sessions::SessionRecord;
 use crate::sim::pattern::{orbit_maneuver, DirectToPoint, TrafficPatternMotion};
-use crate::sim::runway::{distance_m, runway_designator};
 use crate::sim::{AirborneMotion, AirborneTarget, TurnDirection};
-
-const TORA_TOLERANCE_M: f64 = 10.0;
 
 fn bad_request(message: impl Into<String>) -> AppError {
     AppError::BadRequest(message.into())
@@ -37,22 +35,17 @@ fn resolve_geometry(
     runway: &str,
     direction: Option<PatternDirection>,
 ) -> Result<TrafficPatternGeometry, AppError> {
-    TrafficPatternGeometry::resolve(&rec.anchors, &rec.traffic_patterns, runway, direction)
-        .ok_or_else(|| {
-            bad_request(format!(
-                "Runway {runway} requires a TDZ anchor to fly a traffic pattern"
-            ))
-        })
-}
-
-fn ensure_pattern_aircraft(rec: &SessionRecord, idx: usize) -> Result<(), AppError> {
-    if rec.aircraft[idx].can_fly_traffic_pattern() {
-        Ok(())
-    } else {
-        Err(bad_request(
-            "Traffic patterns are only available for light VFR aircraft",
+    TrafficPatternGeometry::resolve_from_catalog(
+        &rec.runways,
+        &rec.traffic_patterns,
+        runway,
+        direction,
+    )
+    .ok_or_else(|| {
+        bad_request(format!(
+            "Runway {runway} requires a TDZ anchor to fly a traffic pattern"
         ))
-    }
+    })
 }
 
 /// Start a line-up and takeoff from `TORA` (or after stop-and-go) directly into the traffic pattern.
@@ -61,50 +54,11 @@ pub(super) fn takeoff_into_pattern(
     idx: usize,
     direction: Option<PatternDirection>,
 ) -> Result<(String, PatternDirection), AppError> {
-    ensure_pattern_aircraft(rec, idx)?;
-    let aircraft = &rec.aircraft[idx];
-    let p = &aircraft.physical;
-    let stationary = p.ground_speed_kt == 0.0
-        && matches!(
-            p.movement_mode,
-            MovementMode::Holding | MovementMode::Parked
-        );
-    if !stationary || !matches!(p.ground_state, GroundState::TaxiOut | GroundState::DepReady) {
-        return Err(bad_request(
-            "Takeoff into pattern requires a stationary aircraft in TaxiOut or DepReady",
-        ));
-    }
-    let runway = match &p.runway_clearance {
-        Some(RunwayClearance::Landing {
-            runway,
-            option: LandingOption::StopAndGo,
-        }) => runway.clone(),
-        _ => {
-            let tora = rec
-                .anchors
-                .iter()
-                .filter(|anchor| anchor.capabilities.contains(&AnchorCapability::Tora))
-                .find(|anchor| {
-                    distance_m((anchor.lat_deg, anchor.lon_deg), (p.lat_deg, p.lon_deg))
-                        <= TORA_TOLERANCE_M
-                })
-                .ok_or_else(|| {
-                    bad_request(
-                        "Takeoff into pattern requires a TORA anchor or a stop-and-go on the runway",
-                    )
-                })?;
-            runway_designator(tora.id.as_str()).ok_or_else(|| {
-                bad_request(format!(
-                    "TORA anchor {} does not name a runway (RWY-<designator>-TORA)",
-                    tora.id
-                ))
-            })?
-        }
-    };
-
+    let grant = rules::takeoff_into_pattern(&rec.aircraft[idx], &rec.runways)?;
+    let runway = grant.runway.to_string();
     let geometry = resolve_geometry(rec, &runway, direction)?;
     let resolved_direction = geometry.direction;
-    let performance = AircraftPerformance::for_model(aircraft.model());
+    let performance = AircraftPerformance::for_model(rec.aircraft[idx].model());
 
     let aircraft = &mut rec.aircraft[idx];
     let p = &mut aircraft.physical;
@@ -134,8 +88,11 @@ pub(super) fn join_traffic_pattern(
     direction: Option<PatternDirection>,
     join: PatternJoinMode,
 ) -> Result<(String, PatternDirection), AppError> {
-    ensure_pattern_aircraft(rec, idx)?;
+    if !rec.aircraft[idx].can_fly_traffic_pattern() {
+        return Err(rules::Refusal::PatternRequiresLightVfr.into());
+    }
     let geometry = resolve_geometry(rec, runway, direction)?;
+    rules::join_pattern(&rec.aircraft[idx], &join, &geometry)?;
     let resolved_runway = geometry.runway.clone();
     let resolved_direction = geometry.direction;
     let performance = AircraftPerformance::for_model(rec.aircraft[idx].model());
@@ -176,56 +133,38 @@ pub(super) fn join_traffic_pattern(
     Ok((resolved_runway, resolved_direction))
 }
 
-/// Continue flying the upwind course while on `UPWIND`.
+/// Continue flying the upwind course while on `UPWIND` in normal sequencing.
 pub(super) fn extend_upwind(rec: &mut SessionRecord, idx: usize) -> Result<(), AppError> {
-    let Some(tp) = rec.aircraft[idx].physical.traffic_pattern.as_mut() else {
-        return Err(bad_request("Aircraft is not in a traffic pattern"));
-    };
-    if tp.leg != PatternLeg::Upwind
-        || tp.joining_via.is_some()
-        || tp.overhead_joining
-        || tp.maneuver.is_orbit()
-    {
-        return Err(bad_request(
-            "Extend upwind is only available on UPWIND in a traffic pattern",
-        ));
+    rules::extend_pattern(&rec.aircraft[idx].physical, PatternLeg::Upwind)?;
+    if let Some(tp) = rec.aircraft[idx].physical.traffic_pattern.as_mut() {
+        tp.maneuver = PatternManeuver::ExtendedUpwind;
     }
-    tp.maneuver = PatternManeuver::ExtendedUpwind;
     Ok(())
 }
 
-/// Continue flying the downwind course while on `DOWNWIND`.
+/// Continue flying the downwind course while on `DOWNWIND` in normal sequencing.
 pub(super) fn extend_downwind(rec: &mut SessionRecord, idx: usize) -> Result<(), AppError> {
-    let Some(tp) = rec.aircraft[idx].physical.traffic_pattern.as_mut() else {
-        return Err(bad_request("Aircraft is not in a traffic pattern"));
-    };
-    if tp.leg != PatternLeg::Downwind
-        || tp.joining_via.is_some()
-        || tp.overhead_joining
-        || tp.maneuver.is_orbit()
-    {
-        return Err(bad_request(
-            "Extend downwind is only available on DOWNWIND in a traffic pattern",
-        ));
+    rules::extend_pattern(&rec.aircraft[idx].physical, PatternLeg::Downwind)?;
+    if let Some(tp) = rec.aircraft[idx].physical.traffic_pattern.as_mut() {
+        tp.maneuver = PatternManeuver::ExtendedDownwind;
     }
-    tp.maneuver = PatternManeuver::ExtendedDownwind;
     Ok(())
 }
 
-/// Start continuous 360° left or right orbits on any active pattern leg.
+/// Start continuous 360° left or right orbits on any active pattern leg (or while freely airborne).
 pub(super) fn orbit_pattern(
     rec: &mut SessionRecord,
     idx: usize,
     direction: PatternDirection,
 ) -> Result<(), AppError> {
+    rules::orbit_pattern(&rec.aircraft[idx], direction)?;
     if rec.aircraft[idx].physical.traffic_pattern.is_none() {
         return super::airborne::orbit(rec, idx, direction);
     }
     let aircraft = &mut rec.aircraft[idx];
-    let Some(tp) = aircraft.physical.traffic_pattern.as_mut() else {
-        return Err(bad_request("Aircraft is not in a traffic pattern"));
-    };
-    tp.maneuver = orbit_maneuver(direction);
+    if let Some(tp) = aircraft.physical.traffic_pattern.as_mut() {
+        tp.maneuver = orbit_maneuver(direction);
+    }
     if matches!(
         aircraft.physical.runway_clearance,
         Some(RunwayClearance::Landing { .. })
@@ -237,31 +176,12 @@ pub(super) fn orbit_pattern(
 
 /// Resume normal pattern sequencing from an orbit, extended upwind, or extended downwind.
 pub(super) fn resume_pattern(rec: &mut SessionRecord, idx: usize) -> Result<PatternLeg, AppError> {
+    let next_leg = rules::resume_pattern(&rec.aircraft[idx].physical)?;
     let aircraft = &mut rec.aircraft[idx];
-    let Some(tp) = aircraft.physical.traffic_pattern.as_mut() else {
-        return Err(bad_request("Aircraft is not in a traffic pattern"));
-    };
-    let next_leg = match tp.maneuver {
-        PatternManeuver::Normal => {
-            return Err(bad_request(
-                "Aircraft is already flying the normal traffic pattern",
-            ));
-        }
-        PatternManeuver::ExtendedUpwind => {
-            tp.maneuver = PatternManeuver::Normal;
-            tp.leg = PatternLeg::Crosswind;
-            PatternLeg::Crosswind
-        }
-        PatternManeuver::ExtendedDownwind => {
-            tp.maneuver = PatternManeuver::Normal;
-            tp.leg = PatternLeg::BaseToFinal;
-            PatternLeg::BaseToFinal
-        }
-        PatternManeuver::OrbitLeft | PatternManeuver::OrbitRight => {
-            tp.maneuver = PatternManeuver::Normal;
-            tp.leg
-        }
-    };
+    if let Some(tp) = aircraft.physical.traffic_pattern.as_mut() {
+        tp.maneuver = PatternManeuver::Normal;
+        tp.leg = next_leg;
+    }
     if next_leg == PatternLeg::BaseToFinal {
         if let Some(pattern) = rec
             .motions
@@ -280,16 +200,11 @@ pub(super) fn depart_traffic_pattern(
     idx: usize,
     departure: PatternDeparture,
 ) -> Result<String, AppError> {
-    if rec.aircraft[idx].physical.traffic_pattern.is_none() {
-        return Err(bad_request("Aircraft is not in a traffic pattern"));
-    }
+    rules::depart_pattern(&rec.aircraft[idx].physical, &departure)?;
     let performance = AircraftPerformance::for_model(rec.aircraft[idx].model());
 
     match departure {
         PatternDeparture::Heading { heading_deg } => {
-            if !heading_deg.is_finite() {
-                return Err(bad_request("Departure heading must be finite"));
-            }
             let normalized = f64::from(heading_deg).rem_euclid(360.0);
             let aircraft = &mut rec.aircraft[idx];
             let target_alt =
@@ -310,7 +225,10 @@ pub(super) fn depart_traffic_pattern(
                         turn_direction: TurnDirection::Shortest,
                     },
                 ));
-            Ok(format!("heading {:03.0}", normalized))
+            Ok(format!(
+                "heading {:03}",
+                atc_shared::aircraft::aviation_heading(normalized)
+            ))
         }
         PatternDeparture::ViaVfrPoint { point_name } => {
             let point = find_vfr_point(&rec.vfr_points, &point_name)?;
@@ -365,7 +283,7 @@ mod tests {
     use crate::commands::tests::sample_record;
     use crate::error::AppError;
     use crate::sessions::SessionRecord;
-    use crate::sim::runway::distance_m;
+    use atc_shared::geo::distance_m;
     use crate::sim::{step_session, SIM_TICK_SECS};
 
     const RWY_36L: &str = "36L";
@@ -402,13 +320,13 @@ mod tests {
         let arc = sample_record(StudentPositionType::Twr);
         {
             let mut rec = arc.lock().unwrap();
-            rec.anchors = vec![
+            rec.set_anchors(vec![
                 anchor("RWY-36L-TORA", TORA_36L, &[Taxi, Tora]),
                 anchor(TDZ_36L_ID, TDZ_36L, &[Tdz]),
                 anchor("RWY-18R-TDZ", TDZ_18R, &[Tdz]),
                 anchor("RWY-18R-TORA", TORA_18R, &[Taxi, Tora]),
                 anchor("EXIT-W", (50.335, 30.885), &[Taxi]),
-            ];
+            ]);
             rec.traffic_patterns = vec![
                 TrafficPatternDefinition {
                     runway: RWY_36L.into(),
@@ -1465,5 +1383,48 @@ mod tests {
             diff_to_090 < 15.0,
             "current Bug B1 behavior: aircraft reverted toward stale 090° (got {after_alt_heading:.1}°)"
         );
+    }
+
+    #[test]
+    fn dead_side_base_to_final_join_and_repeated_leg_extensions_are_rejected() {
+        let arc = ukbb_c172_session(
+            (50.32, 30.92), // east of 36L left-hand circuit (dead side)
+            270.0,
+            GroundState::Flight,
+            1_500.0,
+        );
+        assert!(matches!(
+            send(
+                &arc,
+                TrainerCommand::JoinTrafficPattern {
+                    aircraft_id: id(),
+                    runway: RWY_36L.into(),
+                    direction: Some(PatternDirection::Left),
+                    join: PatternJoinMode::Direct {
+                        leg: PatternLeg::BaseToFinal,
+                    },
+                }
+            ),
+            Err(AppError::BadRequest(_))
+        ));
+
+        // Joining downwind from the dead side succeeds, and extending downwind twice is rejected.
+        send(
+            &arc,
+            TrainerCommand::JoinTrafficPattern {
+                aircraft_id: id(),
+                runway: RWY_36L.into(),
+                direction: Some(PatternDirection::Left),
+                join: PatternJoinMode::Direct {
+                    leg: PatternLeg::Downwind,
+                },
+            },
+        )
+        .unwrap();
+        send(&arc, TrainerCommand::ExtendDownwind { aircraft_id: id() }).unwrap();
+        assert!(matches!(
+            send(&arc, TrainerCommand::ExtendDownwind { aircraft_id: id() }),
+            Err(AppError::BadRequest(_))
+        ));
     }
 }

@@ -903,15 +903,17 @@ mod tests {
             ..Default::default()
         };
         let multi = Anchor {
-            id: "PB-100".into(),
-            lat_deg: 0.0,
-            lon_deg: 0.0,
+            ground: atc_shared::GroundAnchor {
+                id: "PB-100".into(),
+                lat_deg: 0.0,
+                lon_deg: 0.0,
+                speed_class: AnchorSpeedClass::Standard,
+                capabilities: vec![
+                    AnchorCapability::PushbackFacing(90),
+                    AnchorCapability::PushbackFacing(270),
+                ],
+            },
             position: [0.0; 2],
-            speed_class: AnchorSpeedClass::Standard,
-            capabilities: vec![
-                AnchorCapability::PushbackFacing(90),
-                AnchorCapability::PushbackFacing(270),
-            ],
         };
         assert!(interaction.pick_pushback_target(0, &multi).is_none());
         instructor.instructor_mut().unwrap().interaction = interaction;

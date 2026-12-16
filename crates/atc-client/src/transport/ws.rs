@@ -1,7 +1,17 @@
 //! WebSocket adapter: connect to `/api/v1/ws`, decode envelopes into
 //! [`ServerEvent`]s, and forward them to the caller on a Tokio channel.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
+
+static CLIENT_ID_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// Generate a monotonic client-local message/correlation ID without depending on `atc-server`.
+#[must_use]
+pub(crate) fn next_client_id() -> String {
+    let seq = CLIENT_ID_SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("cli_{seq:016x}")
+}
 
 use atc_shared::ids::SessionId;
 use atc_shared::protocol::{ClientEvent, OutgoingWsEnvelope, ServerEvent, WsEnvelope};
@@ -76,7 +86,7 @@ pub async fn open(
                 _ = &mut close_rx => break,
                 outbound = cmd_rx.recv() => {
                     let Some(outbound) = outbound else { break };
-                    let message_id = atc_server::sessions::prefixed_id("cli_", 16);
+                    let message_id = next_client_id();
                     let envelope = OutgoingWsEnvelope {
                         type_: client_event_type(&outbound),
                         message_id: &message_id,

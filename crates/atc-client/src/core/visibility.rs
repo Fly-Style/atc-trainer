@@ -1,11 +1,8 @@
-use atc_shared::{aircraft::AircraftState, ground::GroundState, role::StudentPositionType};
+use atc_shared::{
+    aircraft::AircraftState, role::StudentPositionType, visibility::ControlledVolume,
+};
 
 use super::role::ClientRole;
-
-/// Horizontal limit of the `TWR` aerodrome visibility envelope.
-pub const TOWER_RANGE_NM: f64 = 15.0;
-/// Altitude limit of the `TWR` aerodrome visibility envelope.
-pub const TOWER_CEILING_FT: f32 = 5_000.0;
 
 /// Pluggable role/position visibility rule shared by the map canvas and DEP/ARR lists.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -15,8 +12,8 @@ pub enum AircraftVisibilityPolicy {
     /// Delivery / Ground (`DEL` / `GND`): shows surface traffic and hides airborne
     /// `GroundState::Flight` aircraft on both the map canvas and DEP/ARR lists.
     SurfaceOnly,
-    /// Tower (`TWR`): shows surface and airborne traffic within [`TOWER_RANGE_NM`] of the
-    /// aerodrome reference and at or below [`TOWER_CEILING_FT`].
+    /// Tower (`TWR`): shows surface and airborne traffic inside [`ControlledVolume::TOWER`]
+    /// relative to the aerodrome reference point.
     Tower {
         /// `[lon_deg, lat_deg]` of the aerodrome. Without it, only the altitude limit applies.
         aerodrome_lon_lat: Option<[f64; 2]>,
@@ -44,9 +41,10 @@ impl AircraftVisibilityPolicy {
         position_type: StudentPositionType,
         aerodrome_lon_lat: Option<[f64; 2]>,
     ) -> Self {
-        match position_type {
-            StudentPositionType::Del | StudentPositionType::Gnd => Self::SurfaceOnly,
-            StudentPositionType::Twr => Self::tower(aerodrome_lon_lat),
+        if ControlledVolume::for_position(position_type).is_surface_only() {
+            Self::SurfaceOnly
+        } else {
+            Self::tower(aerodrome_lon_lat)
         }
     }
 
@@ -70,24 +68,13 @@ impl AircraftVisibilityPolicy {
     pub fn is_visible(self, aircraft: &AircraftState) -> bool {
         match self {
             Self::All => true,
-            Self::SurfaceOnly => !matches!(aircraft.physical.ground_state, GroundState::Flight),
+            Self::SurfaceOnly => ControlledVolume::SURFACE.contains(None, &aircraft.physical),
             Self::Tower { aerodrome_lon_lat } => {
-                let physical = &aircraft.physical;
-                physical.altitude_ft <= TOWER_CEILING_FT
-                    && aerodrome_lon_lat.is_none_or(|aerodrome| {
-                        distance_nm(aerodrome, [physical.lon_deg, physical.lat_deg])
-                            <= TOWER_RANGE_NM
-                    })
+                let origin = aerodrome_lon_lat.map(|[lon, lat]| (lat, lon));
+                ControlledVolume::TOWER.contains(origin, &aircraft.physical)
             }
         }
     }
-}
-
-// Local flat-earth distance: accurate to well under 0.1 NM at aerodrome range.
-fn distance_nm([from_lon, from_lat]: [f64; 2], [to_lon, to_lat]: [f64; 2]) -> f64 {
-    let east = ((to_lon - from_lon + 180.0).rem_euclid(360.0) - 180.0)
-        * from_lat.midpoint(to_lat).to_radians().cos();
-    (to_lat - from_lat).hypot(east) * 60.0
 }
 
 #[cfg(test)]

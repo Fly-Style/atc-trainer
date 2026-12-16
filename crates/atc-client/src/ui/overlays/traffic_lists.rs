@@ -1,5 +1,3 @@
-use std::borrow::Cow;
-
 use atc_shared::{
     aircraft::{FlightRuleType, WakeTurbulenceCategory},
     ids::AircraftId,
@@ -454,10 +452,11 @@ fn render_departure_row(
             None => (SharedString::new_static("---"), MUTED),
         },
     };
-    let climb_color = if row.climb_label == "---" {
-        MUTED
-    } else {
+    let climb_text = opt_cell_text(row.climb_label.as_deref(), "---");
+    let climb_color = if row.climb_label.is_some() {
         ANCHOR_MAIN
+    } else {
+        MUTED
     };
     let assr_text = opt_cell_text(row.assigned_squawk.as_deref(), "----");
     let assr_color = if row.assigned_squawk.is_some() {
@@ -540,10 +539,7 @@ fn render_departure_row(
     .child(editable_cell(
         EditableCellSpec {
             id: ("dep-clmb", index),
-            text: match &row.climb_label {
-                Cow::Borrowed(text) => SharedString::new_static(text),
-                Cow::Owned(text) => text.clone().into(),
-            },
+            text: climb_text,
             width: COL_CLMB,
             color: climb_color,
             interactive: !read_only && !is_vfr,

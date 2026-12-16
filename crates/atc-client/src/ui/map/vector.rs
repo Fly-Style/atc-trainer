@@ -113,7 +113,8 @@ fn paint_turn_arc(
     turn_dir: PatternDirection,
     window: &mut Window,
 ) {
-    let cw = (target_deg - current_deg).rem_euclid(360.0);
+    let cw = atc_shared::geo::clockwise_angle_deg(f64::from(current_deg), f64::from(target_deg))
+        as f32;
     let sweep_deg = match turn_dir {
         PatternDirection::Right => cw,
         PatternDirection::Left => cw - 360.0,

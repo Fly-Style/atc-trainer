@@ -1,6 +1,6 @@
-use super::Airport;
+use atc_shared::geo::{wrap_longitude, METRES_PER_DEGREE};
 
-pub(super) const METRES_PER_DEGREE: f64 = 6_371_000.0 * std::f64::consts::PI / 180.0;
+use super::Airport;
 
 pub(super) fn scale_x(origin_lat_deg: f64) -> f64 {
     METRES_PER_DEGREE * origin_lat_deg.to_radians().cos()
@@ -8,7 +8,7 @@ pub(super) fn scale_x(origin_lat_deg: f64) -> f64 {
 
 pub(super) fn project_position([lon, lat]: [f64; 2], scale_x: f64, [x, y]: [f64; 2]) -> [f64; 2] {
     // shortcut: local metric projection at airport scale, use a regional projection for wider charts.
-    let longitude_delta = (x - lon + 180.0).rem_euclid(360.0) - 180.0;
+    let longitude_delta = wrap_longitude(x - lon);
     [longitude_delta * scale_x, (y - lat) * METRES_PER_DEGREE]
 }
 
@@ -24,7 +24,7 @@ pub(super) fn linework_center(airport: &Airport) -> [f64; 2] {
     });
     let [lon, lat] = airport.origin_lon_lat;
     [
-        (lon + min[0].midpoint(max[0]) / airport.scale_x + 180.0).rem_euclid(360.0) - 180.0,
+        wrap_longitude(lon + min[0].midpoint(max[0]) / airport.scale_x),
         lat + min[1].midpoint(max[1]) / METRES_PER_DEGREE,
     ]
 }

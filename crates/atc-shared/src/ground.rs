@@ -41,6 +41,37 @@ pub struct GroundAnchor {
     pub capabilities: Vec<AnchorCapability>,
 }
 
+impl GroundAnchor {
+    /// Validate anchor ID, WGS84 coordinates, non-empty unique capabilities, and facing bounds.
+    ///
+    /// # Errors
+    ///
+    /// Returns a static human-readable reason when any invariant is violated.
+    pub fn validate(&self) -> Result<(), &'static str> {
+        let id = self.id.as_str();
+        if id.is_empty() || id.trim() != id || id.chars().any(char::is_control) {
+            return Err("use a non-empty ID without control characters");
+        }
+        if !crate::validation::is_valid_coordinates(self.lat_deg, self.lon_deg) {
+            return Err("use valid WGS84 latitude and longitude in degrees");
+        }
+        if self.capabilities.is_empty() {
+            return Err("capabilities must contain at least one token");
+        }
+        for (idx, capability) in self.capabilities.iter().enumerate() {
+            if let AnchorCapability::PushbackFacing(facing) = *capability {
+                if facing >= 360 {
+                    return Err("use a PUSHBACK_FACING_XXX heading from 000 through 359");
+                }
+            }
+            if self.capabilities[..idx].contains(capability) {
+                return Err("use unique capability tokens on each anchor");
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Instructor-owned operational state, independent of student label marks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

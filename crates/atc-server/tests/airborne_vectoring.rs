@@ -503,6 +503,39 @@ async fn airborne_vectoring_commands_sync_over_ws_and_enforce_envelopes_and_role
     .await;
     assert_eq!(vectored.physical.runway_clearance, None);
 
+    // Go-around without an active landing clearance is rejected under the unified rule.
+    send_trainer(
+        &mut ws,
+        &session_id,
+        "ga_rejected",
+        TrainerCommand::TriggerGoAround {
+            aircraft_id: AircraftId::new(ga_id),
+        },
+    )
+    .await;
+    let (code, _) = wait_for_rejection(&mut ws, "ga_rejected").await;
+    assert_eq!(code, "bad_request");
+
+    // Re-establish landing clearance, then verify TriggerGoAround + subsequent vectoring.
+    send_trainer(
+        &mut ws,
+        &session_id,
+        "land2",
+        TrainerCommand::Land {
+            aircraft_id: AircraftId::new(ga_id),
+            anchor_id: GroundAnchorId::new("RWY-36R-TDZ"),
+            option: LandingOption::FullStop,
+        },
+    )
+    .await;
+    let _ = wait_for_aircraft(&mut ws, ga_id, |a| {
+        matches!(
+            a.physical.runway_clearance,
+            Some(RunwayClearance::Landing { .. })
+        )
+    })
+    .await;
+
     send_trainer(
         &mut ws,
         &session_id,
@@ -513,7 +546,8 @@ async fn airborne_vectoring_commands_sync_over_ws_and_enforce_envelopes_and_role
     )
     .await;
     let _ = wait_for_aircraft(&mut ws, ga_id, |a| {
-        a.physical.airborne_targets.and_then(|t| t.altitude_ft) == Some(2_800)
+        a.physical.runway_clearance.is_none()
+            && a.physical.airborne_targets.and_then(|t| t.altitude_ft) == Some(2_800)
     })
     .await;
 

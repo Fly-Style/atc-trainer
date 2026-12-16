@@ -476,12 +476,7 @@ fn session_log_filename(now: OffsetDateTime, session_id: &str) -> String {
 }
 
 fn format_heading_deg(heading_deg: f32) -> u16 {
-    let rounded = heading_deg.rem_euclid(360.0).round() as u16 % 360;
-    if rounded == 0 {
-        360
-    } else {
-        rounded
-    }
+    atc_shared::aircraft::aviation_heading(f64::from(heading_deg))
 }
 
 struct SanitizedWriter<'a>(&'a mut String);
