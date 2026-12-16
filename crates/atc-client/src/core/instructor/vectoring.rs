@@ -7,10 +7,17 @@ use atc_shared::{
     rules,
 };
 use gpui::{Bounds, Pixels, Point, SharedString};
+use thiserror::Error;
 
-use crate::sector::Airport;
+use crate::{
+    core::{
+        map::camera::{project_map_point, viewport, MapBounds, SectorCamera},
+        role::{AirborneEditor, InstructorInteraction, InteractionMode},
+    },
+    sector::Airport,
+};
 
-use super::camera::{project_map_point, viewport, MapBounds, SectorCamera};
+use super::action::{ActionOffer, AircraftAction};
 
 /// Minimum screen distance (px) from the aircraft before rendering a live heading vector.
 const MIN_VECTOR_DISTANCE_PX: f64 = 8.0;
@@ -42,6 +49,29 @@ pub enum VectorTrigger {
     Manual,
 }
 
+/// Typed validation errors for instructor inline heading, altitude, and speed inputs.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum VectorInputError {
+    #[error("Enter a heading between 001 and 360")]
+    InvalidHeading,
+    #[error("Enter 0–{max_altitude_ft} ft or FL")]
+    InvalidAltitude { max_altitude_ft: i32 },
+    #[error("Altitude must be 0–{max_altitude_ft} ft")]
+    AltitudeOutOfRange { max_altitude_ft: i32 },
+    #[error("Enter {min_kt}–{max_kt} kt")]
+    InvalidSpeed { min_kt: u16, max_kt: u16 },
+    #[error("Speed must be {min_kt}–{max_kt} kt")]
+    SpeedOutOfRange { min_kt: u16, max_kt: u16 },
+}
+
+/// Outcome of submitting the active inline airborne editor input.
+#[derive(Debug)]
+pub(crate) enum AirborneSubmitOutcome {
+    Ignored,
+    InvalidHint,
+    DispatchCommand(TrainerCommand),
+}
+
 /// Pure view-model for the live solid-orange heading vector painted on the radar canvas.
 #[derive(Debug, Clone, PartialEq)]
 pub struct VectorOverlayModel {
@@ -53,12 +83,50 @@ pub struct VectorOverlayModel {
     pub badge_text: SharedString,
 }
 
+/// Feature-owned airborne vectoring offers shared by the instructor menu and control panel.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct VectoringOffers {
+    pub altitude_presets: Vec<ActionOffer>,
+    pub speed_presets: Vec<ActionOffer>,
+    pub resume_normal_speed: ActionOffer,
+    pub orbit_left: ActionOffer,
+    pub orbit_right: ActionOffer,
+}
+
 /// Returns `true` when an aircraft is eligible for instructor airborne vectoring commands.
 ///
 /// Airborne aircraft outside a VFR traffic pattern are vectorable, IFR and VFR alike.
 #[must_use]
 pub fn is_vectorable(aircraft: &AircraftState) -> bool {
     rules::vector(aircraft).is_ok()
+}
+
+/// Computes feature-owned airborne vectoring offers for `aircraft`, or `None` when not vectorable.
+#[must_use]
+pub(crate) fn offers(aircraft: &AircraftState) -> Option<VectoringOffers> {
+    if !is_vectorable(aircraft) {
+        return None;
+    }
+    let altitude_presets = altitude_presets_ft(aircraft)
+        .into_iter()
+        .map(|alt| ActionOffer::enabled(AircraftAction::AssignAltitude(alt)))
+        .collect();
+    let speed_presets = speed_presets_kt(aircraft)
+        .into_iter()
+        .map(|spd| ActionOffer::enabled(AircraftAction::AssignSpeed(Some(spd))))
+        .collect();
+    let orbit_offer = |direction| ActionOffer {
+        action: AircraftAction::OrbitPattern(direction),
+        enabled: rules::orbit_pattern(aircraft, direction).is_ok(),
+        reason: None,
+    };
+    Some(VectoringOffers {
+        altitude_presets,
+        speed_presets,
+        resume_normal_speed: ActionOffer::enabled(AircraftAction::AssignSpeed(None)),
+        orbit_left: orbit_offer(PatternDirection::Left),
+        orbit_right: orbit_offer(PatternDirection::Right),
+    })
 }
 
 /// Rounds a continuous bearing in degrees to the nearest `5°` aviation heading in `5..=360`
@@ -235,52 +303,133 @@ pub fn format_altitude_label(altitude_ft: i32, transition_altitude_ft: i32) -> S
     }
 }
 
+/// Returns the aircraft's current heading rounded to `1..=360`.
+#[must_use]
+pub fn current_heading_u16(aircraft: &AircraftState) -> u16 {
+    aviation_heading(f64::from(aircraft.physical.heading_deg))
+}
+
+/// Returns the aircraft's current altitude rounded to the nearest 100 ft (or `0` when non-finite).
+#[must_use]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "sanitized finite altitude_ft is bounded well within i32"
+)]
+pub fn current_altitude_ft(aircraft: &AircraftState) -> i32 {
+    if aircraft.physical.altitude_ft.is_finite() {
+        (aircraft.physical.altitude_ft.max(0.0) / 100.0).round() as i32 * 100
+    } else {
+        0
+    }
+}
+
+/// Returns the aircraft's current ground speed clamped into its operating speed envelope
+/// (falling back to `min_kt` when non-finite).
+#[must_use]
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "sanitized ground_speed_kt clamped into u16 operating envelope"
+)]
+pub fn current_speed_kt(aircraft: &AircraftState) -> u16 {
+    let (min_kt, max_kt) = AircraftPerformance::for_model(aircraft.model()).speed_envelope_kt();
+    if aircraft.physical.ground_speed_kt.is_finite() {
+        (aircraft.physical.ground_speed_kt.max(0.0).round() as u16).clamp(min_kt, max_kt)
+    } else {
+        min_kt
+    }
+}
+
+/// Computes the initial value and placeholder text for opening an inline airborne editor on `field`.
+#[must_use]
+pub(crate) fn airborne_input_spec(
+    field: AirborneEditField,
+    aircraft: &AircraftState,
+) -> (String, &'static str) {
+    let targets = aircraft.physical.airborne_targets;
+    match field {
+        AirborneEditField::Heading => {
+            let hdg = targets
+                .and_then(|t| t.heading_deg)
+                .unwrap_or_else(|| current_heading_u16(aircraft));
+            (format!("{hdg:03}"), "001–360")
+        }
+        AirborneEditField::Altitude => {
+            let alt = targets
+                .and_then(|t| t.altitude_ft)
+                .unwrap_or_else(|| current_altitude_ft(aircraft));
+            (alt.to_string(), "ft or FL050")
+        }
+        AirborneEditField::Speed => {
+            let spd = targets
+                .and_then(|t| t.speed_kt)
+                .unwrap_or_else(|| current_speed_kt(aircraft));
+            (spd.to_string(), "kt TAS")
+        }
+    }
+}
+
 /// Parses an instructor heading input (`0..=360`, normalized to `1..=360`).
-pub fn parse_heading_input(raw: &str) -> Result<u16, &'static str> {
+///
+/// # Errors
+///
+/// Returns [`VectorInputError::InvalidHeading`] if `raw` is not an integer in `0..=360`.
+pub fn parse_heading_input(raw: &str) -> Result<u16, VectorInputError> {
     let trimmed = raw.trim().trim_end_matches('°');
     let parsed: u16 = trimmed
         .parse()
-        .map_err(|_| "Enter a heading between 001 and 360")?;
-    normalize_aviation_heading(parsed).ok_or("Enter a heading between 001 and 360")
+        .map_err(|_| VectorInputError::InvalidHeading)?;
+    normalize_aviation_heading(parsed).ok_or(VectorInputError::InvalidHeading)
 }
 
 /// Parses an instructor altitude input in feet (`3000`) or flight level (`FL050`, `F050`, `FL50`).
-pub fn parse_altitude_input(raw: &str, max_altitude_ft: i32) -> Result<i32, String> {
+///
+/// # Errors
+///
+/// Returns [`VectorInputError::InvalidAltitude`] or [`VectorInputError::AltitudeOutOfRange`].
+pub fn parse_altitude_input(raw: &str, max_altitude_ft: i32) -> Result<i32, VectorInputError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err(format!("Enter 0–{max_altitude_ft} ft or FL"));
+        return Err(VectorInputError::InvalidAltitude { max_altitude_ft });
     }
     let upper = trimmed.to_ascii_uppercase();
     let feet = if let Some(fl) = upper.strip_prefix("FL").or_else(|| upper.strip_prefix('F')) {
         let level: i32 = fl
             .trim()
             .parse()
-            .map_err(|_| format!("Enter 0–{max_altitude_ft} ft or FL"))?;
+            .map_err(|_| VectorInputError::InvalidAltitude { max_altitude_ft })?;
         level
             .checked_mul(100)
-            .ok_or_else(|| format!("Altitude must be 0–{max_altitude_ft} ft"))?
+            .ok_or(VectorInputError::AltitudeOutOfRange { max_altitude_ft })?
     } else {
         let digits = upper.strip_suffix("FT").unwrap_or(&upper).trim();
         digits
             .parse::<i32>()
-            .map_err(|_| format!("Enter 0–{max_altitude_ft} ft or FL"))?
+            .map_err(|_| VectorInputError::InvalidAltitude { max_altitude_ft })?
     };
     if feet < 0 || feet > max_altitude_ft {
-        return Err(format!("Altitude must be 0–{max_altitude_ft} ft"));
+        return Err(VectorInputError::AltitudeOutOfRange { max_altitude_ft });
     }
     Ok(feet)
 }
 
 /// Parses an instructor TAS input and validates it against `performance.speed_envelope_kt()`.
-pub fn parse_speed_input(raw: &str, performance: AircraftPerformance) -> Result<u16, String> {
+///
+/// # Errors
+///
+/// Returns [`VectorInputError::InvalidSpeed`] or [`VectorInputError::SpeedOutOfRange`].
+pub fn parse_speed_input(
+    raw: &str,
+    performance: AircraftPerformance,
+) -> Result<u16, VectorInputError> {
     let (min_kt, max_kt) = performance.speed_envelope_kt();
     let upper = raw.trim().to_ascii_uppercase();
     let digits = upper.strip_suffix("KT").unwrap_or(&upper).trim();
     let speed: u16 = digits
         .parse()
-        .map_err(|_| format!("Enter {min_kt}–{max_kt} kt"))?;
+        .map_err(|_| VectorInputError::InvalidSpeed { min_kt, max_kt })?;
     if speed < min_kt || speed > max_kt {
-        return Err(format!("Speed must be {min_kt}–{max_kt} kt"));
+        return Err(VectorInputError::SpeedOutOfRange { min_kt, max_kt });
     }
     Ok(speed)
 }
@@ -339,10 +488,167 @@ pub const fn step_aviation_heading(base_deg: u16, delta_deg: i16) -> u16 {
     }
 }
 
-/// Returns the aircraft's current heading rounded to `1..=360`.
-#[must_use]
-pub fn current_heading_u16(aircraft: &AircraftState) -> u16 {
-    aviation_heading(f64::from(aircraft.physical.heading_deg))
+impl InstructorInteraction {
+    /// Starts interactive heading vectoring from any entry point (panel button, Ctrl-hold, or
+    /// context menu), ensuring open inline airborne editors and menus are cleanly dismissed.
+    pub(crate) fn start_vector(
+        &mut self,
+        aircraft: Option<&AircraftState>,
+        trigger: VectorTrigger,
+    ) -> bool {
+        if !aircraft.is_some_and(is_vectorable) {
+            return false;
+        }
+        match trigger {
+            VectorTrigger::ControlHold => {
+                if self.mode != InteractionMode::Idle
+                    || self.menu.is_some()
+                    || self.airborne_editor.is_some()
+                {
+                    return false;
+                }
+            }
+            VectorTrigger::Manual => {
+                self.airborne_editor = None;
+                self.dismiss_menu();
+            }
+        }
+        self.mode = InteractionMode::VectorHeading { trigger };
+        true
+    }
+
+    /// Cancels interactive heading vectoring regardless of trigger.
+    pub(crate) fn stop_vector(&mut self) -> bool {
+        if self.vector_trigger().is_none() {
+            return false;
+        }
+        self.mode = InteractionMode::Idle;
+        true
+    }
+
+    /// Cancels `ControlHold` vectoring when the `Ctrl` key is released.
+    pub(crate) fn stop_ctrl_hold_vector(&mut self) -> bool {
+        if self.vector_trigger() != Some(VectorTrigger::ControlHold) {
+            return false;
+        }
+        self.mode = InteractionMode::Idle;
+        true
+    }
+
+    /// Updates the forced turn preference (`Left` / `Shortest` / `Right`).
+    pub(crate) fn set_vector_turn_direction(&mut self, direction: TurnDirection) -> bool {
+        if self.vector_turn_direction == direction {
+            return false;
+        }
+        self.vector_turn_direction = direction;
+        true
+    }
+
+    /// Updates the last known map cursor position and returns whether vectoring needs a repaint.
+    pub(crate) fn update_vector_cursor(&mut self, cursor: Option<Point<Pixels>>) -> bool {
+        if self.vector_cursor == cursor {
+            return false;
+        }
+        self.vector_cursor = cursor;
+        self.vector_trigger().is_some()
+    }
+
+    /// Commits a map click during interactive heading vectoring into `TrainerCommand::AssignHeading`.
+    #[must_use]
+    pub(crate) fn commit_vector(
+        &mut self,
+        aircraft: Option<&AircraftState>,
+        airport: Option<&Airport>,
+        camera: SectorCamera,
+        airport_bounds: Option<MapBounds>,
+        map_bounds: Bounds<Pixels>,
+        cursor: Point<Pixels>,
+    ) -> Option<TrainerCommand> {
+        self.vector_trigger()?;
+        self.vector_cursor = Some(cursor);
+        let overlay = compute_cursor_vector(
+            aircraft?,
+            airport?,
+            camera,
+            airport_bounds?,
+            map_bounds,
+            cursor,
+            self.vector_turn_direction,
+        )?;
+        let command = build_assign_heading_command(
+            aircraft?,
+            overlay.target_heading_deg,
+            self.vector_turn_direction,
+        )?;
+        self.mode = InteractionMode::Idle;
+        Some(command)
+    }
+
+    /// Opens an inline airborne numeric editor for `field`, cancelling any active vectoring mode.
+    pub(crate) fn open_airborne_editor(
+        &mut self,
+        aircraft: Option<&AircraftState>,
+        field: AirborneEditField,
+    ) -> bool {
+        if !aircraft.is_some_and(is_vectorable) {
+            return false;
+        }
+        self.stop_vector();
+        self.airborne_editor = Some(AirborneEditor::new(field));
+        true
+    }
+
+    /// Dismisses the active inline airborne editor along with any validation hint.
+    pub(crate) fn dismiss_airborne_editor(&mut self) -> bool {
+        self.airborne_editor.take().is_some()
+    }
+
+    /// Validates and submits the active inline airborne editor input.
+    pub(crate) fn submit_airborne_input(
+        &mut self,
+        aircraft: Option<&AircraftState>,
+        raw: &str,
+    ) -> AirborneSubmitOutcome {
+        let Some(field) = self.airborne_editor.as_ref().map(|editor| editor.field) else {
+            return AirborneSubmitOutcome::Ignored;
+        };
+        let Some(aircraft) = aircraft.filter(|ac| is_vectorable(ac)) else {
+            return AirborneSubmitOutcome::Ignored;
+        };
+        let perf = AircraftPerformance::for_model(aircraft.model());
+        let result = match field {
+            AirborneEditField::Heading => parse_heading_input(raw)
+                .map_err(|err| err.to_string())
+                .and_then(|hdg| {
+                    build_assign_heading_command(aircraft, hdg, self.vector_turn_direction)
+                        .ok_or_else(|| "Heading out of range".to_owned())
+                }),
+            AirborneEditField::Altitude => parse_altitude_input(raw, perf.max_altitude_i32())
+                .map_err(|err| err.to_string())
+                .and_then(|alt| {
+                    build_assign_altitude_command(aircraft, alt)
+                        .ok_or_else(|| "Altitude out of range".to_owned())
+                }),
+            AirborneEditField::Speed => parse_speed_input(raw, perf)
+                .map_err(|err| err.to_string())
+                .and_then(|spd| {
+                    build_assign_speed_command(aircraft, Some(spd))
+                        .ok_or_else(|| "Speed out of range".to_owned())
+                }),
+        };
+        match result {
+            Ok(command) => {
+                self.airborne_editor = None;
+                AirborneSubmitOutcome::DispatchCommand(command)
+            }
+            Err(hint) => {
+                if let Some(editor) = self.airborne_editor.as_mut() {
+                    editor.hint = Some(hint.into());
+                }
+                AirborneSubmitOutcome::InvalidHint
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -363,12 +669,16 @@ mod tests {
 
     use super::{
         altitude_presets_ft, build_assign_altitude_command, build_assign_heading_command,
-        build_assign_speed_command, compute_cursor_vector, effective_turn_direction, is_vectorable,
-        parse_altitude_input, parse_heading_input, parse_speed_input, round_heading_to_5,
-        speed_presets_kt, step_aviation_heading,
+        build_assign_speed_command, compute_cursor_vector, current_speed_kt,
+        effective_turn_direction, is_vectorable, parse_altitude_input, parse_heading_input,
+        parse_speed_input, round_heading_to_5, speed_presets_kt, step_aviation_heading,
+        AirborneEditField, VectorInputError, VectorTrigger,
     };
     use crate::{
-        core::camera::{MapBounds, SectorCamera},
+        core::{
+            map::camera::{MapBounds, SectorCamera},
+            role::{InstructorInteraction, InteractionMode},
+        },
         sector,
     };
 
@@ -494,20 +804,75 @@ mod tests {
     }
 
     #[test]
-    fn parses_heading_altitude_and_speed_inputs_with_envelope_checks() {
+    fn parses_heading_altitude_and_speed_inputs_with_typed_errors() {
         assert_eq!(parse_heading_input("0"), Ok(360));
         assert_eq!(parse_heading_input("275°"), Ok(275));
-        assert!(parse_heading_input("361").is_err());
+        assert_eq!(
+            parse_heading_input("361"),
+            Err(VectorInputError::InvalidHeading)
+        );
 
         assert_eq!(parse_altitude_input("3000", 39_000), Ok(3_000));
         assert_eq!(parse_altitude_input("FL050", 39_000), Ok(5_000));
         assert_eq!(parse_altitude_input("f60", 39_000), Ok(6_000));
-        assert!(parse_altitude_input("45000", 39_000).is_err());
+        assert_eq!(
+            parse_altitude_input("45000", 39_000),
+            Err(VectorInputError::AltitudeOutOfRange {
+                max_altitude_ft: 39_000
+            })
+        );
 
         assert_eq!(parse_speed_input("180", A320_PERFORMANCE), Ok(180));
         assert_eq!(parse_speed_input("210kt", A320_PERFORMANCE), Ok(210));
-        assert!(parse_speed_input("100", A320_PERFORMANCE).is_err());
-        assert!(parse_speed_input("500", A320_PERFORMANCE).is_err());
+        let (min_kt, max_kt) = A320_PERFORMANCE.speed_envelope_kt();
+        assert_eq!(
+            parse_speed_input("100", A320_PERFORMANCE),
+            Err(VectorInputError::SpeedOutOfRange { min_kt, max_kt })
+        );
+        assert_eq!(
+            parse_speed_input("500", A320_PERFORMANCE),
+            Err(VectorInputError::SpeedOutOfRange { min_kt, max_kt })
+        );
+    }
+
+    #[test]
+    fn current_speed_falls_back_to_envelope_minimum_when_non_finite() {
+        let mut a320 = sample_aircraft(
+            FlightRuleType::Ifr,
+            GroundState::Flight,
+            "A320",
+            WakeTurbulenceCategory::Medium,
+        );
+        a320.physical.ground_speed_kt = f32::NAN;
+        assert_eq!(
+            current_speed_kt(&a320),
+            A320_PERFORMANCE.speed_envelope_kt().0
+        );
+    }
+
+    #[test]
+    fn start_vector_manual_closes_airborne_editor_and_menu() {
+        let a320 = sample_aircraft(
+            FlightRuleType::Ifr,
+            GroundState::Flight,
+            "A320",
+            WakeTurbulenceCategory::Medium,
+        );
+        let mut interaction = InstructorInteraction {
+            selected_aircraft: Some(a320.aircraft_id.clone()),
+            ..Default::default()
+        };
+        assert!(interaction.open_airborne_editor(Some(&a320), AirborneEditField::Speed));
+        interaction.open_menu(point(px(100.0), px(100.0)));
+        assert!(interaction.start_vector(Some(&a320), VectorTrigger::Manual));
+        assert_eq!(
+            interaction.mode,
+            InteractionMode::VectorHeading {
+                trigger: VectorTrigger::Manual,
+            }
+        );
+        assert!(interaction.airborne_editor.is_none());
+        assert!(interaction.menu.is_none());
     }
 
     #[test]
@@ -531,7 +896,6 @@ mod tests {
             airport.project_geo(ifr.physical.lat_deg, ifr.physical.lon_deg),
         );
 
-        // Cursor directly west of aircraft -> 270° left turn from 360°.
         let west = compute_cursor_vector(
             &ifr,
             &airport,
@@ -551,7 +915,6 @@ mod tests {
             .expect("badge format");
         assert!(distance_label.parse::<f32>().unwrap() > 1.0);
 
-        // Cursor directly north of aircraft -> 360° aligned (no L/R indicator).
         let north = compute_cursor_vector(
             &ifr,
             &airport,
@@ -565,7 +928,6 @@ mod tests {
         assert_eq!(north.target_heading_deg, 360);
         assert_eq!(north.effective_turn, None);
 
-        // Cursor on top of aircraft is within deadzone -> None.
         assert!(compute_cursor_vector(
             &ifr,
             &airport,
@@ -577,7 +939,6 @@ mod tests {
         )
         .is_none());
 
-        // Forced right turn from 360° to 270° reports Right.
         assert_eq!(
             effective_turn_direction(360.0, 270, TurnDirection::Right),
             Some(PatternDirection::Right)

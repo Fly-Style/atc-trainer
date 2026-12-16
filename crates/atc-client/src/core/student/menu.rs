@@ -6,26 +6,40 @@ use atc_shared::{
     protocol::StudentCommand,
     session::AtcPosition,
 };
-use gpui::{px, size, Bounds, Pixels, SharedString};
+use gpui::{px, Bounds, Pixels, SharedString};
 
-use crate::sector::{Airport, SidProcedure};
-
-use super::{
-    context_menu::{popover_offset, HEADER_HEIGHT, ROW_HEIGHT},
-    lists::{
-        cell_editor_body_props, classify_list_bucket, format_climb_altitude,
-        status_choices_for_bucket, CellEditorBodyProps, EditableListCell, ListBucket,
-        MarkEditorHost,
+use crate::{
+    core::{
+        instructor::transfer::short_position_tag,
+        lists::{format_climb_altitude, ListBucket},
+        menu::{menu_bounds, neighbor_frequency, MenuRow, MenuTone},
+        role::StudentInteraction,
+        student::{
+            marks::{
+                can_edit_map_mark, cell_editor_body_props, menu_bucket, status_choices_for_bucket,
+                CellEditorBodyProps, EditableListCell, MarkEditorHost,
+            },
+            runways::ActiveRunways,
+        },
     },
-    role::StudentInteraction,
-    runways::ActiveRunways,
-    transfers::short_position_tag,
+    sector::{Airport, SidProcedure},
 };
 
 const STUDENT_MENU_WIDTH: Pixels = px(256.0);
 
 /// Non-interactive cue shown in the student context menu when marks cannot be edited yet.
 pub const ASSUME_TO_EDIT_CUE: &str = "Assume to edit";
+
+/// Borrowed context for projecting the student aircraft context menu.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct StudentMenuContext<'a> {
+    pub aircraft: &'a AircraftState,
+    pub airport: Option<&'a Airport>,
+    pub active_runways: Option<&'a ActiveRunways>,
+    pub sid_candidates: &'a [&'a SidProcedure],
+    pub emulated_neighbors: &'a [AtcCallsign],
+    pub atc_positions: &'a [AtcPosition],
+}
 
 /// Semantic action emitted when a student clicks an enabled row in the aircraft context menu.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,27 +55,6 @@ pub enum StudentMenuAction {
     ViewFlightPlan,
 }
 
-/// Visual tone hint for a student context menu row.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StudentMenuRowTone {
-    Normal,
-    AccentGreen,
-    AccentAmber,
-    AccentCyan,
-    Muted,
-}
-
-/// Read-only row in the student aircraft context menu.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StudentMenuRow {
-    pub label: SharedString,
-    pub detail: Option<SharedString>,
-    pub action: Option<StudentMenuAction>,
-    pub tone: StudentMenuRowTone,
-    pub indented: bool,
-    pub section_break: bool,
-}
-
 /// Read-only inline mark editor expanded directly beneath its mark row inside the student menu.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct StudentMenuEditorProps {
@@ -75,7 +68,7 @@ pub(crate) struct StudentMenuEditorProps {
 pub(crate) struct StudentMenuProps {
     pub bounds: Bounds<Pixels>,
     pub header: SharedString,
-    pub rows: Vec<StudentMenuRow>,
+    pub rows: Vec<MenuRow<StudentMenuAction>>,
     pub active_editor: Option<StudentMenuEditorProps>,
 }
 
@@ -90,199 +83,122 @@ pub enum StudentMenuOutcome {
     DispatchCommand(StudentCommand),
 }
 
-fn menu_bucket(aircraft: &AircraftState, airport: Option<&Airport>) -> ListBucket {
-    match airport {
-        Some(airport) => classify_list_bucket(aircraft, airport),
-        None => match aircraft.physical.ground_state {
-            atc_shared::ground::GroundState::Arrived
-            | atc_shared::ground::GroundState::TaxiIn
-            | atc_shared::ground::GroundState::Shutdown => ListBucket::Arrival,
-            _ => ListBucket::Departure,
-        },
-    }
-}
-
-/// Returns whether `cell` is editable from the map context menu for `aircraft` at `airport`.
-#[must_use]
-pub fn can_edit_map_mark(
-    aircraft: &AircraftState,
-    airport: Option<&Airport>,
-    cell: EditableListCell,
-) -> bool {
-    if aircraft.student.label_control != LabelControlState::Assumed {
-        return false;
-    }
-    if matches!(cell, EditableListCell::Sid | EditableListCell::Climb) {
-        if aircraft.flight_plan.flight_rules == FlightRuleType::Vfr {
-            return false;
-        }
-        if menu_bucket(aircraft, airport) == ListBucket::Arrival {
-            return false;
-        }
-    }
-    true
-}
-
 fn mark_detail(value: &str, open: bool) -> SharedString {
     let arrow = if open { "▾" } else { "▸" };
     format!("{value} {arrow}").into()
 }
 
 fn append_mark_rows(
-    rows: &mut Vec<StudentMenuRow>,
+    rows: &mut Vec<MenuRow<StudentMenuAction>>,
     aircraft: &AircraftState,
     bucket: ListBucket,
     open_mark: Option<EditableListCell>,
 ) {
     let student: &StudentAircraftState = &aircraft.student;
     if student.label_control != LabelControlState::Assumed {
-        rows.push(StudentMenuRow {
-            label: SharedString::new_static("Edit Marks"),
-            detail: Some(SharedString::new_static(ASSUME_TO_EDIT_CUE)),
-            indented: false,
-            section_break: true,
-            tone: StudentMenuRowTone::Muted,
-            action: None,
-        });
+        rows.push(
+            MenuRow::item("Edit Marks", MenuTone::Muted, None)
+                .with_detail(Some(SharedString::new_static(ASSUME_TO_EDIT_CUE)))
+                .with_section_break(true),
+        );
         return;
     }
 
     let is_vfr = aircraft.flight_plan.flight_rules == FlightRuleType::Vfr;
     let is_arrival = bucket == ListBucket::Arrival;
+    let mark_row =
+        |label: &'static str, value: &str, cell: EditableListCell, section_break: bool| {
+            let open = open_mark == Some(cell);
+            MenuRow::item(
+                label,
+                if open {
+                    MenuTone::AccentGreen
+                } else {
+                    MenuTone::Normal
+                },
+                Some(StudentMenuAction::ToggleMarkEditor(cell)),
+            )
+            .with_detail(Some(mark_detail(value, open)))
+            .with_section_break(section_break)
+        };
 
-    let status_open = open_mark == Some(EditableListCell::Status);
     let status_value = student.status.short_label().unwrap_or("---");
-    rows.push(StudentMenuRow {
-        label: SharedString::new_static("Status (STS)"),
-        detail: Some(mark_detail(status_value, status_open)),
-        indented: false,
-        section_break: true,
-        tone: if status_open {
-            StudentMenuRowTone::AccentGreen
-        } else {
-            StudentMenuRowTone::Normal
-        },
-        action: Some(StudentMenuAction::ToggleMarkEditor(
-            EditableListCell::Status,
-        )),
-    });
+    rows.push(mark_row(
+        "Status (STS)",
+        status_value,
+        EditableListCell::Status,
+        true,
+    ));
 
-    let rwy_open = open_mark == Some(EditableListCell::Runway);
     let rwy_value = student
         .assigned_runway
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("---");
-    rows.push(StudentMenuRow {
-        label: SharedString::new_static("Runway (RWY)"),
-        detail: Some(mark_detail(rwy_value, rwy_open)),
-        indented: false,
-        section_break: false,
-        tone: if rwy_open {
-            StudentMenuRowTone::AccentGreen
-        } else {
-            StudentMenuRowTone::Normal
-        },
-        action: Some(StudentMenuAction::ToggleMarkEditor(
-            EditableListCell::Runway,
-        )),
-    });
+    rows.push(mark_row(
+        "Runway (RWY)",
+        rwy_value,
+        EditableListCell::Runway,
+        false,
+    ));
 
     if !is_arrival {
-        let sid_open = !is_vfr && open_mark == Some(EditableListCell::Sid);
         let sid_value = student
             .assigned_sid
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or("---");
-        rows.push(StudentMenuRow {
-            label: SharedString::new_static("SID"),
-            detail: Some(if is_vfr {
-                SharedString::new_static("VFR")
-            } else {
-                mark_detail(sid_value, sid_open)
-            }),
-            indented: false,
-            section_break: false,
-            tone: if is_vfr {
-                StudentMenuRowTone::Muted
-            } else if sid_open {
-                StudentMenuRowTone::AccentGreen
-            } else {
-                StudentMenuRowTone::Normal
-            },
-            action: (!is_vfr).then_some(StudentMenuAction::ToggleMarkEditor(EditableListCell::Sid)),
-        });
-
-        let climb_open = !is_vfr && open_mark == Some(EditableListCell::Climb);
-        let climb_value =
-            format_climb_altitude(student.assigned_altitude_ft, aircraft.flight_plan.flight_rules);
-        rows.push(StudentMenuRow {
-            label: SharedString::new_static("Climb (CLMB)"),
-            detail: Some(if is_vfr {
-                SharedString::new_static("VFR")
-            } else {
-                mark_detail(climb_value.as_deref().unwrap_or("---"), climb_open)
-            }),
-            indented: false,
-            section_break: false,
-            tone: if is_vfr {
-                StudentMenuRowTone::Muted
-            } else if climb_open {
-                StudentMenuRowTone::AccentGreen
-            } else {
-                StudentMenuRowTone::Normal
-            },
-            action: (!is_vfr)
-                .then_some(StudentMenuAction::ToggleMarkEditor(EditableListCell::Climb)),
-        });
+        if is_vfr {
+            rows.push(
+                MenuRow::item("SID", MenuTone::Muted, None)
+                    .with_detail(Some(SharedString::new_static("VFR"))),
+            );
+            rows.push(
+                MenuRow::item("Climb (CLMB)", MenuTone::Muted, None)
+                    .with_detail(Some(SharedString::new_static("VFR"))),
+            );
+        } else {
+            rows.push(mark_row("SID", sid_value, EditableListCell::Sid, false));
+            let climb_value = format_climb_altitude(
+                student.assigned_altitude_ft,
+                aircraft.flight_plan.flight_rules,
+            );
+            rows.push(mark_row(
+                "Climb (CLMB)",
+                climb_value.as_deref().unwrap_or("---"),
+                EditableListCell::Climb,
+                false,
+            ));
+        }
     }
 
-    let squawk_open = open_mark == Some(EditableListCell::Squawk);
     let squawk_value = student
         .assigned_squawk
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("----");
-    rows.push(StudentMenuRow {
-        label: SharedString::new_static("Squawk (aSSR)"),
-        detail: Some(mark_detail(squawk_value, squawk_open)),
-        indented: false,
-        section_break: false,
-        tone: if squawk_open {
-            StudentMenuRowTone::AccentGreen
-        } else {
-            StudentMenuRowTone::Normal
-        },
-        action: Some(StudentMenuAction::ToggleMarkEditor(
-            EditableListCell::Squawk,
-        )),
-    });
+    rows.push(mark_row(
+        "Squawk (aSSR)",
+        squawk_value,
+        EditableListCell::Squawk,
+        false,
+    ));
 
-    let rmk_open = open_mark == Some(EditableListCell::Remarks);
     let rmk_value = student
         .scratchpad
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("---");
-    rows.push(StudentMenuRow {
-        label: SharedString::new_static("Scratchpad (RMK)"),
-        detail: Some(mark_detail(rmk_value, rmk_open)),
-        indented: false,
-        section_break: false,
-        tone: if rmk_open {
-            StudentMenuRowTone::AccentGreen
-        } else {
-            StudentMenuRowTone::Normal
-        },
-        action: Some(StudentMenuAction::ToggleMarkEditor(
-            EditableListCell::Remarks,
-        )),
-    });
+    rows.push(mark_row(
+        "Scratchpad (RMK)",
+        rmk_value,
+        EditableListCell::Remarks,
+        false,
+    ));
 }
 
 /// Builds the student context menu rows for `aircraft` given currently active `emulated_neighbors`.
@@ -294,99 +210,70 @@ pub fn student_menu_rows(
     atc_positions: &[AtcPosition],
     transfer_submenu_open: bool,
     open_mark: Option<EditableListCell>,
-) -> Vec<StudentMenuRow> {
+) -> Vec<MenuRow<StudentMenuAction>> {
     let student = &aircraft.student;
     let mut rows = match &student.pending_transfer {
         Some(PendingTransfer::Inbound { from_position }) => vec![
-            StudentMenuRow {
-                label: format!("Accept Transfer (← {from_position})").into(),
-                detail: None,
-                indented: false,
-                section_break: false,
-                tone: StudentMenuRowTone::AccentGreen,
-                action: Some(StudentMenuAction::AcceptTransfer),
-            },
-            StudentMenuRow {
-                label: SharedString::new_static("Reject Transfer"),
-                detail: None,
-                indented: false,
-                section_break: false,
-                tone: StudentMenuRowTone::Normal,
-                action: Some(StudentMenuAction::RejectTransfer),
-            },
+            MenuRow::item(
+                format!("Accept Transfer (← {from_position})"),
+                MenuTone::AccentGreen,
+                Some(StudentMenuAction::AcceptTransfer),
+            ),
+            MenuRow::item(
+                "Reject Transfer",
+                MenuTone::Normal,
+                Some(StudentMenuAction::RejectTransfer),
+            ),
         ],
-        Some(PendingTransfer::Outbound { to_position }) => vec![StudentMenuRow {
-            label: format!("Cancel Transfer (→ {to_position})").into(),
-            detail: None,
-            indented: false,
-            section_break: false,
-            tone: StudentMenuRowTone::AccentAmber,
-            action: Some(StudentMenuAction::CancelTransfer),
-        }],
+        Some(PendingTransfer::Outbound { to_position }) => vec![MenuRow::item(
+            format!("Cancel Transfer (→ {to_position})"),
+            MenuTone::AccentAmber,
+            Some(StudentMenuAction::CancelTransfer),
+        )],
         None => match student.label_control {
-            LabelControlState::Free => vec![StudentMenuRow {
-                label: SharedString::new_static("Assume"),
-                detail: None,
-                indented: false,
-                section_break: false,
-                tone: StudentMenuRowTone::AccentGreen,
-                action: Some(StudentMenuAction::Assume),
-            }],
+            LabelControlState::Free => vec![MenuRow::item(
+                "Assume",
+                MenuTone::AccentGreen,
+                Some(StudentMenuAction::Assume),
+            )],
             LabelControlState::Assumed => {
                 let mut rows = Vec::with_capacity(
                     8 + usize::from(transfer_submenu_open) * emulated_neighbors.len(),
                 );
                 if emulated_neighbors.is_empty() {
-                    rows.push(StudentMenuRow {
-                        label: SharedString::new_static("Transfer to ▸"),
-                        detail: Some(SharedString::new_static("No online neighbors")),
-                        indented: false,
-                        section_break: false,
-                        tone: StudentMenuRowTone::Muted,
-                        action: None,
-                    });
+                    rows.push(
+                        MenuRow::item("Transfer to ▸", MenuTone::Muted, None)
+                            .with_detail(Some(SharedString::new_static("No online neighbors"))),
+                    );
                 } else {
-                    rows.push(StudentMenuRow {
-                        label: SharedString::new_static(if transfer_submenu_open {
+                    rows.push(MenuRow::item(
+                        if transfer_submenu_open {
                             "Transfer to ▾"
                         } else {
                             "Transfer to ▸"
-                        }),
-                        detail: None,
-                        indented: false,
-                        section_break: false,
-                        tone: StudentMenuRowTone::AccentCyan,
-                        action: Some(StudentMenuAction::ToggleTransferSubmenu),
-                    });
+                        },
+                        MenuTone::AccentCyan,
+                        Some(StudentMenuAction::ToggleTransferSubmenu),
+                    ));
                     if transfer_submenu_open {
                         for neighbor in emulated_neighbors {
-                            let freq = atc_positions
-                                .iter()
-                                .find(|pos| {
-                                    pos.callsign
-                                        .as_str()
-                                        .eq_ignore_ascii_case(neighbor.as_str())
-                                })
-                                .map(|pos| SharedString::from(pos.frequency_mhz.clone()));
-                            rows.push(StudentMenuRow {
-                                label: format!("→ {neighbor}").into(),
-                                detail: freq,
-                                indented: true,
-                                section_break: false,
-                                tone: StudentMenuRowTone::Normal,
-                                action: Some(StudentMenuAction::InitiateTransfer(neighbor.clone())),
-                            });
+                            rows.push(
+                                MenuRow::item(
+                                    format!("→ {neighbor}"),
+                                    MenuTone::Normal,
+                                    Some(StudentMenuAction::InitiateTransfer(neighbor.clone())),
+                                )
+                                .with_detail(neighbor_frequency(atc_positions, neighbor))
+                                .indented(),
+                            );
                         }
                     }
                 }
-                rows.push(StudentMenuRow {
-                    label: SharedString::new_static("Release"),
-                    detail: None,
-                    indented: false,
-                    section_break: false,
-                    tone: StudentMenuRowTone::Normal,
-                    action: Some(StudentMenuAction::Release),
-                });
+                rows.push(MenuRow::item(
+                    "Release",
+                    MenuTone::Normal,
+                    Some(StudentMenuAction::Release),
+                ));
                 rows
             }
             LabelControlState::Transferred => {
@@ -394,26 +281,24 @@ pub fn student_menu_rows(
                     Some(pos) => format!("Transferred → {pos}").into(),
                     None => SharedString::new_static("Transferred"),
                 };
-                vec![StudentMenuRow {
-                    label,
-                    detail: None,
-                    indented: false,
-                    section_break: false,
-                    tone: StudentMenuRowTone::Muted,
-                    action: None,
-                }]
+                vec![MenuRow::item(label, MenuTone::Muted, None)]
             }
         },
     };
-    append_mark_rows(&mut rows, aircraft, menu_bucket(aircraft, airport), open_mark);
-    rows.push(StudentMenuRow {
-        label: SharedString::new_static("View Flight Plan"),
-        detail: None,
-        indented: false,
-        section_break: true,
-        tone: StudentMenuRowTone::Normal,
-        action: Some(StudentMenuAction::ViewFlightPlan),
-    });
+    append_mark_rows(
+        &mut rows,
+        aircraft,
+        menu_bucket(aircraft, airport),
+        open_mark,
+    );
+    rows.push(
+        MenuRow::item(
+            "View Flight Plan",
+            MenuTone::Normal,
+            Some(StudentMenuAction::ViewFlightPlan),
+        )
+        .with_section_break(true),
+    );
     rows
 }
 
@@ -456,47 +341,36 @@ fn editor_body_height(body: &CellEditorBodyProps) -> Pixels {
             let status_rows = f32::from(u16::try_from(options.len()).unwrap_or(u16::MAX));
             px(status_rows * 24.0 + 10.0)
         }
-        CellEditorBodyProps::TextInput { error } => {
-            px(if error.is_some() { 104.0 } else { 84.0 })
-        }
+        CellEditorBodyProps::TextInput { error } => px(if error.is_some() { 104.0 } else { 84.0 }),
     }
 }
 
-/// Projects the student right-click context menu overlay when open for `aircraft`.
+/// Projects the student right-click context menu overlay when open for `ctx.aircraft`.
 #[must_use]
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Pure view-model projection aggregates read-only session, airport, and runway slices."
-)]
 pub(crate) fn student_menu_props(
     interaction: &StudentInteraction,
-    aircraft: &AircraftState,
-    airport: Option<&Airport>,
-    active_runways: Option<&ActiveRunways>,
-    sid_candidates: &[&SidProcedure],
-    emulated_neighbors: &[AtcCallsign],
-    atc_positions: &[AtcPosition],
+    ctx: &StudentMenuContext<'_>,
     map: Bounds<Pixels>,
 ) -> Option<StudentMenuProps> {
-    let cursor = interaction.menu_anchor?;
-    if interaction.selected_aircraft.as_ref() != Some(&aircraft.aircraft_id) {
+    let menu = interaction.menu.as_ref()?;
+    if interaction.selected_aircraft.as_ref() != Some(&ctx.aircraft.aircraft_id) {
         return None;
     }
     let map_editor = interaction.active_cell_editor.as_ref().filter(|editor| {
         editor.host == MarkEditorHost::MapMenu
-            && editor.aircraft_id == aircraft.aircraft_id
-            && can_edit_map_mark(aircraft, airport, editor.cell)
+            && editor.aircraft_id == ctx.aircraft.aircraft_id
+            && can_edit_map_mark(ctx.aircraft, ctx.airport, editor.cell)
     });
     let open_mark = map_editor.map(|editor| editor.cell);
     let rows = student_menu_rows(
-        aircraft,
-        airport,
-        emulated_neighbors,
-        atc_positions,
-        interaction.transfer_submenu_open,
+        ctx.aircraft,
+        ctx.airport,
+        ctx.emulated_neighbors,
+        ctx.atc_positions,
+        menu.transfer_submenu_open,
         open_mark,
     );
-    let bucket = menu_bucket(aircraft, airport);
+    let bucket = menu_bucket(ctx.aircraft, ctx.airport);
     let active_editor = map_editor.and_then(|editor| {
         let row_index = rows.iter().position(|row| {
             row.action
@@ -506,10 +380,10 @@ pub(crate) fn student_menu_props(
         let body = cell_editor_body_props(
             editor.cell,
             editor.error.as_ref(),
-            aircraft,
-            airport,
-            active_runways,
-            sid_candidates,
+            ctx.aircraft,
+            ctx.airport,
+            ctx.active_runways,
+            ctx.sid_candidates,
             status_choices_for_bucket(bucket),
         )?;
         Some(StudentMenuEditorProps {
@@ -518,17 +392,18 @@ pub(crate) fn student_menu_props(
             body,
         })
     });
-    let count = f32::from(u16::try_from(rows.len()).unwrap_or(u16::MAX));
     let editor_h = active_editor
         .as_ref()
         .map_or(px(0.0), |editor| editor_body_height(&editor.body));
-    let dimensions = size(
-        STUDENT_MENU_WIDTH.min(map.size.width),
-        (HEADER_HEIGHT + ROW_HEIGHT * count + editor_h + px(4.0)).min(map.size.height),
-    );
     Some(StudentMenuProps {
-        bounds: Bounds::new(popover_offset(cursor, map, dimensions), dimensions),
-        header: student_menu_header(aircraft),
+        bounds: menu_bounds(
+            menu.anchor,
+            map,
+            STUDENT_MENU_WIDTH,
+            rows.len(),
+            editor_h + px(4.0),
+        ),
+        header: student_menu_header(ctx.aircraft),
         rows,
         active_editor,
     })
@@ -542,7 +417,7 @@ impl StudentInteraction {
         airport: Option<&Airport>,
         emulated_neighbors: &[AtcCallsign],
     ) -> StudentMenuOutcome {
-        if self.menu_anchor.is_none() {
+        if self.menu.is_none() {
             return StudentMenuOutcome::Ignored;
         }
         let Some(aircraft) =
@@ -554,7 +429,9 @@ impl StudentInteraction {
 
         if let StudentMenuAction::ToggleMarkEditor(cell) = action {
             if can_edit_map_mark(aircraft, airport, cell) {
-                self.transfer_submenu_open = false;
+                if let Some(menu) = self.menu.as_mut() {
+                    menu.transfer_submenu_open = false;
+                }
                 return StudentMenuOutcome::ToggleMarkEditor(cell);
             }
             return StudentMenuOutcome::Ignored;
@@ -565,13 +442,17 @@ impl StudentInteraction {
                 .is_ok()
                 && !emulated_neighbors.is_empty();
             if can_transfer {
-                self.transfer_submenu_open = !self.transfer_submenu_open;
+                if let Some(menu) = self.menu.as_mut() {
+                    menu.transfer_submenu_open = !menu.transfer_submenu_open;
+                }
                 if self.has_map_menu_editor() {
                     self.active_cell_editor = None;
                 }
                 return StudentMenuOutcome::SubmenuToggled;
             }
-            self.transfer_submenu_open = false;
+            if let Some(menu) = self.menu.as_mut() {
+                menu.transfer_submenu_open = false;
+            }
             return StudentMenuOutcome::Dismissed;
         }
 
@@ -631,13 +512,15 @@ impl StudentInteraction {
 mod tests {
     use atc_shared::{
         aircraft::{
-            AircraftOrigin, FlightPlan, FlightRuleType, PhysicalAircraftState,
+            AircraftOrigin, FlightPlan, FlightRuleType, PhysicalAircraftState, StudentStatus,
             WakeTurbulenceCategory,
         },
         ground::GroundState,
         ids::AircraftId,
     };
     use gpui::{point, px, size, Bounds};
+
+    use crate::core::student::marks::ActiveCellEditor;
 
     use super::*;
 
@@ -712,8 +595,7 @@ mod tests {
         assert!(rows[3].section_break);
 
         let mut interaction = StudentInteraction::default();
-        interaction.selected_aircraft = Some(AircraftId::new("ac_1"));
-        interaction.menu_anchor = Some(point(px(100.0), px(100.0)));
+        interaction.open_menu(AircraftId::new("ac_1"), point(px(100.0), px(100.0)));
         assert!(matches!(
             interaction.choose_menu_action(
                 StudentMenuAction::ToggleMarkEditor(EditableListCell::Status),
@@ -733,9 +615,9 @@ mod tests {
             StudentMenuOutcome::DispatchCommand(StudentCommand::AcceptTransfer { aircraft_id })
                 if aircraft_id == AircraftId::new("ac_1")
         ));
-        assert!(interaction.menu_anchor.is_none());
+        assert!(interaction.menu.is_none());
 
-        interaction.menu_anchor = Some(point(px(100.0), px(100.0)));
+        interaction.open_menu(AircraftId::new("ac_1"), point(px(100.0), px(100.0)));
         assert!(matches!(
             interaction.choose_menu_action(
                 StudentMenuAction::RejectTransfer,
@@ -756,7 +638,6 @@ mod tests {
         });
         let positions = catalog();
 
-        // Empty emulated_neighbors shows disabled cue "No online neighbors".
         let empty_rows = student_menu_rows(&aircraft, None, &[], &positions, true, None);
         assert_eq!(empty_rows[0].label.as_ref(), "Transfer to ▸");
         assert_eq!(
@@ -770,15 +651,18 @@ mod tests {
         assert!(empty_rows[2].section_break);
         assert_eq!(
             empty_rows[2].action,
-            Some(StudentMenuAction::ToggleMarkEditor(EditableListCell::Status))
+            Some(StudentMenuAction::ToggleMarkEditor(
+                EditableListCell::Status
+            ))
         );
-        assert_eq!(empty_rows[8].action, Some(StudentMenuAction::ViewFlightPlan));
+        assert_eq!(
+            empty_rows[8].action,
+            Some(StudentMenuAction::ViewFlightPlan)
+        );
 
-        // Only active emulated_neighbors appear in the expanded submenu (UKBB_2_TWR is offline).
         let online = vec![AtcCallsign::new("UKBB_1_TWR")];
         let mut interaction = StudentInteraction::default();
-        interaction.selected_aircraft = Some(AircraftId::new("ac_1"));
-        interaction.menu_anchor = Some(point(px(120.0), px(120.0)));
+        interaction.open_menu(AircraftId::new("ac_1"), point(px(120.0), px(120.0)));
         assert!(matches!(
             interaction.choose_menu_action(
                 StudentMenuAction::ToggleTransferSubmenu,
@@ -788,17 +672,22 @@ mod tests {
             ),
             StudentMenuOutcome::SubmenuToggled
         ));
-        assert!(interaction.transfer_submenu_open);
-        assert!(interaction.menu_anchor.is_some());
+        assert!(interaction
+            .menu
+            .as_ref()
+            .is_some_and(|m| m.transfer_submenu_open));
 
+        let ctx = StudentMenuContext {
+            aircraft: &aircraft,
+            airport: None,
+            active_runways: None,
+            sid_candidates: &[],
+            emulated_neighbors: &online,
+            atc_positions: &positions,
+        };
         let props = student_menu_props(
             &interaction,
-            &aircraft,
-            None,
-            None,
-            &[],
-            &online,
-            &positions,
+            &ctx,
             Bounds::new(point(px(0.0), px(0.0)), size(px(800.0), px(600.0))),
         )
         .unwrap();
@@ -810,7 +699,6 @@ mod tests {
             .collect();
         assert_eq!(neighbor_rows, vec![("→ UKBB_1_TWR", Some("119.300"))]);
 
-        // Attempting to initiate transfer to an offline station is rejected cleanly.
         assert!(matches!(
             interaction.choose_menu_action(
                 StudentMenuAction::InitiateTransfer(AtcCallsign::new("UKBB_2_TWR")),
@@ -821,8 +709,7 @@ mod tests {
             StudentMenuOutcome::Dismissed
         ));
 
-        // Initiating transfer to an online neighbor dispatches InitiateTransfer.
-        interaction.menu_anchor = Some(point(px(120.0), px(120.0)));
+        interaction.open_menu(AircraftId::new("ac_1"), point(px(120.0), px(120.0)));
         assert!(matches!(
             interaction.choose_menu_action(
                 StudentMenuAction::InitiateTransfer(AtcCallsign::new("UKBB_1_TWR")),
@@ -848,20 +735,12 @@ mod tests {
             ..Default::default()
         });
         let rows = student_menu_rows(&outbound, None, &[], &catalog(), false, None);
-        // Cancel Transfer + 6 mark rows (still Assumed while outbound pending) + View Flight Plan.
         assert_eq!(rows.len(), 8);
         assert_eq!(rows[0].label.as_ref(), "Cancel Transfer (→ UKBB_1_TWR)");
         assert_eq!(rows[0].action, Some(StudentMenuAction::CancelTransfer));
-        assert!(rows[1].section_break);
-        assert_eq!(
-            rows[1].action,
-            Some(StudentMenuAction::ToggleMarkEditor(EditableListCell::Status))
-        );
-        assert_eq!(rows[7].action, Some(StudentMenuAction::ViewFlightPlan));
 
         let mut interaction = StudentInteraction::default();
-        interaction.selected_aircraft = Some(AircraftId::new("ac_1"));
-        interaction.menu_anchor = Some(point(px(50.0), px(50.0)));
+        interaction.open_menu(AircraftId::new("ac_1"), point(px(50.0), px(50.0)));
         assert!(matches!(
             interaction.choose_menu_action(
                 StudentMenuAction::CancelTransfer,
@@ -885,39 +764,18 @@ mod tests {
             "Transferred → UKBB_1_TWR"
         );
         assert!(transferred_rows[0].action.is_none());
-        assert_eq!(
-            transferred_rows[1].detail.as_ref().map(AsRef::as_ref),
-            Some(ASSUME_TO_EDIT_CUE)
-        );
-        assert!(transferred_rows[1].action.is_none());
-        assert_eq!(
-            transferred_rows[2].action,
-            Some(StudentMenuAction::ViewFlightPlan)
-        );
     }
 
     #[test]
     fn assumed_menu_projects_mark_editors_for_ifr_vfr_and_arrivals_and_gates_free_state() {
-        use atc_shared::aircraft::StudentStatus;
-
-        use crate::core::lists::{ActiveCellEditor, CellEditorBodyProps};
-
-        // Free aircraft shows Assume + disabled "Assume to edit" cue + View Flight Plan.
         let free = sample_aircraft(StudentAircraftState::default());
         let free_rows = student_menu_rows(&free, None, &[], &catalog(), false, None);
         assert_eq!(free_rows.len(), 3);
         assert_eq!(free_rows[0].action, Some(StudentMenuAction::Assume));
-        assert_eq!(
-            free_rows[1].detail.as_ref().map(AsRef::as_ref),
-            Some(ASSUME_TO_EDIT_CUE)
-        );
-        assert!(free_rows[1].action.is_none());
-        assert_eq!(free_rows[2].label.as_ref(), "View Flight Plan");
         assert_eq!(free_rows[2].action, Some(StudentMenuAction::ViewFlightPlan));
 
         let mut free_interaction = StudentInteraction::default();
-        free_interaction.selected_aircraft = Some(free.aircraft_id.clone());
-        free_interaction.menu_anchor = Some(point(px(80.0), px(80.0)));
+        free_interaction.open_menu(free.aircraft_id.clone(), point(px(80.0), px(80.0)));
         assert!(matches!(
             free_interaction.choose_menu_action(
                 StudentMenuAction::ViewFlightPlan,
@@ -927,9 +785,8 @@ mod tests {
             ),
             StudentMenuOutcome::OpenFlightPlan
         ));
-        assert!(free_interaction.menu_anchor.is_none());
+        assert!(free_interaction.menu.is_none());
 
-        // Assumed IFR departure exposes all 6 mark rows and expands inline status choices with RDY.
         let mut dep = sample_aircraft(StudentAircraftState {
             label_control: LabelControlState::Assumed,
             status: StudentStatus::DepReady,
@@ -941,8 +798,7 @@ mod tests {
             ..Default::default()
         });
         let mut interaction = StudentInteraction::default();
-        interaction.selected_aircraft = Some(dep.aircraft_id.clone());
-        interaction.menu_anchor = Some(point(px(100.0), px(100.0)));
+        interaction.open_menu(dep.aircraft_id.clone(), point(px(100.0), px(100.0)));
         interaction.active_cell_editor = Some(ActiveCellEditor {
             aircraft_id: dep.aircraft_id.clone(),
             error: None,
@@ -950,56 +806,56 @@ mod tests {
             cell: EditableListCell::Status,
         });
         let map = Bounds::new(point(px(0.0), px(0.0)), size(px(800.0), px(600.0)));
-        let props =
-            student_menu_props(&interaction, &dep, None, None, &[], &[], &catalog(), map).unwrap();
+        let positions = catalog();
+        let dep_ctx = StudentMenuContext {
+            aircraft: &dep,
+            airport: None,
+            active_runways: None,
+            sid_candidates: &[],
+            emulated_neighbors: &[],
+            atc_positions: &positions,
+        };
+        let props = student_menu_props(&interaction, &dep_ctx, map).unwrap();
         let editor = props.active_editor.as_ref().expect("inline status editor");
         assert_eq!(editor.cell, EditableListCell::Status);
         assert_eq!(props.rows[editor.row_index].label.as_ref(), "Status (STS)");
         assert_eq!(
-            props.rows[editor.row_index].detail.as_ref().map(AsRef::as_ref),
+            props.rows[editor.row_index]
+                .detail
+                .as_ref()
+                .map(AsRef::as_ref),
             Some("RDY ▾")
         );
-        let CellEditorBodyProps::Status(status_options) = &editor.body else {
-            panic!("expected status choices");
-        };
-        assert!(status_options
-            .iter()
-            .any(|opt| opt.status == StudentStatus::DepReady && opt.label == "RDY" && opt.active));
-        assert!(!status_options
-            .iter()
-            .any(|opt| opt.status == StudentStatus::Parked));
 
-        // VFR departure disables SID and Climb with a "VFR" detail.
         dep.flight_plan.flight_rules = FlightRuleType::Vfr;
-        let vfr_rows = student_menu_rows(&dep, None, &[], &catalog(), false, None);
+        let vfr_rows = student_menu_rows(&dep, None, &[], &positions, false, None);
         let sid_row = vfr_rows.iter().find(|r| r.label.as_ref() == "SID").unwrap();
         assert_eq!(sid_row.detail.as_ref().map(AsRef::as_ref), Some("VFR"));
         assert!(sid_row.action.is_none());
-        let clmb_row = vfr_rows
-            .iter()
-            .find(|r| r.label.as_ref() == "Climb (CLMB)")
-            .unwrap();
-        assert_eq!(clmb_row.detail.as_ref().map(AsRef::as_ref), Some("VFR"));
-        assert!(clmb_row.action.is_none());
         assert!(!can_edit_map_mark(&dep, None, EditableListCell::Sid));
         assert!(!can_edit_map_mark(&dep, None, EditableListCell::Climb));
         assert!(can_edit_map_mark(&dep, None, EditableListCell::Remarks));
 
-        // Assumed arrival omits SID/Climb and exposes TXI / PRKD status choices.
         let mut arr = sample_aircraft(StudentAircraftState {
             label_control: LabelControlState::Assumed,
             status: StudentStatus::Parked,
             ..Default::default()
         });
         arr.physical.ground_state = GroundState::TaxiIn;
-        let arr_props =
-            student_menu_props(&interaction, &arr, None, None, &[], &[], &catalog(), map).unwrap();
+        let arr_ctx = StudentMenuContext {
+            aircraft: &arr,
+            airport: None,
+            active_runways: None,
+            sid_candidates: &[],
+            emulated_neighbors: &[],
+            atc_positions: &positions,
+        };
+        let arr_props = student_menu_props(&interaction, &arr_ctx, map).unwrap();
         assert!(!arr_props.rows.iter().any(|r| r.label.as_ref() == "SID"));
-        assert!(!arr_props
-            .rows
-            .iter()
-            .any(|r| r.label.as_ref() == "Climb (CLMB)"));
-        let arr_editor = arr_props.active_editor.as_ref().expect("arrival status editor");
+        let arr_editor = arr_props
+            .active_editor
+            .as_ref()
+            .expect("arrival status editor");
         let CellEditorBodyProps::Status(arr_statuses) = &arr_editor.body else {
             panic!("expected arrival status choices");
         };

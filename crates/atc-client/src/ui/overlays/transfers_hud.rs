@@ -1,7 +1,10 @@
 use gpui::{div, prelude::*, px, rgb, FontWeight, MouseButton, SharedString};
 
 use crate::{
-    core::transfers::{TransferHudAction, TransferHudRow, TransfersHudProps, TRANSFERS_HUD_WIDTH},
+    core::instructor::{
+        action::AircraftAction,
+        transfer::{TransferHudRow, TransfersHudProps, TRANSFERS_HUD_WIDTH},
+    },
     ui::{
         theme::{
             AIRCRAFT_SELECTED, ANCHOR_MAIN, BORDER, BUTTON_BG, BUTTON_HOVER, LIST_ROW_HOVER, MUTED,
@@ -179,7 +182,7 @@ fn render_outbound_row(
                     "✓",
                     (SELECTED, AIRCRAFT_SELECTED, AIRCRAFT_SELECTED, BUTTON_HOVER),
                     aircraft_id.clone(),
-                    TransferHudAction::AcceptOutbound,
+                    AircraftAction::AcceptOutboundTransfer,
                     dispatch,
                 ))
                 .child(hud_action_button(
@@ -192,7 +195,7 @@ fn render_outbound_row(
                         REJECT_HOVER_BG,
                     ),
                     aircraft_id,
-                    TransferHudAction::RejectOutbound,
+                    AircraftAction::RejectOutboundTransfer,
                     dispatch,
                 )),
         )
@@ -245,7 +248,7 @@ fn render_inbound_row(
             "Cancel",
             (BUTTON_BG, BORDER, TEXT, BUTTON_HOVER),
             aircraft_id,
-            TransferHudAction::CancelInbound,
+            AircraftAction::CancelInboundTransfer,
             dispatch,
         ))
 }
@@ -255,7 +258,7 @@ fn hud_action_button(
     label: &'static str,
     colors: (u32, u32, u32, u32),
     aircraft_id: atc_shared::ids::AircraftId,
-    action: TransferHudAction,
+    action: AircraftAction,
     dispatch: &UiDispatcher,
 ) -> impl IntoElement {
     let (bg, border, text, hover_bg) = colors;
@@ -278,7 +281,7 @@ fn hud_action_button(
             dispatch.emit(
                 UiEvent::TransferHudAction {
                     aircraft_id: aircraft_id.clone(),
-                    action,
+                    action: action.clone(),
                 },
                 window,
                 cx,

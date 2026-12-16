@@ -1,31 +1,43 @@
 use atc_shared::{
-    aircraft::{AircraftState, LandingOption, PhysicalAircraftState},
-    geo::METRES_PER_NM,
+    aircraft::{aviation_heading, AircraftState, LandingOption, PhysicalAircraftState},
     pattern::{
         normalize_runway_designator, PatternDeparture, PatternDirection, PatternJoinMode,
         PatternLeg, PatternManeuver, TrafficPatternDefinition, TrafficPatternGeometry,
-        TrafficPatternState, VfrReportingPoint,
+        TrafficPatternState,
     },
-    performance::AircraftPerformance,
     protocol::TrainerCommand,
-    rules,
+    rules::{self, Refusal},
     runway::{RunwayCatalog, RunwayDesignator},
     GroundState,
 };
 
-use crate::sector::{Airport, Anchor};
+use crate::{
+    core::{
+        map::anchors::{runway_designator, supports_runway_landing},
+        role::PatternJoinDraft,
+    },
+    sector::Anchor,
+};
 
-use super::anchors::{runway_designator, supports_runway_landing};
+use super::{
+    action::{ActionOffer, AircraftAction},
+    context::OpsContext,
+};
 
-const EXTENSION_CUE_M: f64 = METRES_PER_NM;
+/// Compass headings offered alongside current heading when departing a traffic pattern (`D2`).
+pub const DEPART_COMPASS_HEADINGS: [u16; 8] = [360, 45, 90, 135, 180, 225, 270, 315];
 
-/// Borrowed airport/session metadata used by VFR traffic pattern menus and control panels.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct PatternContext<'a> {
-    pub published: &'a [TrafficPatternDefinition],
-    pub vfr_points: &'a [VfrReportingPoint],
-    pub active_runway: Option<&'a str>,
-}
+/// Ordered direct pattern join legs shared by menu and panel (`D3`).
+pub const DIRECT_JOIN_LEGS: [PatternLeg; 4] = [
+    PatternLeg::Upwind,
+    PatternLeg::Crosswind,
+    PatternLeg::Downwind,
+    PatternLeg::BaseToFinal,
+];
+
+/// Unified refusal cue when a direct `BASE-TO-FINAL` join is blocked from the dead side (`D5`).
+pub const DEAD_SIDE_BASE_TO_FINAL_CUE: &str =
+    "Base/Final: aircraft is on the far side of the runway";
 
 /// Available runway entry for joining or viewing a VFR traffic pattern.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,41 +47,52 @@ pub struct PatternRunwayChoice {
     pub published: bool,
 }
 
-/// Pure, projected map-space segment for one leg of a traffic pattern circuit.
+/// Departure offer for an aircraft inside a VFR traffic pattern (`D2`).
 #[derive(Debug, Clone, PartialEq)]
-pub struct PatternLegSegment {
+pub(crate) enum PatternDepartKind {
+    CurrentHeading(u16),
+    CompassHeading(u16),
+    VfrPoint(String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct PatternDepartOffer {
+    pub kind: PatternDepartKind,
+    pub offer: ActionOffer,
+}
+
+/// Feature-owned tactical maneuver and departure offers for an aircraft inside a pattern.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct PatternActiveOffers {
+    pub summary: String,
     pub leg: PatternLeg,
-    pub start: [f64; 2],
-    pub end: [f64; 2],
-    pub active: bool,
+    pub maneuver: PatternManeuver,
+    pub resume: Option<(&'static str, ActionOffer)>,
+    pub extend_upwind: Option<ActionOffer>,
+    pub extend_downwind: Option<ActionOffer>,
+    pub orbit_left: ActionOffer,
+    pub orbit_right: ActionOffer,
+    pub departures: Vec<PatternDepartOffer>,
 }
 
-/// Optional dashed extension cue shown to instructors when an aircraft is extending upwind/downwind.
+/// Direct leg join offer (`Upwind`, `Crosswind`, `Downwind`, `BaseToFinal`).
 #[derive(Debug, Clone, PartialEq)]
-pub struct PatternExtensionCue {
-    pub start: [f64; 2],
-    pub end: [f64; 2],
+pub(crate) struct DirectJoinOffer {
+    pub leg: PatternLeg,
+    pub offer: ActionOffer,
 }
 
-/// Optional orbit ring cue shown to instructors when an aircraft is orbiting in the pattern.
+/// Feature-owned traffic pattern join offers shared by menu and panel (`D3`, `D4`, `D5`).
 #[derive(Debug, Clone, PartialEq)]
-pub struct PatternOrbitCue {
-    pub center: [f64; 2],
-    pub radius_m: f64,
-    pub direction: PatternDirection,
-}
-
-/// Read-only 2D circuit geometry projected into the viewed airport's local metre frame.
-#[derive(Debug, Clone, PartialEq)]
-pub struct PatternCircuitOverlay {
-    /// Ordered circuit legs: `[Upwind, Crosswind, Downwind, Base]`.
-    pub segments: [PatternLegSegment; 4],
-    /// Final leg from final turn point to `TDZ` (active alongside `Base` on `BASE-TO-FINAL`).
-    pub final_start: [f64; 2],
-    pub final_end: [f64; 2],
-    pub final_active: bool,
-    pub extension_cue: Option<PatternExtensionCue>,
-    pub orbit_cue: Option<PatternOrbitCue>,
+pub(crate) struct PatternJoinOffers {
+    pub choices: Vec<PatternRunwayChoice>,
+    pub selected_runway: String,
+    pub selected_direction: PatternDirection,
+    pub via_leg: PatternLeg,
+    pub direct_legs: [DirectJoinOffer; 4],
+    pub overhead: ActionOffer,
+    pub vfr_joins: Vec<(String, ActionOffer)>,
+    pub dead_side_cue: Option<&'static str>,
 }
 
 /// Finds the `TDZ` anchor matching `runway` (case-insensitive, normalized designator).
@@ -77,7 +100,8 @@ pub struct PatternCircuitOverlay {
 pub fn find_tdz_anchor_for_runway<'a>(anchors: &'a [Anchor], runway: &str) -> Option<&'a Anchor> {
     let target = RunwayDesignator::parse(runway)?;
     anchors.iter().find(|anchor| {
-        supports_runway_landing(anchor) && RunwayDesignator::from_anchor_id(anchor.id()) == Some(target)
+        supports_runway_landing(anchor)
+            && RunwayDesignator::from_anchor_id(anchor.id()) == Some(target)
     })
 }
 
@@ -94,21 +118,6 @@ pub fn published_direction_for(
         .iter()
         .find(|def| RunwayDesignator::parse(&def.runway) == Some(target))
         .map_or(PatternDirection::Left, |def| def.direction)
-}
-
-/// True when the aircraft is well on the runway side opposite the circuit, where a direct
-/// `BASE-TO-FINAL` join would fly the base leg away from the runway.
-#[must_use]
-pub fn is_on_dead_side(
-    physical: &PhysicalAircraftState,
-    anchors: &[Anchor],
-    published: &[TrafficPatternDefinition],
-    runway: &str,
-    direction: PatternDirection,
-) -> bool {
-    let runways = RunwayCatalog::from_anchors(anchors.iter().map(|anchor| &anchor.ground));
-    TrafficPatternGeometry::resolve_from_catalog(&runways, published, runway, Some(direction))
-        .is_some_and(|geometry| geometry.is_on_dead_side(physical.lat_deg, physical.lon_deg))
 }
 
 /// Returns all runways at the airport that have a `TDZ` anchor and can fly a VFR traffic pattern,
@@ -166,10 +175,9 @@ pub fn preferred_pattern_runway<'a>(
         return None;
     }
     if let Some(active) = active_runway.and_then(RunwayDesignator::parse) {
-        if let Some(exact_pub) = choices
-            .iter()
-            .find(|choice| choice.published && RunwayDesignator::parse(&choice.runway) == Some(active))
-        {
+        if let Some(exact_pub) = choices.iter().find(|choice| {
+            choice.published && RunwayDesignator::parse(&choice.runway) == Some(active)
+        }) {
             return Some(exact_pub);
         }
         if let Some(published_axis) = choices.iter().find(|choice| {
@@ -193,217 +201,6 @@ pub fn preferred_pattern_runway<'a>(
         }
     }
     choices.first()
-}
-
-/// Returns whether the viewed airport has any resolvable VFR traffic pattern geometry.
-#[must_use]
-pub fn airport_has_traffic_patterns(airport: &Airport) -> bool {
-    airport.runway_catalog.has_any_tdz()
-}
-
-/// Projects the active VFR traffic pattern circuit(s) for the 2D map canvas.
-///
-/// `instructor_selected` MUST be `None` for students so instructor-only leg highlights and
-/// maneuver cues are never exposed outside the instructor role.
-#[must_use]
-pub fn build_pattern_overlay(
-    airport: &Airport,
-    session_published: Option<&[TrafficPatternDefinition]>,
-    active_runway: Option<&str>,
-    instructor_selected: Option<&AircraftState>,
-) -> Vec<PatternCircuitOverlay> {
-    let published = effective_published(airport, session_published);
-    let runways = &airport.runway_catalog;
-    if !runways.has_any_tdz() {
-        return Vec::new();
-    }
-
-    // If the instructor has selected an aircraft already inside a traffic pattern, show its exact
-    // runway & direction with active-leg highlighting and any tactical maneuver cue.
-    if let Some(aircraft) = instructor_selected {
-        if let Some(pattern) = aircraft.physical.traffic_pattern.as_ref() {
-            if let Some(geometry) = TrafficPatternGeometry::resolve_from_catalog(
-                runways,
-                published,
-                &pattern.runway,
-                Some(pattern.direction),
-            ) {
-                return vec![project_circuit(airport, &geometry, Some((pattern, aircraft)))];
-            }
-        }
-    }
-
-    // Otherwise display the active/published aerodrome traffic pattern cleanly without overlapping
-    // reciprocal direction labels.
-    let target_runway = selected_display_runway(
-        runways,
-        published,
-        active_runway,
-        instructor_selected.map(|ac| &ac.physical),
-    );
-    let Some(runway) = target_runway else {
-        return Vec::new();
-    };
-    let Some(geometry) =
-        TrafficPatternGeometry::resolve_from_catalog(runways, published, &runway, None)
-    else {
-        return Vec::new();
-    };
-    vec![project_circuit(airport, &geometry, None)]
-}
-
-fn effective_published<'a>(
-    airport: &'a Airport,
-    session_published: Option<&'a [TrafficPatternDefinition]>,
-) -> &'a [TrafficPatternDefinition] {
-    session_published
-        .filter(|list| !list.is_empty())
-        .unwrap_or(&airport.traffic_patterns)
-}
-
-fn selected_display_runway(
-    runways: &RunwayCatalog,
-    published: &[TrafficPatternDefinition],
-    active_runway: Option<&str>,
-    instructor_physical: Option<&PhysicalAircraftState>,
-) -> Option<String> {
-    if let Some(physical) = instructor_physical {
-        if let Ok(grant) = rules::takeoff(physical, runways) {
-            if runways.tdz(grant.runway).is_some() {
-                return Some(grant.runway.to_string());
-            }
-        }
-    }
-
-    let resolvable_published: Vec<RunwayDesignator> = published
-        .iter()
-        .filter_map(|def| RunwayDesignator::parse(&def.runway))
-        .filter(|designator| runways.tdz(*designator).is_some())
-        .collect();
-
-    if let Some(active) = active_runway.and_then(RunwayDesignator::parse) {
-        if resolvable_published.contains(&active) {
-            return Some(active.to_string());
-        }
-        if let Some(matching_pub) = resolvable_published
-            .iter()
-            .copied()
-            .find(|candidate| candidate.same_axis(active))
-        {
-            return Some(matching_pub.to_string());
-        }
-        if runways.tdz(active).is_some() {
-            return Some(active.to_string());
-        }
-    }
-
-    if let Some(first_pub) = resolvable_published.first() {
-        return Some(first_pub.to_string());
-    }
-
-    runways
-        .runways()
-        .iter()
-        .find(|runway| runway.tdz.is_some())
-        .map(|runway| runway.designator.to_string())
-}
-
-fn project_circuit(
-    airport: &Airport,
-    geometry: &TrafficPatternGeometry,
-    active_aircraft: Option<(&TrafficPatternState, &AircraftState)>,
-) -> PatternCircuitOverlay {
-    let project = |(lat, lon): (f64, f64)| airport.project_geo(lat, lon);
-    let tdz = project((geometry.tdz_lat_deg, geometry.tdz_lon_deg));
-    let [upwind_turn, downwind_entry, base_turn, final_turn] =
-        geometry.circuit_corners().map(project);
-
-    let active_leg = active_aircraft
-        .filter(|(pat, _)| pat.joining_via.is_none() && !pat.overhead_joining)
-        .map(|(pat, _)| pat.leg);
-
-    let segments = [
-        PatternLegSegment {
-            leg: PatternLeg::Upwind,
-            start: tdz,
-            end: upwind_turn,
-            active: active_leg == Some(PatternLeg::Upwind),
-        },
-        PatternLegSegment {
-            leg: PatternLeg::Crosswind,
-            start: upwind_turn,
-            end: downwind_entry,
-            active: active_leg == Some(PatternLeg::Crosswind),
-        },
-        PatternLegSegment {
-            leg: PatternLeg::Downwind,
-            start: downwind_entry,
-            end: base_turn,
-            active: active_leg == Some(PatternLeg::Downwind),
-        },
-        PatternLegSegment {
-            leg: PatternLeg::BaseToFinal,
-            start: base_turn,
-            end: final_turn,
-            active: active_leg == Some(PatternLeg::BaseToFinal),
-        },
-    ];
-
-    let extension_cue = active_aircraft.and_then(|(pat, _)| match pat.maneuver {
-        PatternManeuver::ExtendedUpwind => Some(PatternExtensionCue {
-            start: upwind_turn,
-            end: project(geometry.from_local(geometry.upwind_turn_along_m + EXTENSION_CUE_M, 0.0)),
-        }),
-        PatternManeuver::ExtendedDownwind => Some(PatternExtensionCue {
-            start: base_turn,
-            end: project(geometry.from_local(
-                geometry.base_turn_along_m - EXTENSION_CUE_M,
-                geometry.downwind_offset_m,
-            )),
-        }),
-        PatternManeuver::Normal | PatternManeuver::OrbitLeft | PatternManeuver::OrbitRight => None,
-    });
-
-    let orbit_cue = active_aircraft.and_then(|(pat, aircraft)| {
-        let direction = match pat.maneuver {
-            PatternManeuver::OrbitLeft => PatternDirection::Left,
-            PatternManeuver::OrbitRight => PatternDirection::Right,
-            PatternManeuver::Normal
-            | PatternManeuver::ExtendedUpwind
-            | PatternManeuver::ExtendedDownwind => return None,
-        };
-        let performance = AircraftPerformance::for_model(aircraft.model());
-        let orbit_speed_kt = if pat.leg == PatternLeg::BaseToFinal {
-            performance.approach_kt
-        } else {
-            performance.circuit_kt
-        };
-        let radius_m = performance.turn_radius_m(orbit_speed_kt);
-        let physical = &aircraft.physical;
-        let pos = airport.project_geo(physical.lat_deg, physical.lon_deg);
-        let heading_rad = f64::from(physical.heading_deg).to_radians();
-        let (sin_h, cos_h) = heading_rad.sin_cos();
-        let sign = direction.sign();
-        // Perpendicular to heading in east/north metres.
-        let center = [
-            pos[0] + sign * cos_h * radius_m,
-            pos[1] - sign * sin_h * radius_m,
-        ];
-        Some(PatternOrbitCue {
-            center,
-            radius_m,
-            direction,
-        })
-    });
-
-    PatternCircuitOverlay {
-        segments,
-        final_start: final_turn,
-        final_end: tdz,
-        final_active: active_leg == Some(PatternLeg::BaseToFinal),
-        extension_cue,
-        orbit_cue,
-    }
 }
 
 /// Short leg token for compact headers and badges (`UPW`, `XWD`, `DWD`, `B-F`).
@@ -498,18 +295,207 @@ pub fn pattern_maneuver_eligibility(
     }
 }
 
+/// Computes feature-owned active traffic pattern offers shared by menu and panel (`D2`).
+#[must_use]
+pub(crate) fn active_offers(ctx: &OpsContext<'_>) -> Option<PatternActiveOffers> {
+    let physical = &ctx.aircraft.physical;
+    if physical.ground_state != GroundState::Flight {
+        return None;
+    }
+    let pattern = physical.traffic_pattern.as_ref()?;
+    let elig = pattern_maneuver_eligibility(physical, ctx.anchors);
+
+    let resume = resume_action_label(pattern.maneuver).map(|label| {
+        (
+            label,
+            ActionOffer {
+                action: AircraftAction::ResumePattern,
+                enabled: elig.can_resume,
+                reason: None,
+            },
+        )
+    });
+    let extend_upwind = elig
+        .can_extend_upwind
+        .then_some(ActionOffer::enabled(AircraftAction::ExtendUpwind));
+    let extend_downwind = elig
+        .can_extend_downwind
+        .then_some(ActionOffer::enabled(AircraftAction::ExtendDownwind));
+    let orbit_left = if elig.can_orbit_left {
+        ActionOffer::enabled(AircraftAction::OrbitPattern(PatternDirection::Left))
+    } else {
+        ActionOffer::disabled(
+            AircraftAction::OrbitPattern(PatternDirection::Left),
+            "Active",
+        )
+    };
+    let orbit_right = if elig.can_orbit_right {
+        ActionOffer::enabled(AircraftAction::OrbitPattern(PatternDirection::Right))
+    } else {
+        ActionOffer::disabled(
+            AircraftAction::OrbitPattern(PatternDirection::Right),
+            "Active",
+        )
+    };
+
+    let current_hdg = aviation_heading(f64::from(physical.heading_deg));
+    let mut departures =
+        Vec::with_capacity(1 + DEPART_COMPASS_HEADINGS.len() + ctx.vfr_points.len());
+    let depart_hdg = |heading_deg: u16| {
+        let dep = PatternDeparture::Heading {
+            heading_deg: f32::from(heading_deg),
+        };
+        ActionOffer {
+            enabled: rules::depart_pattern(physical, &dep).is_ok(),
+            action: AircraftAction::DepartPattern(dep),
+            reason: None,
+        }
+    };
+    departures.push(PatternDepartOffer {
+        kind: PatternDepartKind::CurrentHeading(current_hdg),
+        offer: depart_hdg(current_hdg),
+    });
+    for heading in DEPART_COMPASS_HEADINGS {
+        departures.push(PatternDepartOffer {
+            kind: PatternDepartKind::CompassHeading(heading),
+            offer: depart_hdg(heading),
+        });
+    }
+    for vfr in ctx.vfr_points {
+        let dep = PatternDeparture::ViaVfrPoint {
+            point_name: vfr.name.clone(),
+        };
+        departures.push(PatternDepartOffer {
+            kind: PatternDepartKind::VfrPoint(vfr.name.clone()),
+            offer: ActionOffer {
+                enabled: rules::depart_pattern(physical, &dep).is_ok(),
+                action: AircraftAction::DepartPattern(dep),
+                reason: None,
+            },
+        });
+    }
+
+    Some(PatternActiveOffers {
+        summary: pattern_state_summary(pattern),
+        leg: pattern.leg,
+        maneuver: pattern.maneuver,
+        resume,
+        extend_upwind,
+        extend_downwind,
+        orbit_left,
+        orbit_right,
+        departures,
+    })
+}
+
+/// Computes feature-owned pattern join offers shared by menu and panel (`D3`, `D4`, `D5`).
+#[must_use]
+pub(crate) fn join_offers(
+    ctx: &OpsContext<'_>,
+    draft: &PatternJoinDraft,
+) -> Option<PatternJoinOffers> {
+    let aircraft = ctx.aircraft;
+    if aircraft.physical.ground_state != GroundState::Flight
+        || aircraft.physical.traffic_pattern.is_some()
+        || !aircraft.can_fly_traffic_pattern()
+    {
+        return None;
+    }
+
+    let choices = available_pattern_runways(ctx.anchors, ctx.published_patterns);
+    let default_choice = preferred_pattern_runway(&choices, ctx.active_runway)?;
+    let selected_choice = draft
+        .runway
+        .as_deref()
+        .and_then(|rwy| choices.iter().find(|c| c.runway.eq_ignore_ascii_case(rwy)))
+        .unwrap_or(default_choice);
+    let selected_direction = draft.direction.unwrap_or(selected_choice.default_direction);
+    let selected_runway = selected_choice.runway.clone();
+    let via_leg = draft.via_leg.unwrap_or(PatternLeg::Downwind);
+
+    let runways = ctx.runway_catalog();
+    let geometry = TrafficPatternGeometry::resolve_from_catalog(
+        &runways,
+        ctx.published_patterns,
+        &selected_runway,
+        Some(selected_direction),
+    )?;
+
+    let mut dead_side_cue = None;
+    let direct_legs = DIRECT_JOIN_LEGS.map(|leg| {
+        let join = PatternJoinMode::Direct { leg };
+        let result = rules::join_pattern(aircraft, &join, &geometry);
+        let action = AircraftAction::JoinTrafficPattern {
+            runway: selected_runway.clone(),
+            direction: Some(selected_direction),
+            join,
+        };
+        let offer = match result {
+            Ok(()) => ActionOffer::enabled(action),
+            Err(Refusal::BaseToFinalDeadSide) => {
+                dead_side_cue = Some(DEAD_SIDE_BASE_TO_FINAL_CUE);
+                ActionOffer::disabled(action, DEAD_SIDE_BASE_TO_FINAL_CUE)
+            }
+            Err(_) => ActionOffer::disabled(action, "Unavailable"),
+        };
+        DirectJoinOffer { leg, offer }
+    });
+
+    let overhead_join = PatternJoinMode::Overhead;
+    let overhead = ActionOffer {
+        enabled: rules::join_pattern(aircraft, &overhead_join, &geometry).is_ok(),
+        action: AircraftAction::JoinTrafficPattern {
+            runway: selected_runway.clone(),
+            direction: Some(selected_direction),
+            join: overhead_join,
+        },
+        reason: None,
+    };
+
+    let vfr_joins = ctx
+        .vfr_points
+        .iter()
+        .map(|vfr| {
+            let join = PatternJoinMode::ViaVfrPoint {
+                point_name: vfr.name.clone(),
+                target_leg: via_leg,
+            };
+            let offer = ActionOffer {
+                enabled: rules::join_pattern(aircraft, &join, &geometry).is_ok(),
+                action: AircraftAction::JoinTrafficPattern {
+                    runway: selected_runway.clone(),
+                    direction: Some(selected_direction),
+                    join,
+                },
+                reason: None,
+            };
+            (vfr.name.clone(), offer)
+        })
+        .collect();
+
+    Some(PatternJoinOffers {
+        choices,
+        selected_runway,
+        selected_direction,
+        via_leg,
+        direct_legs,
+        overhead,
+        vfr_joins,
+        dead_side_cue,
+    })
+}
+
 /// Builds `TrainerCommand::TakeoffIntoPattern` when the aircraft is ready at a `TORA` anchor
 /// (or stopped after a stop-and-go) on a runway with a `TDZ` anchor.
 #[must_use]
 pub fn build_takeoff_into_pattern_command(
-    aircraft: &AircraftState,
-    anchors: &[Anchor],
+    ctx: &OpsContext<'_>,
     direction: Option<PatternDirection>,
 ) -> Option<TrainerCommand> {
-    let runways = RunwayCatalog::from_anchors(anchors.iter().map(|anchor| &anchor.ground));
-    rules::takeoff_into_pattern(aircraft, &runways).ok()?;
+    let runways = ctx.runway_catalog();
+    rules::takeoff_into_pattern(ctx.aircraft, &runways).ok()?;
     Some(TrainerCommand::TakeoffIntoPattern {
-        aircraft_id: aircraft.aircraft_id.clone(),
+        aircraft_id: ctx.aircraft.aircraft_id.clone(),
         direction,
     })
 }
@@ -518,17 +504,21 @@ pub fn build_takeoff_into_pattern_command(
 /// valid `TDZ` anchor, enforcing dead-side rejection for direct `BASE-TO-FINAL` joins.
 #[must_use]
 pub fn build_join_pattern_command(
-    aircraft: &AircraftState,
-    anchors: &[Anchor],
+    ctx: &OpsContext<'_>,
     runway: &str,
     direction: Option<PatternDirection>,
     join: PatternJoinMode,
 ) -> Option<TrainerCommand> {
-    let runways = RunwayCatalog::from_anchors(anchors.iter().map(|anchor| &anchor.ground));
-    let geometry = TrafficPatternGeometry::resolve_from_catalog(&runways, &[], runway, direction)?;
-    rules::join_pattern(aircraft, &join, &geometry).ok()?;
+    let runways = ctx.runway_catalog();
+    let geometry = TrafficPatternGeometry::resolve_from_catalog(
+        &runways,
+        ctx.published_patterns,
+        runway,
+        direction,
+    )?;
+    rules::join_pattern(ctx.aircraft, &join, &geometry).ok()?;
     Some(TrainerCommand::JoinTrafficPattern {
-        aircraft_id: aircraft.aircraft_id.clone(),
+        aircraft_id: ctx.aircraft.aircraft_id.clone(),
         runway: geometry.runway,
         direction,
         join,
@@ -604,15 +594,14 @@ pub fn build_depart_pattern_command(
 /// targeting the pattern runway's `TDZ` anchor.
 #[must_use]
 pub fn build_pattern_land_command(
-    aircraft: &AircraftState,
-    anchors: &[Anchor],
+    ctx: &OpsContext<'_>,
     option: LandingOption,
 ) -> Option<TrainerCommand> {
-    let pat = aircraft.physical.traffic_pattern.as_ref()?;
-    let tdz = find_tdz_anchor_for_runway(anchors, &pat.runway)?;
-    rules::land(&aircraft.physical, &tdz.ground).ok()?;
+    let pat = ctx.aircraft.physical.traffic_pattern.as_ref()?;
+    let tdz = find_tdz_anchor_for_runway(ctx.anchors, &pat.runway)?;
+    rules::land(&ctx.aircraft.physical, &tdz.ground).ok()?;
     Some(TrainerCommand::Land {
-        aircraft_id: aircraft.aircraft_id.clone(),
+        aircraft_id: ctx.aircraft.aircraft_id.clone(),
         anchor_id: tdz.ground.id.clone(),
         option,
     })
@@ -640,14 +629,21 @@ mod tests {
     use super::*;
     use crate::{
         core::{
-            context_menu::{context_menu_props_with_patterns, ContextMenuOutcome, MenuAction},
-            control_panel::{
-                command_for_action_in_session, control_panel_props_with_patterns,
-                ControlPanelAction, PatternControlBody,
+            instructor::{
+                action::AircraftAction,
+                context::OpsContext,
+                menu::{context_menu_props, ContextMenuOutcome, MenuAction},
+                panel::{control_panel_props, ControlPanelAction, PatternControlBody},
+                runway::{build_land_command, runway_eligibility},
             },
-            role::{ClientRole, InstructorInteraction, InstructorRoleState, StudentRoleState},
-            runway_ops::{build_land_command, runway_eligibility},
-            traffic::{build_render_items, NO_LANDING_CLEARANCE_SUFFIX},
+            map::{
+                pattern_overlay::build_pattern_overlay,
+                traffic::{build_render_items, NO_LANDING_CLEARANCE_SUFFIX},
+            },
+            role::{
+                ClientRole, InstructorInteraction, InstructorRoleState, OpenMenu, PatternJoinDraft,
+                StudentRoleState,
+            },
             visibility::AircraftVisibilityPolicy,
         },
         sector::{Airport, Anchor},
@@ -792,17 +788,15 @@ mod tests {
     fn command_builders_enforce_pattern_leg_and_base_to_final_landing_gates() {
         let anchors = ukbb_anchors();
 
-        // TakeoffIntoPattern from TORA with matching TDZ.
         let at_tora = test_aircraft(GroundState::DepReady, MovementMode::Holding, TORA_36L, None);
         assert!(matches!(
-            build_takeoff_into_pattern_command(&at_tora, &anchors, None),
+            build_takeoff_into_pattern_command(&OpsContext::new(&at_tora, &anchors), None),
             Some(TrainerCommand::TakeoffIntoPattern {
                 direction: None,
                 ..
             })
         ));
 
-        // JoinTrafficPattern (direct, overhead, via VFR point).
         let airborne = test_aircraft(
             GroundState::Flight,
             MovementMode::Airborne,
@@ -811,8 +805,7 @@ mod tests {
         );
         assert!(matches!(
             build_join_pattern_command(
-                &airborne,
-                &anchors,
+                &OpsContext::new(&airborne, &anchors),
                 "36l",
                 Some(PatternDirection::Left),
                 PatternJoinMode::ViaVfrPoint {
@@ -823,15 +816,13 @@ mod tests {
             Some(TrainerCommand::JoinTrafficPattern { runway, .. }) if runway == "36L"
         ));
         assert!(build_join_pattern_command(
-            &at_tora,
-            &anchors,
+            &OpsContext::new(&at_tora, &anchors),
             "36L",
             None,
             PatternJoinMode::Overhead
         )
         .is_none());
 
-        // UPWIND: extend upwind allowed, extend downwind blocked, orbits allowed, landing blocked.
         let upwind = test_aircraft(
             GroundState::Flight,
             MovementMode::Airborne,
@@ -842,11 +833,14 @@ mod tests {
         assert!(build_extend_downwind_command(&upwind).is_none());
         assert!(build_orbit_pattern_command(&upwind, PatternDirection::Left).is_some());
         assert!(build_resume_pattern_command(&upwind).is_none());
-        assert!(build_pattern_land_command(&upwind, &anchors, LandingOption::FullStop).is_none());
+        assert!(build_pattern_land_command(
+            &OpsContext::new(&upwind, &anchors),
+            LandingOption::FullStop
+        )
+        .is_none());
         assert!(build_land_command(&upwind, &anchors[1], LandingOption::FullStop).is_none());
         assert!(runway_eligibility(&upwind.physical, &anchors).pattern_landing_blocked);
 
-        // DOWNWIND: extend downwind allowed, extend upwind blocked, landing still blocked.
         let downwind = test_aircraft(
             GroundState::Flight,
             MovementMode::Airborne,
@@ -855,11 +849,12 @@ mod tests {
         );
         assert!(build_extend_upwind_command(&downwind).is_none());
         assert!(build_extend_downwind_command(&downwind).is_some());
-        assert!(
-            build_pattern_land_command(&downwind, &anchors, LandingOption::TouchAndGo).is_none()
-        );
+        assert!(build_pattern_land_command(
+            &OpsContext::new(&downwind, &anchors),
+            LandingOption::TouchAndGo
+        )
+        .is_none());
 
-        // Orbiting on DOWNWIND enables ResumePattern and prevents duplicate same-side orbit.
         let orbiting = test_aircraft(
             GroundState::Flight,
             MovementMode::Airborne,
@@ -885,7 +880,6 @@ mod tests {
             Some("Turn Xwind")
         );
 
-        // BASE-TO-FINAL unlocks all four landing options directly on RWY-36L-TDZ and rejects wrong runway.
         let base_final = test_aircraft(
             GroundState::Flight,
             MovementMode::Airborne,
@@ -898,7 +892,10 @@ mod tests {
         assert!(runway_eligibility(&base_final.physical, &anchors).can_land);
         assert!(runway_eligibility(&base_final.physical, &anchors).can_go_around);
         assert!(matches!(
-            build_pattern_land_command(&base_final, &anchors, LandingOption::TouchAndGo),
+            build_pattern_land_command(
+                &OpsContext::new(&base_final, &anchors),
+                LandingOption::TouchAndGo
+            ),
             Some(TrainerCommand::Land {
                 anchor_id,
                 option: LandingOption::TouchAndGo,
@@ -924,23 +921,20 @@ mod tests {
     fn circuit_overlay_projects_active_leg_and_cues_only_for_instructors() {
         let (_dir, airport) = test_airport();
 
-        // Neutral chart for students (instructor_selected = None) follows active runway axis.
         let student_overlays = build_pattern_overlay(&airport, None, Some("36R"), None);
         assert_eq!(student_overlays.len(), 1);
         let chart = &student_overlays[0];
-        let tdz_36l = find_tdz_anchor_for_runway(airport.anchors.as_deref().unwrap(), "36L")
-            .unwrap();
+        let tdz_36l =
+            find_tdz_anchor_for_runway(airport.anchors.as_deref().unwrap(), "36L").unwrap();
         let expected_tdz = airport.project_geo(tdz_36l.ground.lat_deg, tdz_36l.ground.lon_deg);
         assert!((chart.final_end[0] - expected_tdz[0]).abs() < 1.0);
         assert!((chart.final_end[1] - expected_tdz[1]).abs() < 1.0);
-        // Left-hand circuit for north-pointing runway 36L places downwind west of TDZ.
         assert!(chart.segments[2].start[0] < chart.final_end[0]);
         assert!(chart.segments.iter().all(|seg| !seg.active));
         assert!(!chart.final_active);
         assert!(chart.extension_cue.is_none());
         assert!(chart.orbit_cue.is_none());
 
-        // Instructor selecting an aircraft on extended downwind gets active leg + extension cue.
         let ext_dw = test_aircraft(
             GroundState::Flight,
             MovementMode::Airborne,
@@ -959,7 +953,6 @@ mod tests {
         assert!(active.extension_cue.is_some());
         assert!(active.orbit_cue.is_none());
 
-        // Instructor selecting an aircraft orbiting on BASE-TO-FINAL gets Base+Final highlight + orbit cue.
         let orbit_bf = test_aircraft(
             GroundState::Flight,
             MovementMode::Airborne,
@@ -984,54 +977,46 @@ mod tests {
         let anchors = ukbb_anchors();
         let published = ukbb_published();
         let vfr_points = ukbb_vfr_points();
-        let ctx = PatternContext {
-            published: &published,
-            vfr_points: &vfr_points,
-            active_runway: Some("36R"),
-        };
         let map = Bounds::new(point(px(0.0), px(0.0)), size(px(1200.0), px(800.0)));
 
-        // Instructor context menu at TORA offers both Takeoff and Takeoff & Pattern.
         let at_tora = test_aircraft(GroundState::DepReady, MovementMode::Holding, TORA_36L, None);
+        let tora_ctx = OpsContext {
+            published_patterns: &published,
+            vfr_points: &vfr_points,
+            active_runway: Some("36R"),
+            in_session: true,
+            ..OpsContext::new(&at_tora, &anchors)
+        };
         let mut interaction = InstructorInteraction {
             selected_aircraft: Some(at_tora.aircraft_id.clone()),
-            menu_anchor: Some(point(px(200.0), px(200.0))),
+            menu: Some(OpenMenu::new(point(px(200.0), px(200.0)))),
             ..Default::default()
         };
-        let tora_menu = context_menu_props_with_patterns(
-            &interaction,
-            &at_tora,
-            &anchors,
-            ctx,
-            true,
-            &[],
-            &[],
-            atc_shared::session::DEFAULT_TRANSITION_ALTITUDE_FT,
-            map,
-        )
-        .unwrap();
+        let tora_menu = context_menu_props(&interaction, &tora_ctx, map).unwrap();
+        let expected_action =
+            MenuAction::Run(AircraftAction::TakeoffIntoPattern { direction: None });
         assert!(tora_menu
             .rows
             .iter()
-            .any(|row| row.action == Some(MenuAction::TakeoffIntoPattern { direction: None })));
+            .any(|row| row.action.as_ref() == Some(&expected_action)));
         assert!(matches!(
-            interaction.choose_menu_action(
-                MenuAction::TakeoffIntoPattern { direction: None },
-                Some(&at_tora),
-                &anchors,
-                true,
-                &[],
-            ),
+            interaction.choose_menu_action(expected_action, Some(&tora_ctx)),
             ContextMenuOutcome::DispatchCommand(TrainerCommand::TakeoffIntoPattern { .. })
         ));
 
-        // Instructor control panel on DOWNWIND disables landing and shows Extend Downwind + Orbits.
         let downwind = test_aircraft(
             GroundState::Flight,
             MovementMode::Airborne,
             (50.33, 30.85),
             Some(pattern_state(PatternLeg::Downwind, PatternManeuver::Normal)),
         );
+        let dw_ctx = OpsContext {
+            published_patterns: &published,
+            vfr_points: &vfr_points,
+            active_runway: Some("36R"),
+            in_session: true,
+            ..OpsContext::new(&downwind, &anchors)
+        };
         let instructor_role = ClientRole::Instructor(Box::new(InstructorRoleState {
             interaction: InstructorInteraction {
                 selected_aircraft: Some(downwind.aircraft_id.clone()),
@@ -1039,17 +1024,7 @@ mod tests {
             },
             ..Default::default()
         }));
-        let panel = control_panel_props_with_patterns(
-            &instructor_role,
-            Some(&downwind),
-            &anchors,
-            ctx,
-            map,
-            true,
-            &[],
-            atc_shared::session::DEFAULT_TRANSITION_ALTITUDE_FT,
-        )
-        .unwrap();
+        let panel = control_panel_props(&instructor_role, Some(&dw_ctx), map).unwrap();
         let runway = panel.runway.unwrap();
         assert!(runway.buttons.iter().all(|btn| !btn.enabled));
         assert_eq!(runway.cue, Some("Land on BASE-TO-FINAL only"));
@@ -1059,18 +1034,12 @@ mod tests {
         };
         assert!(maneuvers
             .iter()
-            .any(|btn| btn.action == ControlPanelAction::ExtendDownwind));
+            .any(|btn| btn.action == ControlPanelAction::Run(AircraftAction::ExtendDownwind)));
         assert!(matches!(
-            command_for_action_in_session(
-                &downwind,
-                ControlPanelAction::ExtendDownwind,
-                &anchors,
-                &[]
-            ),
+            AircraftAction::ExtendDownwind.command(&dw_ctx),
             Some(TrainerCommand::ExtendDownwind { .. })
         ));
 
-        // Student role never receives the instructor control panel.
         let student_role = ClientRole::Student(StudentRoleState::Admitted {
             address: "127.0.0.1:4000".into(),
             admission: Box::new(JoinStudentResponse {
@@ -1084,17 +1053,7 @@ mod tests {
             }),
             interaction: Box::default(),
         });
-        assert!(control_panel_props_with_patterns(
-            &student_role,
-            Some(&downwind),
-            &anchors,
-            ctx,
-            map,
-            true,
-            &[],
-            atc_shared::session::DEFAULT_TRANSITION_ALTITUDE_FT,
-        )
-        .is_none());
+        assert!(control_panel_props(&student_role, Some(&dw_ctx), map).is_none());
     }
 
     #[test]
@@ -1110,35 +1069,28 @@ mod tests {
                 altitude_ft: None,
             })
             .collect();
-        let ctx = PatternContext {
-            published: &published,
-            vfr_points: &vfr_points,
-            active_runway: Some(RUNWAY),
-        };
         let map = Bounds::new(point(px(0.0), px(0.0)), size(px(1200.0), px(800.0)));
         let panel = |aircraft: &AircraftState, via_leg: Option<PatternLeg>| {
             let role = ClientRole::Instructor(Box::new(InstructorRoleState {
                 interaction: InstructorInteraction {
                     selected_aircraft: Some(aircraft.aircraft_id.clone()),
-                    pattern_via_leg: via_leg,
+                    pattern_join: PatternJoinDraft {
+                        via_leg,
+                        ..Default::default()
+                    },
                     ..Default::default()
                 },
                 ..Default::default()
             }));
-            control_panel_props_with_patterns(
-                &role,
-                Some(aircraft),
-                &anchors,
-                ctx,
-                map,
-                false,
-                &[],
-                atc_shared::session::DEFAULT_TRANSITION_ALTITUDE_FT,
-            )
-            .unwrap()
+            let ctx = OpsContext {
+                published_patterns: &published,
+                vfr_points: &vfr_points,
+                active_runway: Some(RUNWAY),
+                ..OpsContext::new(aircraft, &anchors)
+            };
+            control_panel_props(&role, Some(&ctx), map).unwrap()
         };
 
-        // East of 36L, opposite the left-hand circuit.
         let dead_side = test_aircraft(
             GroundState::Flight,
             MovementMode::Airborne,
@@ -1166,16 +1118,15 @@ mod tests {
         assert_eq!(vfr_buttons.len(), 7);
         assert!(matches!(
             &vfr_buttons[6].action,
-            ControlPanelAction::JoinTrafficPattern {
+            ControlPanelAction::Run(AircraftAction::JoinTrafficPattern {
                 join: PatternJoinMode::ViaVfrPoint {
                     target_leg: PatternLeg::Crosswind,
                     ..
                 },
                 ..
-            }
+            })
         ));
 
-        // Jets and IFR flights get no pattern joins.
         let mut jet = dead_side.clone();
         jet.aircraft_type = "B738".into();
         jet.wake_turbulence = WakeTurbulenceCategory::Medium;
@@ -1184,8 +1135,7 @@ mod tests {
         for aircraft in [&jet, &ifr] {
             assert!(panel(aircraft, None).traffic_pattern.is_none());
             assert!(build_join_pattern_command(
-                aircraft,
-                &anchors,
+                &OpsContext::new(aircraft, &anchors),
                 RUNWAY,
                 None,
                 PatternJoinMode::Overhead
@@ -1193,7 +1143,6 @@ mod tests {
             .is_none());
         }
 
-        // Base-to-final without a clearance: cue in the panel, AGL height, chosen departures.
         let base = test_aircraft(
             GroundState::Flight,
             MovementMode::Airborne,
@@ -1216,8 +1165,14 @@ mod tests {
             panic!("expected active pattern body");
         };
         for wanted in [
-            ControlPanelAction::DepartPatternHeading(270),
-            ControlPanelAction::DepartPatternVfr("P6".into()),
+            ControlPanelAction::Run(AircraftAction::DepartPattern(PatternDeparture::Heading {
+                heading_deg: 270.0,
+            })),
+            ControlPanelAction::Run(AircraftAction::DepartPattern(
+                PatternDeparture::ViaVfrPoint {
+                    point_name: "P6".into(),
+                },
+            )),
         ] {
             assert!(
                 depart_buttons.iter().any(|b| b.action == wanted),
@@ -1225,7 +1180,6 @@ mod tests {
             );
         }
 
-        // The map label warns the instructor only.
         let (_dir, airport) = test_airport();
         let traffic = [base];
         for (visibility, warned) in [
@@ -1251,7 +1205,6 @@ mod tests {
     #[test]
     fn build_join_pattern_command_rejects_dead_side_base_to_final() {
         let anchors = ukbb_anchors();
-        // East of 36L left-hand circuit is the dead side.
         let dead_side = test_aircraft(
             GroundState::Flight,
             MovementMode::Airborne,
@@ -1259,8 +1212,7 @@ mod tests {
             None,
         );
         assert!(build_join_pattern_command(
-            &dead_side,
-            &anchors,
+            &OpsContext::new(&dead_side, &anchors),
             "36L",
             Some(PatternDirection::Left),
             PatternJoinMode::Direct {
@@ -1269,8 +1221,7 @@ mod tests {
         )
         .is_none());
         assert!(build_join_pattern_command(
-            &dead_side,
-            &anchors,
+            &OpsContext::new(&dead_side, &anchors),
             "36L",
             Some(PatternDirection::Left),
             PatternJoinMode::Direct {

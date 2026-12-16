@@ -2,14 +2,23 @@ use atc_shared::{
     aircraft::{
         AircraftState, LandingOption, MovementMode, PhysicalAircraftState, RunwayClearance,
     },
+    pattern::PatternDirection,
     protocol::TrainerCommand,
     rules::{self, Refusal},
     runway::RunwayCatalog,
+    GroundState,
 };
 
-use crate::sector::Anchor;
+use crate::{
+    core::role::{InstructorInteraction, InteractionMode},
+    sector::Anchor,
+};
 
-use super::role::{InstructorInteraction, InteractionMode};
+use super::{
+    action::{ActionOffer, AircraftAction},
+    context::OpsContext,
+    pattern::published_direction_for,
+};
 
 /// All four `TDZ`-gated landing options in display order.
 pub const LANDING_OPTIONS: [LandingOption; 4] = [
@@ -37,6 +46,35 @@ pub struct RunwayEligibility {
     pub pattern_landing_blocked: bool,
     /// True when the aircraft is airborne on an active landing clearance or pattern `BASE-TO-FINAL`.
     pub can_go_around: bool,
+}
+
+/// Takeoff offers for a stationary aircraft ready on a `TORA` anchor or post-stop-and-go.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct TakeoffOffers {
+    pub runway: String,
+    pub post_stop_and_go: bool,
+    pub takeoff: ActionOffer,
+    pub takeoff_into_pattern: Option<(PatternDirection, ActionOffer)>,
+}
+
+/// Unified airborne landing offers shared by the instructor menu and control panel.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct LandingOffers {
+    pub in_pattern_runway: Option<String>,
+    pub can_land: bool,
+    pub awaits_landing_clearance: bool,
+    pub reason: Option<&'static str>,
+    pub options: [LandingOption; 4],
+}
+
+/// Feature-owned Tower runway offers shared by the instructor context menu and control panel.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct RunwayOffers {
+    pub takeoff: Option<TakeoffOffers>,
+    pub reject_takeoff: Option<ActionOffer>,
+    pub landing: Option<LandingOffers>,
+    pub go_around: Option<ActionOffer>,
+    pub landing_roll: bool,
 }
 
 /// Evaluates instructor Tower runway command eligibility for `physical` at `anchors`.
@@ -67,6 +105,78 @@ pub fn runway_eligibility(
         can_land,
         pattern_landing_blocked,
         can_go_around,
+    }
+}
+
+/// Single shared eligibility rule for entering interactive `TDZ` landing-pick mode (resolves `D8`).
+#[must_use]
+pub(crate) fn can_pick_landing(physical: &PhysicalAircraftState, anchors: &[Anchor]) -> bool {
+    physical.traffic_pattern.is_none() && runway_eligibility(physical, anchors).can_land
+}
+
+/// Computes feature-owned runway offers for `ctx`, unifying menu and panel rules (`D7`, `D8`).
+#[must_use]
+pub(crate) fn offers(ctx: &OpsContext<'_>) -> RunwayOffers {
+    let aircraft = ctx.aircraft;
+    let physical = &aircraft.physical;
+    let elig = runway_eligibility(physical, ctx.anchors);
+
+    let takeoff = elig.takeoff_runway.map(|runway| {
+        let takeoff_into_pattern =
+            (elig.can_takeoff_into_pattern && aircraft.can_fly_traffic_pattern()).then(|| {
+                let dir = published_direction_for(ctx.published_patterns, &runway);
+                (
+                    dir,
+                    ActionOffer::enabled(AircraftAction::TakeoffIntoPattern { direction: None }),
+                )
+            });
+        TakeoffOffers {
+            runway,
+            post_stop_and_go: elig.post_stop_and_go,
+            takeoff: ActionOffer::enabled(AircraftAction::Takeoff),
+            takeoff_into_pattern,
+        }
+    });
+
+    let reject_takeoff = elig
+        .can_reject_takeoff
+        .then_some(ActionOffer::enabled(AircraftAction::RejectTakeoff));
+
+    let landing = (physical.ground_state == GroundState::Flight).then(|| {
+        let in_pattern_runway = physical
+            .traffic_pattern
+            .as_ref()
+            .map(|pat| pat.runway.clone());
+        let reason = if elig.pattern_landing_blocked {
+            Some("Land on BASE-TO-FINAL only")
+        } else if !elig.can_land {
+            if in_pattern_runway.is_some() {
+                Some("No TDZ anchor for pattern runway")
+            } else {
+                Some("No TDZ anchors for this airport")
+            }
+        } else {
+            None
+        };
+        LandingOffers {
+            in_pattern_runway,
+            can_land: elig.can_land,
+            awaits_landing_clearance: physical.awaits_landing_clearance(),
+            reason,
+            options: LANDING_OPTIONS,
+        }
+    });
+
+    let go_around = elig
+        .can_go_around
+        .then_some(ActionOffer::enabled(AircraftAction::GoAround));
+
+    RunwayOffers {
+        takeoff,
+        reject_takeoff,
+        landing,
+        go_around,
+        landing_roll: physical.movement_mode == MovementMode::LandingRoll,
     }
 }
 
@@ -131,29 +241,26 @@ pub fn active_clearance_summary(clearance: &RunwayClearance, mode: MovementMode)
     }
 }
 
-/// Builds `TrainerCommand::Takeoff` only when `aircraft` is eligible at a `TORA` anchor or
+/// Builds `TrainerCommand::Takeoff` only when `ctx.aircraft` is eligible at a `TORA` anchor or
 /// stopped on the runway after a stop-and-go.
 #[must_use]
-pub fn build_takeoff_command(
-    aircraft: &AircraftState,
-    anchors: &[Anchor],
-) -> Option<TrainerCommand> {
-    let runways = RunwayCatalog::from_anchors(anchors.iter().map(|anchor| &anchor.ground));
-    rules::takeoff(&aircraft.physical, &runways)
+pub fn build_takeoff_command(ctx: &OpsContext<'_>) -> Option<TrainerCommand> {
+    let runways = ctx.runway_catalog();
+    rules::takeoff(&ctx.aircraft.physical, &runways)
         .ok()
         .map(|_| TrainerCommand::Takeoff {
-            aircraft_id: aircraft.aircraft_id.clone(),
+            aircraft_id: ctx.aircraft.aircraft_id.clone(),
         })
 }
 
 /// Builds `TrainerCommand::TriggerRejectedTakeoff` only during line-up or takeoff roll.
 #[must_use]
 pub fn build_reject_takeoff_command(aircraft: &AircraftState) -> Option<TrainerCommand> {
-    rules::reject_takeoff(&aircraft.physical)
-        .is_ok()
-        .then(|| TrainerCommand::TriggerRejectedTakeoff {
+    rules::reject_takeoff(&aircraft.physical).is_ok().then(|| {
+        TrainerCommand::TriggerRejectedTakeoff {
             aircraft_id: aircraft.aircraft_id.clone(),
-        })
+        }
+    })
 }
 
 /// Builds `TrainerCommand::Land` only for an airborne aircraft targeting a valid `TDZ` anchor.
@@ -226,7 +333,7 @@ impl InstructorInteraction {
             self.mode = InteractionMode::Idle;
             return true;
         }
-        if !runway_eligibility(&aircraft.physical, anchors).can_land {
+        if !can_pick_landing(&aircraft.physical, anchors) {
             return false;
         }
         self.dismiss_menu();
@@ -259,6 +366,7 @@ mod tests {
             WakeTurbulenceCategory,
         },
         ids::AircraftId,
+        pattern::{PatternDirection, PatternLeg, PatternManeuver, TrafficPatternState},
         protocol::TrainerCommand,
         AnchorCapability, AnchorSpeedClass, GroundAnchorId, GroundState,
     };
@@ -268,7 +376,10 @@ mod tests {
         build_takeoff_command, runway_eligibility, LANDING_OPTIONS,
     };
     use crate::{
-        core::role::{InstructorInteraction, InteractionMode},
+        core::{
+            instructor::context::OpsContext,
+            role::{InstructorInteraction, InteractionMode},
+        },
         sector::Anchor,
     };
 
@@ -353,7 +464,6 @@ mod tests {
     fn takeoff_requires_tora_anchor_or_stopped_stop_and_go() {
         let anchors = catalog();
 
-        // Holding at a non-TORA taxi anchor cannot take off.
         let at_hold = aircraft(
             GroundState::TaxiOut,
             MovementMode::Holding,
@@ -362,26 +472,23 @@ mod tests {
         assert!(runway_eligibility(&at_hold.physical, &anchors)
             .takeoff_runway
             .is_none());
-        assert!(build_takeoff_command(&at_hold, &anchors).is_none());
+        assert!(build_takeoff_command(&OpsContext::new(&at_hold, &anchors)).is_none());
 
-        // Stationary at RWY-36R-TORA in TaxiOut or DepReady can take off.
         for state in [GroundState::TaxiOut, GroundState::DepReady] {
             let at_tora = aircraft(state, MovementMode::Holding, TORA_36R);
             let elig = runway_eligibility(&at_tora.physical, &anchors);
             assert_eq!(elig.takeoff_runway.as_deref(), Some("36R"));
             assert!(!elig.post_stop_and_go);
             assert!(matches!(
-                build_takeoff_command(&at_tora, &anchors),
+                build_takeoff_command(&OpsContext::new(&at_tora, &anchors)),
                 Some(TrainerCommand::Takeoff { aircraft_id }) if aircraft_id == at_tora.aircraft_id
             ));
         }
 
-        // Still moving onto TORA cannot take off.
         let mut rolling = aircraft(GroundState::TaxiOut, MovementMode::Taxiing, TORA_36R);
         rolling.physical.ground_speed_kt = 8.0;
-        assert!(build_takeoff_command(&rolling, &anchors).is_none());
+        assert!(build_takeoff_command(&OpsContext::new(&rolling, &anchors)).is_none());
 
-        // Stopped mid-runway (far from TORA) after StopAndGo can take off.
         let mut post_sng = aircraft(
             GroundState::DepReady,
             MovementMode::Holding,
@@ -394,12 +501,11 @@ mod tests {
         let elig = runway_eligibility(&post_sng.physical, &anchors);
         assert_eq!(elig.takeoff_runway.as_deref(), Some("36R"));
         assert!(elig.post_stop_and_go);
-        assert!(build_takeoff_command(&post_sng, &anchors).is_some());
+        assert!(build_takeoff_command(&OpsContext::new(&post_sng, &anchors)).is_some());
 
-        // Still decelerating during StopAndGo landing roll cannot take off yet.
         post_sng.physical.movement_mode = MovementMode::LandingRoll;
         post_sng.physical.ground_speed_kt = 45.0;
-        assert!(build_takeoff_command(&post_sng, &anchors).is_none());
+        assert!(build_takeoff_command(&OpsContext::new(&post_sng, &anchors)).is_none());
     }
 
     #[test]
@@ -430,7 +536,6 @@ mod tests {
             ));
         }
 
-        // Ground aircraft cannot land at TDZ.
         let grounded = aircraft(GroundState::Arrived, MovementMode::Holding, TDZ_36R);
         assert!(build_land_command(&grounded, tdz, LandingOption::FullStop).is_none());
     }
@@ -467,13 +572,29 @@ mod tests {
     }
 
     #[test]
-    fn landing_pick_state_machine_rejects_non_tdz_and_dispatches_on_tdz() {
+    fn landing_pick_state_machine_rejects_non_tdz_and_pattern_aircraft() {
         let anchors = catalog();
         let airborne = aircraft(GroundState::Flight, MovementMode::Airborne, (50.25, 30.91));
         let mut interaction = InstructorInteraction {
             selected_aircraft: Some(airborne.aircraft_id.clone()),
             ..Default::default()
         };
+
+        // Pattern aircraft cannot enter interactive TDZ pick (they use direct PatternLand).
+        let mut in_pattern = airborne.clone();
+        in_pattern.physical.traffic_pattern = Some(TrafficPatternState {
+            runway: "36R".into(),
+            direction: PatternDirection::Left,
+            leg: PatternLeg::BaseToFinal,
+            maneuver: PatternManeuver::Normal,
+            joining_via: None,
+            overhead_joining: false,
+        });
+        assert!(!interaction.toggle_landing_pick(
+            Some(&in_pattern),
+            &anchors,
+            LandingOption::FullStop
+        ));
 
         assert!(interaction.toggle_landing_pick(
             Some(&airborne),
@@ -487,13 +608,11 @@ mod tests {
             }
         );
 
-        // Clicking a TORA anchor does not dispatch landing and keeps mode until cancelled.
         assert!(interaction
             .pick_landing_target(Some(&airborne), &anchors[1])
             .is_none());
         assert!(interaction.picking_landing());
 
-        // Clicking a TDZ anchor dispatches and returns to Idle.
         let command = interaction
             .pick_landing_target(Some(&airborne), &anchors[2])
             .expect("TDZ click dispatches Land");

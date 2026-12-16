@@ -8,12 +8,12 @@ use gpui::{
 
 use crate::{
     core::{
+        instructor::transfer::control_accent_rgb,
         lists::{
-            flight_rule_code, ArrivalListProps, ArrivalRow, CellEditorBodyProps, CellEditorProps,
-            DepartureListProps, DepartureRow, EditableListCell, ListFilter, SidMatch,
-            TrafficListKind, TrafficListsOverlayProps,
+            flight_rule_code, ArrivalListProps, ArrivalRow, DepartureListProps, DepartureRow,
+            ListFilter, SidMatch, TrafficListKind, TrafficListsOverlayProps,
         },
-        transfers::control_accent_rgb,
+        student::marks::{CellEditorBodyProps, CellEditorProps, EditableListCell},
     },
     ui::{
         text_input::TextInput,

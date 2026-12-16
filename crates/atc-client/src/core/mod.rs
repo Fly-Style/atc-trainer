@@ -1,25 +1,14 @@
-pub mod airspace;
-pub mod approach_gate;
-pub mod anchors;
-pub mod camera;
-pub mod lists;
-pub mod session;
-pub mod silhouettes;
-pub mod traffic;
-pub mod visibility;
-pub use session::{ws_base_from_http, CachedSession};
-pub mod context_menu;
-pub mod control_panel;
 pub mod flight_plan;
-pub mod pattern_ops;
-pub mod pushback;
+pub mod instructor;
+pub mod lists;
+pub mod map;
+pub mod menu;
 pub mod role;
-pub mod route;
-pub mod runway_ops;
-pub mod runways;
-pub mod student_menu;
-pub mod transfers;
-pub mod vectoring;
+pub mod session;
+pub mod student;
+pub mod visibility;
 pub mod workspace;
+
+pub use session::{ws_base_from_http, CachedSession};
 
 pub(crate) mod view_model;

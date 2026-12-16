@@ -4,10 +4,15 @@ use atc_shared::{
     aircraft::{AircraftState, LabelControlState, PendingTransfer, StudentAircraftState},
     ids::{AircraftId, AtcCallsign},
     protocol::TrainerCommand,
-    role::StudentPositionType,
+    rules,
     session::{fallback_atc_positions, AtcPosition},
 };
 use gpui::{px, Pixels, SharedString};
+
+use super::{
+    action::{ActionOffer, AircraftAction},
+    context::OpsContext,
+};
 
 /// Width of the instructor `EMULATED [ATC]` top-bar popover.
 pub const ATC_NEIGHBORS_WIDTH: Pixels = px(260.0);
@@ -23,6 +28,94 @@ pub enum ControlVisualState {
     PendingInbound,
     PendingOutbound,
     Transferred,
+}
+
+/// Feature-owned instructor transfer offers shared by the context menu and control panel.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum TransferOffers {
+    Outbound {
+        to_position: AtcCallsign,
+        accept: ActionOffer,
+        reject: ActionOffer,
+    },
+    Inbound {
+        from_position: AtcCallsign,
+        cancel: ActionOffer,
+    },
+    Initiate {
+        neighbors: Vec<AtcCallsign>,
+    },
+}
+
+/// Computes feature-owned transfer offers for `ctx`, or `None` outside a session or when no
+/// transfer action applies.
+#[must_use]
+pub(crate) fn offers(ctx: &OpsContext<'_>) -> Option<TransferOffers> {
+    if !ctx.in_session {
+        return None;
+    }
+    let student = &ctx.aircraft.student;
+    match &student.pending_transfer {
+        Some(PendingTransfer::Outbound { to_position }) => Some(TransferOffers::Outbound {
+            to_position: to_position.clone(),
+            accept: ActionOffer::enabled(AircraftAction::AcceptOutboundTransfer),
+            reject: ActionOffer::enabled(AircraftAction::RejectOutboundTransfer),
+        }),
+        Some(PendingTransfer::Inbound { from_position }) => Some(TransferOffers::Inbound {
+            from_position: from_position.clone(),
+            cancel: ActionOffer::enabled(AircraftAction::CancelInboundTransfer),
+        }),
+        None if rules::initiate_inbound_transfer(student).is_ok() => {
+            Some(TransferOffers::Initiate {
+                neighbors: ctx.emulated_neighbors.to_vec(),
+            })
+        }
+        None => None,
+    }
+}
+
+/// Single authoritative transfer command builder used by the menu, panel, and `TRANSFERS` HUD.
+#[must_use]
+pub(crate) fn build_command(
+    ctx: &OpsContext<'_>,
+    action: &AircraftAction,
+) -> Option<TrainerCommand> {
+    if !ctx.in_session {
+        return None;
+    }
+    let aircraft = ctx.aircraft;
+    let aircraft_id = aircraft.aircraft_id.clone();
+    match action {
+        AircraftAction::AcceptOutboundTransfer
+            if rules::require_pending_outbound(&aircraft.student).is_ok() =>
+        {
+            Some(TrainerCommand::AcceptOutboundTransfer { aircraft_id })
+        }
+        AircraftAction::RejectOutboundTransfer
+            if rules::require_pending_outbound(&aircraft.student).is_ok() =>
+        {
+            Some(TrainerCommand::RejectOutboundTransfer { aircraft_id })
+        }
+        AircraftAction::CancelInboundTransfer
+            if rules::require_pending_inbound(&aircraft.student).is_ok() =>
+        {
+            Some(TrainerCommand::CancelInboundTransfer { aircraft_id })
+        }
+        AircraftAction::InitiateInboundTransfer(from_position)
+            if rules::initiate_inbound_transfer(&aircraft.student).is_ok() =>
+        {
+            let canonical = ctx.emulated_neighbors.iter().find(|neighbor| {
+                neighbor
+                    .as_str()
+                    .eq_ignore_ascii_case(from_position.as_str())
+            })?;
+            Some(TrainerCommand::InitiateInboundTransfer {
+                aircraft_id,
+                from_position: canonical.clone(),
+            })
+        }
+        _ => None,
+    }
 }
 
 /// Derives the visual control/transfer state for an aircraft from its student state.
@@ -156,136 +249,6 @@ pub fn effective_atc_positions<'a>(
     Cow::Owned(airport_icao.map(fallback_atc_positions).unwrap_or_default())
 }
 
-/// A single station row on the 2-step Student Position Login screen.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PositionLoginOption {
-    pub callsign: AtcCallsign,
-    pub frequency_mhz: SharedString,
-    pub is_airport: bool,
-    pub selected: bool,
-}
-
-/// Read-only view-model props for the 2-step Student Position Login screen.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PositionLoginProps {
-    pub title: SharedString,
-    pub subtitle: SharedString,
-    pub options: Vec<PositionLoginOption>,
-    pub confirm_label: SharedString,
-    pub confirm_enabled: bool,
-    pub submitting: bool,
-}
-
-fn matches_exact_position_suffix(callsign: &str, position_type: StudentPositionType) -> bool {
-    let Some((_, suffix)) = callsign.trim().rsplit_once('_') else {
-        return false;
-    };
-    match position_type {
-        StudentPositionType::Del => suffix.eq_ignore_ascii_case("DEL"),
-        StudentPositionType::Gnd => suffix.eq_ignore_ascii_case("GND"),
-        StudentPositionType::Twr => suffix.eq_ignore_ascii_case("TWR"),
-    }
-}
-
-/// Selects the default `[ATC]` station for the Student Position Login screen.
-///
-/// Prefers the first exercise-airport station with an exact role suffix match
-/// (`*_DEL`, `*_GND`, `*_TWR`), then falls back to `StudentPositionType::from_callsign`
-/// among airport stations, then across all stations, and finally to the first station.
-#[must_use]
-pub fn preselect_login_position(
-    positions: &[AtcPosition],
-    airport_icao: Option<&str>,
-    position_type: StudentPositionType,
-) -> Option<AtcCallsign> {
-    let effective = effective_atc_positions(positions, airport_icao);
-    let catalog = effective.as_ref();
-    catalog
-        .iter()
-        .find(|pos| {
-            is_airport_position(pos.callsign.as_str(), airport_icao)
-                && matches_exact_position_suffix(pos.callsign.as_str(), position_type)
-        })
-        .or_else(|| {
-            catalog.iter().find(|pos| {
-                is_airport_position(pos.callsign.as_str(), airport_icao)
-                    && StudentPositionType::from_callsign(pos.callsign.as_str()) == position_type
-            })
-        })
-        .or_else(|| {
-            catalog
-                .iter()
-                .find(|pos| matches_exact_position_suffix(pos.callsign.as_str(), position_type))
-        })
-        .or_else(|| {
-            catalog.iter().find(|pos| {
-                StudentPositionType::from_callsign(pos.callsign.as_str()) == position_type
-            })
-        })
-        .or_else(|| {
-            catalog
-                .iter()
-                .find(|pos| is_airport_position(pos.callsign.as_str(), airport_icao))
-        })
-        .or_else(|| catalog.first())
-        .map(|pos| pos.callsign.clone())
-}
-
-/// Builds read-only view-model props for the Student Position Login screen.
-#[must_use]
-pub fn position_login_props(
-    positions: &[AtcPosition],
-    airport_icao: Option<&str>,
-    selected_callsign: Option<&AtcCallsign>,
-    submitting: bool,
-) -> PositionLoginProps {
-    let effective = effective_atc_positions(positions, airport_icao);
-    let mut options = Vec::with_capacity(effective.len());
-    let mut other_options = Vec::new();
-    for pos in effective.iter() {
-        let is_airport = is_airport_position(pos.callsign.as_str(), airport_icao);
-        let option = PositionLoginOption {
-            selected: selected_callsign
-                .is_some_and(|chosen| chosen.as_str().eq_ignore_ascii_case(pos.callsign.as_str())),
-            callsign: pos.callsign.clone(),
-            frequency_mhz: pos.frequency_mhz.clone().into(),
-            is_airport,
-        };
-        if is_airport {
-            options.push(option);
-        } else {
-            other_options.push(option);
-        }
-    }
-    options.extend(other_options);
-
-    let title: SharedString = match airport_icao.map(str::trim).filter(|icao| !icao.is_empty()) {
-        Some(icao) => format!("Select ATC Position · {icao}").into(),
-        None => SharedString::new_static("Select ATC Position"),
-    };
-    let selected_label = options
-        .iter()
-        .find(|opt| opt.selected)
-        .map(|opt| opt.callsign.as_str());
-    let confirm_label: SharedString = if submitting {
-        SharedString::new_static("Logging in…")
-    } else if let Some(callsign) = selected_label {
-        format!("Log In as {callsign}").into()
-    } else {
-        SharedString::new_static("Log In")
-    };
-    let confirm_enabled = !submitting && selected_label.is_some();
-
-    PositionLoginProps {
-        title,
-        subtitle: SharedString::new_static("Choose your operational station for this exercise."),
-        options,
-        confirm_label,
-        confirm_enabled,
-        submitting,
-    }
-}
-
 /// Logical grouping for instructor `EMULATED [ATC]` stations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AtcNeighborGroup {
@@ -368,6 +331,7 @@ fn cow_to_shared_string(value: Cow<'_, str>) -> SharedString {
 pub fn atc_neighbors_filter_placeholder(catalog_len: usize) -> SharedString {
     format!("Filter {catalog_len} sector stations…").into()
 }
+
 fn contains_ascii_case_insensitive(haystack: &str, needle: &str) -> bool {
     let needle = needle.as_bytes();
     if needle.is_empty() {
@@ -500,14 +464,6 @@ pub fn toggle_emulated_neighbor(
     Some(TrainerCommand::SetEmulatedNeighbors { positions: next })
 }
 
-/// 1-click action emitted from a row in the instructor `TRANSFERS` queue HUD.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TransferHudAction {
-    AcceptOutbound,
-    RejectOutbound,
-    CancelInbound,
-}
-
 /// Single-line row inside the instructor `TRANSFERS` queue HUD.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TransferHudRow {
@@ -605,36 +561,12 @@ pub fn transfers_hud_props(
     }
 }
 
-/// Builds the authoritative [`TrainerCommand`] for a [`TransferHudAction`], enforcing current
-/// pending transfer legality.
-#[must_use]
-pub fn command_for_transfer_hud_action(
-    aircraft: &AircraftState,
-    action: TransferHudAction,
-) -> Option<TrainerCommand> {
-    let aircraft_id = aircraft.aircraft_id.clone();
-    match action {
-        TransferHudAction::AcceptOutbound
-            if atc_shared::rules::require_pending_outbound(&aircraft.student).is_ok() =>
-        {
-            Some(TrainerCommand::AcceptOutboundTransfer { aircraft_id })
-        }
-        TransferHudAction::RejectOutbound
-            if atc_shared::rules::require_pending_outbound(&aircraft.student).is_ok() =>
-        {
-            Some(TrainerCommand::RejectOutboundTransfer { aircraft_id })
-        }
-        TransferHudAction::CancelInbound
-            if atc_shared::rules::require_pending_inbound(&aircraft.student).is_ok() =>
-        {
-            Some(TrainerCommand::CancelInboundTransfer { aircraft_id })
-        }
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use atc_shared::role::StudentPositionType;
+
+    use crate::core::student::login::{position_login_props, preselect_login_position};
+
     use super::*;
 
     fn atc(callsign: &str, freq: &str) -> AtcPosition {
@@ -642,59 +574,6 @@ mod tests {
             callsign: AtcCallsign::new(callsign),
             frequency_mhz: freq.into(),
         }
-    }
-
-    #[test]
-    fn orders_airport_positions_first_and_preselects_exact_role_suffix() {
-        let catalog = vec![
-            atc("UKBV_CTR", "135.150"),
-            atc("UKBB_1_APP", "127.725"),
-            atc("UKBB_1_TWR", "119.300"),
-            atc("UKBB_2_TWR", "119.650"),
-            atc("UKBB_GND", "118.050"),
-            atc("UKBB_DEL", "130.275"),
-            atc("UKKK_GND", "119.000"),
-        ];
-
-        let props = position_login_props(
-            &catalog,
-            Some("UKBB"),
-            preselect_login_position(&catalog, Some("UKBB"), StudentPositionType::Gnd).as_ref(),
-            false,
-        );
-        let callsigns: Vec<_> = props
-            .options
-            .iter()
-            .map(|opt| (opt.callsign.as_str(), opt.is_airport))
-            .collect();
-        assert_eq!(
-            callsigns,
-            vec![
-                ("UKBB_1_APP", true),
-                ("UKBB_1_TWR", true),
-                ("UKBB_2_TWR", true),
-                ("UKBB_GND", true),
-                ("UKBB_DEL", true),
-                ("UKBV_CTR", false),
-                ("UKKK_GND", false),
-            ]
-        );
-        assert_eq!(props.confirm_label.as_ref(), "Log In as UKBB_GND");
-        assert!(props.confirm_enabled);
-
-        assert_eq!(
-            preselect_login_position(&catalog, Some("UKBB"), StudentPositionType::Del)
-                .as_ref()
-                .map(AtcCallsign::as_str),
-            Some("UKBB_DEL")
-        );
-        // Prefers UKBB_1_TWR over UKBB_1_APP even though UKBB_1_APP appears earlier in the file.
-        assert_eq!(
-            preselect_login_position(&catalog, Some("UKBB"), StudentPositionType::Twr)
-                .as_ref()
-                .map(AtcCallsign::as_str),
-            Some("UKBB_1_TWR")
-        );
     }
 
     #[test]
@@ -779,7 +658,6 @@ mod tests {
         let online = vec![AtcCallsign::new("UKBB_DEL"), AtcCallsign::new("UKLL_GND")];
         let student = AtcCallsign::new("UKBB_GND");
 
-        // Unfiltered view shows Airport -> FIR -> any active/locked Sector station (UKKK_TWR hidden, UKLL_GND shown because active).
         let props =
             atc_neighbors_popover_props(&catalog, Some("UKBB"), &online, Some(&student), "");
         assert_eq!(props.header.as_ref(), "EMULATED [ATC] (2)");
@@ -812,7 +690,6 @@ mod tests {
             ]
         );
 
-        // Filtering reveals matching off-airport sector stations case-insensitively by callsign or frequency.
         let filtered_callsign =
             atc_neighbors_popover_props(&catalog, Some("UKBB"), &online, Some(&student), "ukkk");
         assert!(filtered_callsign.has_filter);
@@ -836,7 +713,6 @@ mod tests {
         ];
         let student = AtcCallsign::new("UKBB_GND");
 
-        // Student's own callsign and unknown stations are rejected.
         assert!(toggle_emulated_neighbor(
             &[],
             &catalog,
@@ -854,7 +730,6 @@ mod tests {
         )
         .is_none());
 
-        // Toggle DEL on, then TWR on (multi-active), then DEL off.
         let Some(TrainerCommand::SetEmulatedNeighbors { positions: step1 }) =
             toggle_emulated_neighbor(
                 &[],
@@ -1002,30 +877,35 @@ mod tests {
             vec![("AUI208", "TWR1", false), ("AUI5101", "DEL", false)]
         );
 
-        // Legal vs illegal HUD actions.
+        fn ctx_for(ac: &AircraftState) -> OpsContext<'_> {
+            OpsContext {
+                in_session: true,
+                ..OpsContext::new(ac, &[])
+            }
+        }
         assert!(matches!(
-            command_for_transfer_hud_action(&fleet[1], TransferHudAction::AcceptOutbound),
+            AircraftAction::AcceptOutboundTransfer.command(&ctx_for(&fleet[1])),
             Some(TrainerCommand::AcceptOutboundTransfer { aircraft_id })
                 if aircraft_id == AircraftId::new("ac_out_b")
         ));
         assert!(matches!(
-            command_for_transfer_hud_action(&fleet[1], TransferHudAction::RejectOutbound),
+            AircraftAction::RejectOutboundTransfer.command(&ctx_for(&fleet[1])),
             Some(TrainerCommand::RejectOutboundTransfer { aircraft_id })
                 if aircraft_id == AircraftId::new("ac_out_b")
         ));
-        assert!(
-            command_for_transfer_hud_action(&fleet[1], TransferHudAction::CancelInbound).is_none()
-        );
+        assert!(AircraftAction::CancelInboundTransfer
+            .command(&ctx_for(&fleet[1]))
+            .is_none());
         assert!(matches!(
-            command_for_transfer_hud_action(&fleet[0], TransferHudAction::CancelInbound),
+            AircraftAction::CancelInboundTransfer.command(&ctx_for(&fleet[0])),
             Some(TrainerCommand::CancelInboundTransfer { aircraft_id })
                 if aircraft_id == AircraftId::new("ac_in_b")
         ));
-        assert!(
-            command_for_transfer_hud_action(&fleet[0], TransferHudAction::AcceptOutbound).is_none()
-        );
-        assert!(
-            command_for_transfer_hud_action(&fleet[2], TransferHudAction::CancelInbound).is_none()
-        );
+        assert!(AircraftAction::AcceptOutboundTransfer
+            .command(&ctx_for(&fleet[0]))
+            .is_none());
+        assert!(AircraftAction::CancelInboundTransfer
+            .command(&ctx_for(&fleet[2]))
+            .is_none());
     }
 }

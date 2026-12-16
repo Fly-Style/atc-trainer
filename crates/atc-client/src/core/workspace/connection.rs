@@ -6,11 +6,14 @@ use atc_shared::{
 };
 
 use crate::core::{
+    instructor::transfer::effective_atc_positions,
     lists::TrafficListsState,
-    role::{ClientRole, InstructorInteraction, InstructorRoleState, PendingOp, StudentRoleState},
-    runways::ActiveRunways,
+    role::{
+        ClientRole, InstructorInteraction, InstructorRoleState, InstructorSubmenu, PendingOp,
+        StudentRoleState, SuspendedScenario,
+    },
     session::{CachedSession, StreamState},
-    transfers::{effective_atc_positions, preselect_login_position},
+    student::{login::preselect_login_position, runways::ActiveRunways},
 };
 
 use super::{
@@ -28,19 +31,13 @@ impl WorkspaceState {
         transition.changed = true;
         match result {
             Ok(admission) => {
-                self.suspended_scenario = None;
-                self.scenario_summary = None;
                 self.lists = TrafficListsState::student_default();
-                self.flight_plan_open = false;
-                self.airspace_menu_open = false;
+                self.close_popovers();
                 self.role = ClientRole::Student(StudentRoleState::Admitted {
                     address,
                     admission,
                     interaction: Box::default(),
                 });
-                transition.push(WorkspaceEffect::CloseJoinFormInputs);
-                transition.push(WorkspaceEffect::CloseListCellInput);
-                transition.push(WorkspaceEffect::FocusWorkspace);
                 self.connect_student(transition);
             }
             Err(error) => self.error = Some(error.into()),
@@ -48,43 +45,46 @@ impl WorkspaceState {
     }
 
     pub(super) fn open_join_form(&mut self, transition: &mut Transition) {
-        if let Some(instructor) = self.role.instructor_mut() {
-            if instructor.atc_neighbors_open {
-                instructor.atc_neighbors_open = false;
-                instructor.atc_neighbors_filter.clear();
-                transition.push(WorkspaceEffect::CloseAtcNeighborsFilter);
-            }
-            self.suspended_scenario = Some((
-                instructor.pending_scenario.take(),
-                instructor.scenario.take(),
-            ));
-        }
-        self.role = ClientRole::Student(StudentRoleState::JoinForm);
-        self.flight_plan_open = false;
-        self.airspace_menu_open = false;
+        self.close_popovers();
+        let suspended = self.role.instructor_mut().map(|instructor| SuspendedScenario {
+            pending_scenario: instructor.pending_scenario.take(),
+            scenario: instructor.scenario.take(),
+        });
+        self.role = ClientRole::Student(StudentRoleState::JoinForm { suspended });
         self.error = None;
         transition.push(WorkspaceEffect::CancelPointerGesture);
-        transition.push(WorkspaceEffect::OpenJoinFormInputs);
     }
 
     pub(super) fn close_join_form(&mut self, transition: &mut Transition) {
         if self.pending_op.is_some()
-            || !matches!(self.role, ClientRole::Student(StudentRoleState::JoinForm))
+            || !matches!(
+                self.role,
+                ClientRole::Student(StudentRoleState::JoinForm { .. })
+            )
         {
             return;
         }
-        let (pending_scenario, scenario) = self.suspended_scenario.take().unwrap_or_default();
+        let suspended = match std::mem::replace(
+            &mut self.role,
+            ClientRole::Student(StudentRoleState::JoinForm { suspended: None }),
+        ) {
+            ClientRole::Student(StudentRoleState::JoinForm { suspended }) => {
+                suspended.unwrap_or_default()
+            }
+            other => {
+                self.role = other;
+                return;
+            }
+        };
         self.lists = TrafficListsState::default();
-        self.flight_plan_open = false;
-        self.airspace_menu_open = false;
+        self.close_popovers();
         self.role = ClientRole::Instructor(Box::new(InstructorRoleState {
-            pending_scenario,
-            scenario,
+            pending_scenario: suspended.pending_scenario,
+            scenario: suspended.scenario,
             ..Default::default()
         }));
         self.error = None;
-        transition.push(WorkspaceEffect::CloseJoinFormInputs);
-        transition.push(WorkspaceEffect::FocusWorkspace);
+        transition.changed = true;
     }
 
     pub(super) fn submit_join(
@@ -94,7 +94,10 @@ impl WorkspaceState {
         transition: &mut Transition,
     ) {
         if self.pending_op.is_some()
-            || !matches!(self.role, ClientRole::Student(StudentRoleState::JoinForm))
+            || !matches!(
+                self.role,
+                ClientRole::Student(StudentRoleState::JoinForm { .. })
+            )
         {
             return;
         }
@@ -243,7 +246,7 @@ impl WorkspaceState {
                 ClientRole::Student(StudentRoleState::Admitted { .. }) => {
                     let prev = std::mem::replace(
                         &mut self.role,
-                        ClientRole::Student(StudentRoleState::JoinForm),
+                        ClientRole::Student(StudentRoleState::JoinForm { suspended: None }),
                     );
                     if let ClientRole::Student(StudentRoleState::Admitted {
                         address,
@@ -253,9 +256,7 @@ impl WorkspaceState {
                     {
                         interaction.dismiss_menu();
                         interaction.runway_picker_open = false;
-                        if interaction.active_cell_editor.take().is_some() {
-                            transition.push(WorkspaceEffect::CloseListCellInput);
-                        }
+                        interaction.active_cell_editor = None;
                         self.role = ClientRole::Student(StudentRoleState::SelectPosition {
                             address,
                             admission,
@@ -270,7 +271,7 @@ impl WorkspaceState {
                         transition.changed = true;
                     }
                 }
-                ClientRole::Instructor(_) | ClientRole::Student(StudentRoleState::JoinForm) => {}
+                ClientRole::Instructor(_) | ClientRole::Student(StudentRoleState::JoinForm { .. }) => {}
             }
         } else if matches!(
             self.role,
@@ -278,7 +279,7 @@ impl WorkspaceState {
         ) {
             let prev = std::mem::replace(
                 &mut self.role,
-                ClientRole::Student(StudentRoleState::JoinForm),
+                ClientRole::Student(StudentRoleState::JoinForm { suspended: None }),
             );
             if let ClientRole::Student(StudentRoleState::SelectPosition {
                 address,
@@ -309,11 +310,8 @@ impl WorkspaceState {
         self.set_stream(StreamState::Connecting);
         if let Some(instructor) = self.role.instructor_mut() {
             instructor.interaction = InstructorInteraction::default();
-            if instructor.atc_neighbors_open {
-                instructor.atc_neighbors_open = false;
-                instructor.atc_neighbors_filter.clear();
-                transition.push(WorkspaceEffect::CloseAtcNeighborsFilter);
-            }
+            instructor.atc_neighbors_open = false;
+            instructor.atc_neighbors_filter.clear();
         }
         transition.push(WorkspaceEffect::ResetTrafficLayout);
         transition.push(WorkspaceEffect::ConnectWebSocket(Box::new(
@@ -336,14 +334,8 @@ impl WorkspaceState {
                 let active_runway = snapshot.active_runway.clone();
                 if let Some(instructor) = self.role.instructor_mut() {
                     instructor.interaction.clear_pending_route();
-                    if instructor.interaction.retain_selection(&snapshot.aircraft) {
-                        transition.push(WorkspaceEffect::CloseAirborneInput);
-                    }
-                } else if let Some(student) = self.role.student_interaction_any_mut() {
-                    if student.retain_selection(&snapshot.aircraft) {
-                        transition.push(WorkspaceEffect::CloseListCellInput);
-                    }
                 }
+                self.reconcile_selection(&snapshot.aircraft);
                 self.session = Some(Arc::new(CachedSession::from_snapshot(*snapshot)));
                 self.sync_student_position_state(transition);
                 if let Some(icao) = airport {
@@ -383,17 +375,7 @@ impl WorkspaceState {
                 transition.changed = true;
             }
             ServerEvent::CommandRejected(rejected) => {
-                if let Some(instructor) = self.role.instructor_mut() {
-                    instructor.interaction.clear_pending_route();
-                } else if let ClientRole::Student(StudentRoleState::SelectPosition {
-                    submitting,
-                    ..
-                }) = &mut self.role
-                {
-                    *submitting = false;
-                }
-                self.error = Some(format!("Command rejected: {}", rejected.message).into());
-                transition.changed = true;
+                self.command_failed(format!("Command rejected: {}", rejected.message), transition);
             }
             ServerEvent::Hello(_) | ServerEvent::SystemNotice(_) => {}
             other => {
@@ -407,13 +389,23 @@ impl WorkspaceState {
                         ServerEvent::SessionUpdated(payload) => {
                             if let Some(neighbors) = payload.emulated_neighbors.as_ref() {
                                 if neighbors.is_empty() {
-                                    if let Some(student) = self.role.student_interaction_mut() {
-                                        student.transfer_submenu_open = false;
+                                    if let Some(menu) = self
+                                        .role
+                                        .student_interaction_mut()
+                                        .and_then(|student| student.menu.as_mut())
+                                    {
+                                        menu.transfer_submenu_open = false;
                                     }
                                 }
                                 if neighbors.len() < 2 {
-                                    if let Some(instructor) = self.role.instructor_mut() {
-                                        instructor.interaction.transfer_submenu_open = false;
+                                    if let Some(menu) = self
+                                        .role
+                                        .instructor_mut()
+                                        .and_then(|instructor| instructor.interaction.menu.as_mut())
+                                    {
+                                        if menu.submenu == Some(InstructorSubmenu::Transfer) {
+                                            menu.submenu = None;
+                                        }
                                     }
                                 }
                             }
@@ -423,32 +415,14 @@ impl WorkspaceState {
                         }
                         ServerEvent::AircraftUpdated(payload) => {
                             if let Some(instructor) = self.role.instructor_mut() {
-                                instructor.interaction.reconcile_pending_route(&payload.aircraft);
-                                if instructor
+                                instructor
                                     .interaction
-                                    .retain_selection(&session.state.aircraft)
-                                {
-                                    transition.push(WorkspaceEffect::CloseAirborneInput);
-                                }
-                            } else if let Some(student) = self.role.student_interaction_any_mut() {
-                                if student.retain_selection(&session.state.aircraft) {
-                                    transition.push(WorkspaceEffect::CloseListCellInput);
-                                }
+                                    .reconcile_pending_route(&payload.aircraft);
                             }
+                            self.reconcile_session_selection();
                         }
                         ServerEvent::AircraftRemoved(_) => {
-                            if let Some(instructor) = self.role.instructor_mut() {
-                                if instructor
-                                    .interaction
-                                    .retain_selection(&session.state.aircraft)
-                                {
-                                    transition.push(WorkspaceEffect::CloseAirborneInput);
-                                }
-                            } else if let Some(student) = self.role.student_interaction_any_mut() {
-                                if student.retain_selection(&session.state.aircraft) {
-                                    transition.push(WorkspaceEffect::CloseListCellInput);
-                                }
-                            }
+                            self.reconcile_session_selection();
                         }
                         _ => {}
                     }

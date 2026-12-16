@@ -1,6 +1,6 @@
 use gpui::{point, px, rgb, PathBuilder, Pixels, Point, Window};
 
-use crate::{core::approach_gate::ApproachGate, ui::theme::APPROACH_GATE};
+use crate::{core::map::approach_gate::ApproachGate, ui::theme::APPROACH_GATE};
 
 const GATE_STROKE_WIDTH: f32 = 1.0;
 const RANGE_TICK_HALF_LENGTH: f32 = 4.0;

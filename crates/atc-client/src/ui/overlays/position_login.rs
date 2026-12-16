@@ -1,7 +1,7 @@
 use gpui::{div, prelude::*, px, rgb, FontWeight, SharedString};
 
 use crate::{
-    core::transfers::{PositionLoginOption, PositionLoginProps},
+    core::student::login::{PositionLoginOption, PositionLoginProps},
     ui::{
         theme::{
             error_banner, AIRCRAFT_SELECTED, BORDER, BUTTON_BG, BUTTON_DISABLED, BUTTON_HOVER,

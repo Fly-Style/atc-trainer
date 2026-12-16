@@ -12,14 +12,13 @@ use gpui::{Bounds, Pixels, Point, SharedString};
 
 use crate::{
     core::{
-        airspace::AirspaceLayer,
-        context_menu::MenuAction,
-        control_panel::ControlPanelAction,
-        lists::{EditableListCell, ListFilter, TrafficListKind},
-        pushback::OutsideClickButton,
-        runways::RunwayUse,
-        student_menu::StudentMenuAction,
-        transfers::TransferHudAction,
+        instructor::{
+            action::AircraftAction, menu::MenuAction, panel::ControlPanelAction,
+            pushback::OutsideClickButton,
+        },
+        lists::{ListFilter, TrafficListKind},
+        map::airspace::AirspaceLayer,
+        student::{marks::EditableListCell, menu::StudentMenuAction, runways::RunwayUse},
     },
     sector::Sector,
 };
@@ -166,7 +165,7 @@ pub enum WorkspaceIntent {
     CloseTransfersHud,
     TransferHudAction {
         aircraft_id: AircraftId,
-        action: TransferHudAction,
+        action: AircraftAction,
     },
     ToggleRunwayPicker,
     DismissRunwayPicker,

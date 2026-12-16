@@ -1,9 +1,11 @@
-use super::{
-    anchors::pushback_headings,
-    context_menu::popover_offset,
-    role::{InstructorInteraction, InteractionMode},
+use crate::{
+    core::{
+        map::anchors::pushback_headings,
+        menu::popover_offset,
+        role::{InstructorInteraction, InteractionMode},
+    },
+    sector::Anchor,
 };
-use crate::sector::Anchor;
 use atc_shared::{ids::AircraftId, protocol::TrainerCommand};
 use gpui::{px, size, Bounds, Pixels, Point, SharedString};
 use std::fmt::Write as _;
@@ -260,7 +262,7 @@ mod tests {
     use gpui::{point, px, size, Bounds};
 
     use super::{heading_layout, heading_popover_bounds, InstructorInteraction, InteractionMode};
-    use crate::core::anchors::{pushback_headings, supports_pushback};
+    use crate::core::map::anchors::{pushback_headings, supports_pushback};
     use crate::sector::Anchor;
 
     fn anchor(headings: &[u16]) -> Anchor {

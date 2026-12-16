@@ -1,4 +1,4 @@
-use crate::core::{
+use crate::core::map::{
     camera::{pixel_point, project_map_point, SectorTransform},
     silhouettes,
     traffic::{self, dot_bounds, polygon_bounds},

@@ -11,9 +11,11 @@ use gpui::{
 
 use crate::{
     core::{
-        anchors::{visible_anchors, AnchorFilter},
-        pushback::OutsideClickButton,
-        traffic::{self, AircraftHit, LabelDrag, LabelInteractionOutcome, TrafficLayout},
+        instructor::pushback::OutsideClickButton,
+        map::{
+            anchors::{visible_anchors, AnchorFilter},
+            traffic::{self, AircraftHit, LabelDrag, LabelInteractionOutcome, TrafficLayout},
+        },
         view_model::WorkspaceViewModel,
         workspace::{KeyCommand, WorkspaceConfig, WorkspaceIntent, WorkspaceState},
     },

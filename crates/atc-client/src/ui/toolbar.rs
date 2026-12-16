@@ -1,13 +1,15 @@
 use gpui::{deferred, div, prelude::*, px, rgb, Entity, FontWeight, MouseButton, SharedString};
 
 use crate::core::{
-    airspace::{
+    flight_plan::FlightPlanButtonProps,
+    instructor::transfer::{
+        AtcNeighborsButtonProps, AtcNeighborsPopoverProps, TransfersButtonProps,
+    },
+    lists::{ListToggleButtonProps, TrafficListKind},
+    map::airspace::{
         AirspaceLayer, AirspaceMenuButtonProps, AirspaceMenuPopoverProps, AIRSPACE_MENU_WIDTH,
     },
-    flight_plan::FlightPlanButtonProps,
-    lists::{ListToggleButtonProps, TrafficListKind},
-    runways::{RunwayButtonProps, RunwayPickerProps},
-    transfers::{AtcNeighborsButtonProps, AtcNeighborsPopoverProps, TransfersButtonProps},
+    student::runways::{RunwayButtonProps, RunwayPickerProps},
     view_model::{
         HostBannerProps, RoleBadgeProps, RoleBadgeTone, ScenarioBarProps, StudentBannerProps,
         ToolbarProps,
@@ -148,7 +150,7 @@ fn banner() -> gpui::Div {
 }
 
 pub(super) fn render_scenario_bar(
-    props: &ScenarioBarProps<'_>,
+    props: &ScenarioBarProps,
     dispatch: &UiDispatcher,
 ) -> gpui::Div {
     banner()
@@ -160,7 +162,7 @@ pub(super) fn render_scenario_bar(
                 button.on_click(dispatch.callback(UiEvent::LoadScenario))
             }),
         )
-        .when_some(props.summary, |row, summary| {
+        .when_some(props.summary.as_ref(), |row, summary| {
             row.child(div().flex_1().min_w_0().truncate().child(summary.clone()))
                 .when(props.enabled, |row| {
                     row.child(

@@ -1,7 +1,7 @@
 use gpui::{div, prelude::*, px, rgb, FontWeight, MouseButton, SharedString};
 
 use crate::{
-    core::runways::{RunwayPickerProps, RunwayUse, RUNWAY_PICKER_WIDTH},
+    core::student::runways::{RunwayPickerProps, RunwayUse, RUNWAY_PICKER_WIDTH},
     ui::{
         theme::{
             AIRCRAFT_SELECTED, ANCHOR_MAIN, BORDER, BUTTON_BG, BUTTON_HOVER, MUTED, PANEL,

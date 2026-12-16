@@ -1,16 +1,20 @@
-//! Characterization tests for Bugs B2–B3, `Escape` dismissal precedence, and the
+//! Behavioral guard tests for Bug B2–B3 fixes, `Escape` dismissal precedence, and the
 //! `(InteractionMode, MouseButton, Ctrl)` interaction matrix.
 
 use atc_client::{
     core::{
-        context_menu::MenuAction,
-        control_panel::ControlPanelAction,
-        lists::{EditableListCell, TrafficListKind},
-        pushback::OutsideClickButton,
-        role::{
-            ClientRole, InstructorRoleState, InteractionMode, StudentInteraction, StudentRoleState,
+        instructor::{
+            menu::MenuAction,
+            panel::ControlPanelAction,
+            pushback::OutsideClickButton,
+            vectoring::{AirborneEditField, VectorTrigger},
         },
-        vectoring::{AirborneEditField, VectorTrigger},
+        lists::TrafficListKind,
+        role::{
+            AirborneEditor, ClientRole, InstructorRoleState, InteractionMode, StudentInteraction,
+            StudentRoleState,
+        },
+        student::marks::EditableListCell,
         workspace::{
             KeyCommand, Transition, WorkspaceConfig, WorkspaceEffect, WorkspaceIntent,
             WorkspaceState,
@@ -294,11 +298,10 @@ fn joined_student_workspace(label_control: LabelControlState) -> (WorkspaceState
 }
 
 #[test]
-fn dismissing_airborne_speed_editor_after_invalid_input_characterizes_stale_hint_bug_b2() {
-    // Bug B2 characterization test (#142 / J17):
+fn dismissing_airborne_speed_editor_after_invalid_input_clears_inline_hint() {
+    // Regression test for Bug B2 (#147):
     // Open airborne speed editor -> submit out-of-range value -> dismiss via `×`.
-    // `DismissAirborneEditor` currently uses `airborne_editor.take().is_some() || airborne_edit_hint.take().is_some()`,
-    // so short-circuiting leaves `airborne_edit_hint` populated after dismissal.
+    // Because `hint` lives inside `AirborneEditor`, dismissing the editor drops the hint too.
     let (mut workspace, _ac_id, _sector_id) = airborne_workspace();
 
     let open = workspace.apply(WorkspaceIntent::ControlPanelAction(
@@ -311,11 +314,13 @@ fn dismissing_airborne_speed_editor_after_invalid_input_characterizes_stale_hint
 
     let invalid = workspace.apply(WorkspaceIntent::SubmitAirborneInput("999".into()));
     assert!(invalid.changed);
-    assert_eq!(
+    assert!(matches!(
         instructor(&workspace).interaction.airborne_editor,
-        Some(AirborneEditField::Speed)
-    );
-    assert!(instructor(&workspace).interaction.airborne_edit_hint.is_some());
+        Some(AirborneEditor {
+            field: AirborneEditField::Speed,
+            hint: Some(_),
+        })
+    ));
 
     let dismiss = workspace.apply(WorkspaceIntent::ControlPanelAction(
         ControlPanelAction::DismissAirborneEditor,
@@ -326,21 +331,25 @@ fn dismissing_airborne_speed_editor_after_invalid_input_characterizes_stale_hint
         .any(|e| matches!(e, WorkspaceEffect::CloseAirborneInput)));
     assert_eq!(instructor(&workspace).interaction.airborne_editor, None);
 
-    // TODO(#147): once DismissAirborneEditor clears both editor and hint without `||`
-    // short-circuiting, flip this assertion to `is_none()`.
-    assert!(
-        instructor(&workspace).interaction.airborne_edit_hint.is_some(),
-        "current Bug B2 behavior: stale inline hint remains after dismissing speed editor"
+    // Re-opening starts with no stale hint.
+    workspace.apply(WorkspaceIntent::ControlPanelAction(
+        ControlPanelAction::OpenAirborneEditor(AirborneEditField::Speed),
+    ));
+    assert_eq!(
+        instructor(&workspace).interaction.airborne_editor,
+        Some(AirborneEditor {
+            field: AirborneEditField::Speed,
+            hint: None,
+        })
     );
 }
 
 #[test]
-fn context_menu_vector_heading_with_open_airborne_editor_characterizes_stale_editor_bug_b3() {
-    // Bug B3 characterization test (#142 / J15 + J17):
+fn context_menu_vector_heading_closes_open_airborne_editor() {
+    // Regression test for Bug B3 (#147):
     // Open airborne speed editor on selected aircraft -> open context menu on the same aircraft ->
-    // select `Vector Heading`. Because `select` returns early for the same aircraft and
-    // `choose_menu_action` does not clear `airborne_editor`, vectoring starts while the inline
-    // speed editor stays open.
+    // select `Vector Heading`. Routing all vectoring entry points through `start_vector` closes
+    // the inline speed editor and emits `CloseAirborneInput`.
     let (mut workspace, ac_id, _sector_id) = airborne_workspace();
 
     workspace.apply(WorkspaceIntent::ControlPanelAction(
@@ -360,50 +369,47 @@ fn context_menu_vector_heading_with_open_airborne_editor_characterizes_stale_edi
             trigger: VectorTrigger::Manual,
         }
     );
-
-    // TODO(#147): once menu `StartVectorHeading` routes through a single `start_vector()` helper
-    // that closes the inline editor and emits `CloseAirborneInput`, flip this assertion to `None`.
-    assert_eq!(
-        instructor(&workspace).interaction.airborne_editor,
-        Some(AirborneEditField::Speed),
-        "current Bug B3 behavior: airborne speed editor remains open after menu VectorHeading"
-    );
+    assert_eq!(instructor(&workspace).interaction.airborne_editor, None);
+    assert!(vector
+        .effects
+        .iter()
+        .any(|e| matches!(e, WorkspaceEffect::CloseAirborneInput)));
 }
 
 #[test]
 fn instructor_escape_dismissal_precedence_unwinds_stacked_layers_in_order() {
     // Stacked instructor layers:
-    // airspace menu -> ATC neighbors -> airborne editor -> vectoring -> context menu -> selection.
+    // 1) airspace menu -> ATC neighbors -> airborne editor -> selection (and separately vectoring
+    //    -> context menu -> selection, since starting vectoring closes any open airborne editor).
     let (mut workspace, ac_id, _sector_id) = airborne_workspace();
     workspace.apply(WorkspaceIntent::ControlPanelAction(
         ControlPanelAction::OpenAirborneEditor(AirborneEditField::Speed),
-    ));
-    workspace.apply(WorkspaceIntent::OpenAircraftMenu {
-        aircraft_id: Some(ac_id.clone()),
-        anchor: point(px(180.0), px(180.0)),
-    });
-    workspace.apply(WorkspaceIntent::ChooseAircraftMenuAction(
-        MenuAction::StartVectorHeading,
     ));
     workspace.apply(WorkspaceIntent::ToggleAtcNeighbors);
     workspace.apply(WorkspaceIntent::ToggleAirspaceMenu);
 
     assert!(instructor(&workspace).atc_neighbors_open);
     assert_eq!(
-        instructor(&workspace).interaction.airborne_editor,
+        instructor(&workspace)
+            .interaction
+            .airborne_editor
+            .as_ref()
+            .map(|editor| editor.field),
         Some(AirborneEditField::Speed)
     );
-    assert!(is_vectoring(&workspace));
 
     // Escape #1: closes airspace menu only.
     let t1 = press_escape(&mut workspace);
     assert!(t1.changed);
     assert!(instructor(&workspace).atc_neighbors_open);
     assert_eq!(
-        instructor(&workspace).interaction.airborne_editor,
+        instructor(&workspace)
+            .interaction
+            .airborne_editor
+            .as_ref()
+            .map(|editor| editor.field),
         Some(AirborneEditField::Speed)
     );
-    assert!(is_vectoring(&workspace));
 
     // Escape #2: closes ATC neighbors popover only.
     let t2 = press_escape(&mut workspace);
@@ -413,25 +419,31 @@ fn instructor_escape_dismissal_precedence_unwinds_stacked_layers_in_order() {
         .any(|e| matches!(e, WorkspaceEffect::CloseAtcNeighborsFilter)));
     assert!(!instructor(&workspace).atc_neighbors_open);
     assert_eq!(
-        instructor(&workspace).interaction.airborne_editor,
+        instructor(&workspace)
+            .interaction
+            .airborne_editor
+            .as_ref()
+            .map(|editor| editor.field),
         Some(AirborneEditField::Speed)
     );
-    assert!(is_vectoring(&workspace));
 
-    // Escape #3: closes airborne editor without cancelling vectoring.
+    // Escape #3: closes airborne editor while preserving selection.
     let t3 = press_escape(&mut workspace);
     assert!(t3
         .effects
         .iter()
         .any(|e| matches!(e, WorkspaceEffect::CloseAirborneInput)));
     assert_eq!(instructor(&workspace).interaction.airborne_editor, None);
-    assert!(is_vectoring(&workspace));
     assert_eq!(
         instructor(&workspace).interaction.selected_aircraft,
         Some(ac_id.clone())
     );
 
-    // Escape #4: cancels vectoring while preserving selection.
+    // Vectoring: Escape #4 cancels vectoring while preserving selection.
+    workspace.apply(WorkspaceIntent::ControlPanelAction(
+        ControlPanelAction::ToggleVectorHeading,
+    ));
+    assert!(is_vectoring(&workspace));
     let t4 = press_escape(&mut workspace);
     assert!(t4.changed);
     assert!(!is_vectoring(&workspace));
@@ -446,7 +458,7 @@ fn instructor_escape_dismissal_precedence_unwinds_stacked_layers_in_order() {
         anchor: point(px(150.0), px(150.0)),
     });
     assert!(press_escape(&mut workspace).changed);
-    assert_eq!(instructor(&workspace).interaction.menu_anchor, None);
+    assert_eq!(instructor(&workspace).interaction.menu_anchor(), None);
     assert_eq!(
         instructor(&workspace).interaction.selected_aircraft,
         Some(ac_id)
@@ -547,7 +559,7 @@ fn student_escape_precedence_and_join_form_dismissal() {
     join_ws.apply(WorkspaceIntent::ShowJoinForm);
     assert!(matches!(
         join_ws.role(),
-        ClientRole::Student(StudentRoleState::JoinForm)
+        ClientRole::Student(StudentRoleState::JoinForm { .. })
     ));
     assert!(press_escape(&mut join_ws).changed);
     assert!(matches!(join_ws.role(), ClientRole::Instructor(_)));
@@ -583,12 +595,12 @@ fn student_escape_precedence_and_join_form_dismissal() {
         anchor: point(px(120.0), px(120.0)),
     });
     menu_ws.apply(WorkspaceIntent::ToggleRunwayPicker);
-    assert!(student(&menu_ws).menu_anchor.is_some());
+    assert!(student(&menu_ws).menu_anchor().is_some());
     assert!(student(&menu_ws).runway_picker_open);
 
     // Escape #1: aircraft menu closes before runway picker.
     assert!(press_escape(&mut menu_ws).changed);
-    assert_eq!(student(&menu_ws).menu_anchor, None);
+    assert_eq!(student(&menu_ws).menu_anchor(), None);
     assert!(student(&menu_ws).runway_picker_open);
 
     // Escape #2: runway picker closes before selection.
@@ -713,7 +725,7 @@ fn pointer_matrix_vectoring_manual_vs_ctrl_hold() {
     });
     assert!(right_cancel.changed);
     assert!(!is_vectoring(&ws));
-    assert_eq!(instructor(&ws).interaction.menu_anchor, None);
+    assert_eq!(instructor(&ws).interaction.menu_anchor(), None);
 
     // ControlHold vectoring: Ctrl release cancels back to Idle.
     ws.apply(WorkspaceIntent::ControlKeyChanged {
@@ -815,7 +827,7 @@ fn pointer_matrix_pushback_and_popover_outside_clicks() {
         anchor: point(px(120.0), px(120.0)),
     });
     assert_eq!(instructor(&ws).interaction.mode, InteractionMode::Idle);
-    assert!(instructor(&ws).interaction.menu_anchor.is_some());
+    assert!(instructor(&ws).interaction.menu_anchor().is_some());
 }
 
 #[test]
@@ -860,7 +872,7 @@ fn pointer_matrix_landing_pick_and_route_pick() {
         anchor: point(px(150.0), px(150.0)),
     });
     assert_eq!(instructor(&ws).interaction.mode, InteractionMode::Idle);
-    assert!(instructor(&ws).interaction.menu_anchor.is_some());
+    assert!(instructor(&ws).interaction.menu_anchor().is_some());
 
     // PickRoute: Ctrl ignored, taxi click appends route (stays PickRoute), empty Left/Right stay PickRoute,
     // clicking another aircraft switches selection and resets to Idle.

@@ -1,7 +1,7 @@
 use gpui::{div, prelude::*, px, rgb};
 
 use crate::{
-    core::route::{waypoint_number_label, RouteAnchorRow, RouteBoxProps, RouteLegSpeed},
+    core::instructor::route::{waypoint_number_label, RouteAnchorRow, RouteBoxProps, RouteLegSpeed},
     ui::{
         theme::{
             AIRCRAFT_SELECTED, ANCHOR_MAIN, BORDER, BUTTON_BG, BUTTON_DISABLED, BUTTON_HOVER,

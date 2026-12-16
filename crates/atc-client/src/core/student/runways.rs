@@ -5,7 +5,7 @@ use gpui::{px, Pixels, SharedString};
 
 use crate::sector::{Airport, RunwayEnd, SidProcedure};
 
-use super::lists::candidate_sids;
+use crate::core::lists::candidate_sids;
 
 pub(crate) const RUNWAY_PICKER_WIDTH: Pixels = px(280.0);
 

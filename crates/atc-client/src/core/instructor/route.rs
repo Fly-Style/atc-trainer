@@ -12,8 +12,8 @@ use gpui::{Pixels, Point, SharedString};
 
 use crate::sector::{self, Airport, Anchor};
 
-use super::{
-    anchors::{airport_anchors, supports_taxi},
+use crate::core::{
+    map::anchors::{airport_anchors, supports_taxi},
     role::{InstructorInteraction, InteractionMode},
 };
 
@@ -222,7 +222,7 @@ impl InstructorInteraction {
         if self.selected_editable_aircraft(aircraft).is_none() {
             return false;
         }
-        self.menu_anchor = None;
+        self.dismiss_menu();
         self.mode = if matches!(self.mode, InteractionMode::PickRoute) {
             InteractionMode::Idle
         } else {
@@ -384,7 +384,8 @@ fn first_leg_speed(
     }
     match physical.ground_state {
         GroundState::Startup | GroundState::Arrived => {
-            let origin = origin_anchor_class(physical, anchors).unwrap_or(AnchorSpeedClass::Standard);
+            let origin =
+                origin_anchor_class(physical, anchors).unwrap_or(AnchorSpeedClass::Standard);
             Some(RouteLegSpeed::from_classes(origin, to_class))
         }
         GroundState::TaxiOut | GroundState::TaxiIn => {
@@ -521,14 +522,18 @@ const fn route_empty_hint(state: GroundState, picking: bool) -> &'static str {
         }
         GroundState::DepReady | GroundState::Shutdown => "Ground movement complete",
         GroundState::Flight => "Airborne — ground routes unavailable",
-        GroundState::Startup | GroundState::Arrived | GroundState::TaxiOut | GroundState::TaxiIn
+        GroundState::Startup
+        | GroundState::Arrived
+        | GroundState::TaxiOut
+        | GroundState::TaxiIn
             if picking =>
         {
             "Click taxi anchors on the map to build route"
         }
-        GroundState::Startup | GroundState::Arrived | GroundState::TaxiOut | GroundState::TaxiIn => {
-            "Click + Pick to select taxi anchors"
-        }
+        GroundState::Startup
+        | GroundState::Arrived
+        | GroundState::TaxiOut
+        | GroundState::TaxiIn => "Click + Pick to select taxi anchors",
     }
 }
 
@@ -551,7 +556,7 @@ mod tests {
     };
     use crate::{
         core::{
-            camera::{project_map_point, viewport, MapBounds, SectorCamera},
+            map::camera::{project_map_point, viewport, MapBounds, SectorCamera},
             role::{InstructorInteraction, InteractionMode},
         },
         sector::{self, Anchor},
@@ -668,7 +673,9 @@ mod tests {
             };
 
             // Must be in PickRoute mode to append.
-            assert!(interaction.append_route_anchor(Some(&ac), &taxi_a).is_none());
+            assert!(interaction
+                .append_route_anchor(Some(&ac), &taxi_a)
+                .is_none());
             assert!(interaction.toggle_route_picking(Some(&ac)));
             assert!(interaction.picking_route());
 
@@ -692,7 +699,9 @@ mod tests {
             interaction.reconcile_pending_route(&ac);
 
             // Consecutive duplicate (case-insensitive) is ignored.
-            assert!(interaction.append_route_anchor(Some(&ac), &taxi_a).is_none());
+            assert!(interaction
+                .append_route_anchor(Some(&ac), &taxi_a)
+                .is_none());
 
             // Append second anchor, then revisit first (non-consecutive is allowed).
             let second = route_ids(interaction.append_route_anchor(Some(&ac), &taxi_b));
@@ -749,7 +758,13 @@ mod tests {
         ];
 
         // 1. Rapid loop clicks A, B, A against the same cached snapshot emit [A], [A, B], [A, B, A].
-        let mut ac = aircraft("ac_1", GroundState::Startup, MovementMode::Holding, 50.33, 30.87);
+        let mut ac = aircraft(
+            "ac_1",
+            GroundState::Startup,
+            MovementMode::Holding,
+            50.33,
+            30.87,
+        );
         let mut interaction = InstructorInteraction {
             selected_aircraft: Some(ac.aircraft_id.clone()),
             mode: InteractionMode::PickRoute,
@@ -783,7 +798,13 @@ mod tests {
         );
 
         // Unrelated aircraft update must NOT touch ac_1's pending queue.
-        let other = aircraft("ac_2", GroundState::Startup, MovementMode::Holding, 50.34, 30.87);
+        let other = aircraft(
+            "ac_2",
+            GroundState::Startup,
+            MovementMode::Holding,
+            50.34,
+            30.87,
+        );
         interaction.reconcile_pending_route(&other);
         assert_eq!(route_box_props(&interaction, &ac, &catalog).rows.len(), 4);
 
@@ -809,10 +830,8 @@ mod tests {
             route_ids(interaction.undo_route_anchor(Some(&ac))),
             ["HOLD-C"]
         );
-        ac.physical.draft_ground_route = vec![
-            GroundAnchorId::new("HOLD-C"),
-            GroundAnchorId::new("TWY-B1"),
-        ];
+        ac.physical.draft_ground_route =
+            vec![GroundAnchorId::new("HOLD-C"), GroundAnchorId::new("TWY-B1")];
         interaction.reconcile_pending_route(&ac);
         assert_eq!(route_box_props(&interaction, &ac, &catalog).rows.len(), 1);
         assert_eq!(
@@ -826,11 +845,15 @@ mod tests {
         // 3. Moving aircraft on [A, B]: user clicks Undo (Cmd1: [A]), then a 1 Hz tick drains A
         // (auth = [B]) before server processes Cmd1, then server executes Cmd1 (auth = [A]).
         // FIFO queue stays in sync and clears cleanly on Cmd1's echo without getting stuck!
-        let mut moving = aircraft("ac_1", GroundState::TaxiOut, MovementMode::Taxiing, 50.33, 30.885);
-        moving.physical.active_ground_route = vec![
-            GroundAnchorId::new("HOLD-C"),
-            GroundAnchorId::new("TWY-B1"),
-        ];
+        let mut moving = aircraft(
+            "ac_1",
+            GroundState::TaxiOut,
+            MovementMode::Taxiing,
+            50.33,
+            30.885,
+        );
+        moving.physical.active_ground_route =
+            vec![GroundAnchorId::new("HOLD-C"), GroundAnchorId::new("TWY-B1")];
         assert_eq!(
             route_ids(interaction.undo_route_anchor(Some(&moving))),
             ["HOLD-C"]
@@ -843,7 +866,10 @@ mod tests {
         moving.physical.active_ground_route = vec![GroundAnchorId::new("HOLD-C")];
         interaction.reconcile_pending_route(&moving);
         assert!(interaction.pending_route.is_none());
-        assert_eq!(route_box_props(&interaction, &moving, &catalog).rows.len(), 1);
+        assert_eq!(
+            route_box_props(&interaction, &moving, &catalog).rows.len(),
+            1
+        );
     }
 
     #[test]
@@ -935,7 +961,13 @@ mod tests {
         ];
 
         // 1. Departing from STAND-101 (Standard): HOLD-C (15) -> TWY-B1 (15) -> TWY-B4 (30) -> HOLD-A4 (15).
-        let mut ac = aircraft("ac_1", GroundState::TaxiOut, MovementMode::Taxiing, 50.330, 30.880);
+        let mut ac = aircraft(
+            "ac_1",
+            GroundState::TaxiOut,
+            MovementMode::Taxiing,
+            50.330,
+            30.880,
+        );
         ac.physical.active_ground_route = vec![
             GroundAnchorId::new("HOLD-C"),
             GroundAnchorId::new("TWY-B1"),
@@ -953,7 +985,14 @@ mod tests {
         let summary: Vec<_> = props
             .rows
             .iter()
-            .map(|row| (row.index, row.anchor_id.as_ref(), row.leg_speed, row.is_current_target))
+            .map(|row| {
+                (
+                    row.index,
+                    row.anchor_id.as_ref(),
+                    row.leg_speed,
+                    row.is_current_target,
+                )
+            })
             .collect();
         assert_eq!(
             summary,
@@ -985,30 +1024,41 @@ mod tests {
         ac.physical.lon_deg = 30.885;
         let mid_main = route_box_props(&interaction, &ac, &catalog);
         assert_eq!(mid_main.rows[0].leg_speed, Some(RouteLegSpeed::Main30Kt));
-        assert_eq!(mid_main.rows[1].leg_speed, Some(RouteLegSpeed::Standard15Kt));
+        assert_eq!(
+            mid_main.rows[1].leg_speed,
+            Some(RouteLegSpeed::Standard15Kt)
+        );
 
         // 4. Without authoritative leg speed on an active mid-leg toward a Main anchor, the client
         // omits the unknown leg 0 speed instead of mislabeling it as 15 kt, while leg 1 remains 30 kt.
         ac.physical.active_ground_leg_speed_kt = None;
         ac.physical.lat_deg = 50.3305;
         ac.physical.lon_deg = 30.8835;
-        ac.physical.active_ground_route = vec![
-            GroundAnchorId::new("TWY-B1"),
-            GroundAnchorId::new("TWY-B4"),
-        ];
+        ac.physical.active_ground_route =
+            vec![GroundAnchorId::new("TWY-B1"), GroundAnchorId::new("TWY-B4")];
         let unknown_active = route_box_props(&interaction, &ac, &catalog);
         assert_eq!(unknown_active.rows[0].leg_speed, None);
-        assert_eq!(unknown_active.rows[1].leg_speed, Some(RouteLegSpeed::Main30Kt));
+        assert_eq!(
+            unknown_active.rows[1].leg_speed,
+            Some(RouteLegSpeed::Main30Kt)
+        );
 
         // Draft route from a non-anchor position toward TWY-B1 (Main) -> TWY-B4 (Main) knows
         // TaxiRoute::new will start from Standard -> Main (15 kt), then Main -> Main (30 kt).
-        let mut draft = aircraft("ac_1", GroundState::Startup, MovementMode::Holding, 50.3305, 30.8835);
-        draft.physical.draft_ground_route = vec![
-            GroundAnchorId::new("TWY-B1"),
-            GroundAnchorId::new("TWY-B4"),
-        ];
+        let mut draft = aircraft(
+            "ac_1",
+            GroundState::Startup,
+            MovementMode::Holding,
+            50.3305,
+            30.8835,
+        );
+        draft.physical.draft_ground_route =
+            vec![GroundAnchorId::new("TWY-B1"), GroundAnchorId::new("TWY-B4")];
         let draft_box = route_box_props(&interaction, &draft, &catalog);
-        assert_eq!(draft_box.rows[0].leg_speed, Some(RouteLegSpeed::Standard15Kt));
+        assert_eq!(
+            draft_box.rows[0].leg_speed,
+            Some(RouteLegSpeed::Standard15Kt)
+        );
         assert_eq!(draft_box.rows[1].leg_speed, Some(RouteLegSpeed::Main30Kt));
 
         // 5. Single anchor uses singular header noun.
@@ -1044,14 +1094,20 @@ mod tests {
             .expect("valid route produces filleted geometry");
 
         assert_eq!(overlay.filleted_points_m.first().copied(), Some([0.0, 0.0]));
-        assert_eq!(overlay.filleted_points_m.last().copied(), Some([100.0, 100.0]));
+        assert_eq!(
+            overlay.filleted_points_m.last().copied(),
+            Some([100.0, 100.0])
+        );
         // A 90-degree corner at [100, 0] with 100 m legs trims 20 m and inserts curved arc points.
         assert!(overlay.filleted_points_m.len() > 3);
         assert!(overlay
             .filleted_points_m
             .iter()
             .all(|&pt| (pt[0] - 100.0).hypot(pt[1]) > 1.0));
-        assert_eq!(overlay.waypoints_m, [(1, [100.0, 0.0]), (2, [100.0, 100.0])]);
+        assert_eq!(
+            overlay.waypoints_m,
+            [(1, [100.0, 0.0]), (2, [100.0, 100.0])]
+        );
 
         // Project through SectorCamera into screen pixels.
         let bounds = MapBounds::from_points([[0.0, 0.0], [100.0, 100.0]]).unwrap();
@@ -1086,7 +1142,13 @@ mod tests {
         let sector = sector::load(&manifest).unwrap();
         let airport = &sector.airports[0];
 
-        let mut ac = aircraft("ac_1", GroundState::Startup, MovementMode::Holding, 0.0, 0.0);
+        let mut ac = aircraft(
+            "ac_1",
+            GroundState::Startup,
+            MovementMode::Holding,
+            0.0,
+            0.0,
+        );
         ac.physical.draft_ground_route.push("TWY-1".into());
         let interaction = InstructorInteraction {
             selected_aircraft: Some(ac.aircraft_id.clone()),

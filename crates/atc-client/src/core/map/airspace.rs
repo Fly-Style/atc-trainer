@@ -397,10 +397,14 @@ mod tests {
             airspace_toggles(&sector, airport, false, AirspaceOverlayState::default()),
             [None, None, None]
         );
-        assert!(
-            airspace_menu_props(&sector, airport, false, AirspaceOverlayState::default(), false)
-                .is_none()
-        );
+        assert!(airspace_menu_props(
+            &sector,
+            airport,
+            false,
+            AirspaceOverlayState::default(),
+            false
+        )
+        .is_none());
         assert_eq!(
             airspace_paint(&sector, airport, false, AirspaceOverlayState::default()),
             AirspacePaint::default()

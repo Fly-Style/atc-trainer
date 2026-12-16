@@ -1,13 +1,17 @@
 use atc_client::{
     core::{
-        context_menu::MenuAction,
-        control_panel::ControlPanelAction,
-        lists::{EditableListCell, ListFilter, TrafficListKind, ASSUME_TO_EDIT_HINT},
-        role::{ClientRole, HostingState, InteractionMode, PendingOp, StudentRoleState},
-        runways::RunwayUse,
+        instructor::{action::AircraftAction, menu::MenuAction, panel::ControlPanelAction},
+        lists::{ListFilter, TrafficListKind},
+        role::{
+            ClientRole, HostingState, InstructorSubmenu, InteractionMode, PendingOp,
+            StudentRoleState,
+        },
         session::StreamState,
-        student_menu::StudentMenuAction,
-        transfers::TransferHudAction,
+        student::{
+            marks::{EditableListCell, ASSUME_TO_EDIT_HINT},
+            menu::StudentMenuAction,
+            runways::RunwayUse,
+        },
         workspace::{
             FileKind, HostStartedPayload, KeyCommand, Transition, WorkspaceConfig, WorkspaceEffect,
             WorkspaceIntent, WorkspaceState,
@@ -402,7 +406,7 @@ fn admitted_student_can_replace_mismatched_sector_and_never_emit_trainer_actions
             aircraft_id: Some(AircraftId::new("ac1")),
             anchor: point(px(0.), px(0.)),
         },
-        WorkspaceIntent::ChooseAircraftMenuAction(MenuAction::ApproveStartup),
+        WorkspaceIntent::ChooseAircraftMenuAction(MenuAction::Run(AircraftAction::ApproveStartup)),
         WorkspaceIntent::ClickPushbackMap {
             hit_anchor: Some(0),
         },
@@ -487,7 +491,11 @@ fn menu_refuses_a_stale_row_and_dispatches_a_current_command() {
     workspace.apply(WorkspaceIntent::ServerEventReceived(Box::new(
         ServerEvent::SessionState(Box::new(snapshot)),
     )));
-    let clearance = || WorkspaceIntent::ChooseAircraftMenuAction(MenuAction::ClearanceReceived);
+    let clearance = || {
+        WorkspaceIntent::ChooseAircraftMenuAction(MenuAction::Run(
+            AircraftAction::ClearanceReceived,
+        ))
+    };
     assert!(!workspace.apply(clearance()).changed);
     workspace.apply(open());
     assert!(matches!(
@@ -1453,9 +1461,9 @@ fn student_position_login_gates_workspace_and_student_menu_drives_transfers() {
     });
     // Instructor MenuAction is strictly ignored for students.
     assert!(workspace
-        .apply(WorkspaceIntent::ChooseAircraftMenuAction(
-            MenuAction::ClearanceReceived
-        ))
+        .apply(WorkspaceIntent::ChooseAircraftMenuAction(MenuAction::Run(
+            AircraftAction::ClearanceReceived
+        )))
         .effects
         .is_empty());
     let assume = workspace.apply(WorkspaceIntent::ChooseStudentMenuAction(
@@ -1513,7 +1521,7 @@ fn student_position_login_gates_workspace_and_student_menu_drives_transfers() {
     else {
         panic!("expected admitted student");
     };
-    assert!(interaction.menu_anchor.is_none());
+    assert!(interaction.menu_anchor().is_none());
     assert_eq!(
         interaction.selected_aircraft.as_ref(),
         Some(&AircraftId::new("ac_out"))
@@ -1543,9 +1551,11 @@ fn student_position_login_gates_workspace_and_student_menu_drives_transfers() {
         WorkspaceIntent::ToggleTransfersHud,
         WorkspaceIntent::TransferHudAction {
             aircraft_id: AircraftId::new("ac_out"),
-            action: TransferHudAction::AcceptOutbound,
+            action: AircraftAction::AcceptOutboundTransfer,
         },
-        WorkspaceIntent::ControlPanelAction(ControlPanelAction::AcceptOutboundTransfer),
+        WorkspaceIntent::ControlPanelAction(ControlPanelAction::Run(
+            AircraftAction::AcceptOutboundTransfer,
+        )),
     ] {
         let ignored = workspace.apply(intent);
         assert!(ignored.effects.is_empty());
@@ -1633,12 +1643,12 @@ fn instructor_emulated_neighbors_and_hybrid_transfers_drive_trainer_commands() {
         anchor: point(px(100.0), px(100.0)),
     });
     let sub = workspace.apply(WorkspaceIntent::ChooseAircraftMenuAction(
-        MenuAction::ToggleTransferSubmenu,
+        MenuAction::ToggleSubmenu(InstructorSubmenu::Transfer),
     ));
     assert!(sub.changed && sub.effects.is_empty());
-    let init = workspace.apply(WorkspaceIntent::ChooseAircraftMenuAction(
-        MenuAction::InitiateInboundTransfer(AtcCallsign::new("BBBB_TWR")),
-    ));
+    let init = workspace.apply(WorkspaceIntent::ChooseAircraftMenuAction(MenuAction::Run(
+        AircraftAction::InitiateInboundTransfer(AtcCallsign::new("BBBB_TWR")),
+    )));
     assert!(init.effects.iter().any(|e| matches!(
         e,
         WorkspaceEffect::SendTrainerCommand(cmd)
@@ -1655,7 +1665,7 @@ fn instructor_emulated_neighbors_and_hybrid_transfers_drive_trainer_commands() {
         "ac_out",
     ))));
     let accept_panel = workspace.apply(WorkspaceIntent::ControlPanelAction(
-        ControlPanelAction::AcceptOutboundTransfer,
+        ControlPanelAction::Run(AircraftAction::AcceptOutboundTransfer),
     ));
     assert!(accept_panel.effects.iter().any(|e| matches!(
         e,
@@ -1670,7 +1680,7 @@ fn instructor_emulated_neighbors_and_hybrid_transfers_drive_trainer_commands() {
     // TRANSFERS HUD dispatches 1-click RejectOutbound and CancelInbound regardless of selection.
     let reject_hud = workspace.apply(WorkspaceIntent::TransferHudAction {
         aircraft_id: AircraftId::new("ac_out"),
-        action: TransferHudAction::RejectOutbound,
+        action: AircraftAction::RejectOutboundTransfer,
     });
     assert!(reject_hud.effects.iter().any(|e| matches!(
         e,
@@ -1683,7 +1693,7 @@ fn instructor_emulated_neighbors_and_hybrid_transfers_drive_trainer_commands() {
     )));
     let cancel_hud = workspace.apply(WorkspaceIntent::TransferHudAction {
         aircraft_id: AircraftId::new("ac_in"),
-        action: TransferHudAction::CancelInbound,
+        action: AircraftAction::CancelInboundTransfer,
     });
     assert!(cancel_hud.effects.iter().any(|e| matches!(
         e,
@@ -1698,7 +1708,7 @@ fn instructor_emulated_neighbors_and_hybrid_transfers_drive_trainer_commands() {
 
 #[test]
 fn student_map_context_menu_edits_all_marks_only_when_assumed_and_preserves_visibility_and_drag() {
-    use atc_client::core::traffic::{LabelDrag, LabelInteractionOutcome, LabelOffsetStore};
+    use atc_client::core::map::traffic::{LabelDrag, LabelInteractionOutcome, LabelOffsetStore};
     use atc_shared::{
         aircraft::FlightRuleType,
         session::{AtcPosition, ConnectionState, StudentPosition},
@@ -2049,14 +2059,14 @@ fn student_map_context_menu_edits_all_marks_only_when_assumed_and_preserves_visi
         panic!("expected admitted student");
     };
     assert!(interaction.active_cell_editor.is_none());
-    assert!(interaction.menu_anchor.is_some());
+    assert!(interaction.menu_anchor().is_some());
 
     workspace.apply(WorkspaceIntent::Key(KeyCommand::Escape, Bounds::default()));
     let ClientRole::Student(StudentRoleState::Admitted { interaction, .. }) = workspace.role()
     else {
         panic!("expected admitted student");
     };
-    assert!(interaction.menu_anchor.is_none());
+    assert!(interaction.menu_anchor().is_none());
     assert_eq!(
         interaction.selected_aircraft.as_ref(),
         Some(&AircraftId::new("ac_dep"))

@@ -3,7 +3,7 @@ use std::f32::consts::TAU;
 use gpui::{point, px, rgb, rgba, Bounds, PathBuilder, Pixels, Point, Window};
 
 use crate::{
-    core::pattern_ops::PatternCircuitOverlay,
+    core::map::pattern_overlay::PatternCircuitOverlay,
     ui::theme::{ANCHOR_MAIN, PATTERN_CIRCUIT, ROUTE_AMBER},
 };
 
