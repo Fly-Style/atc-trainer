@@ -1,9 +1,10 @@
 use atc_shared::{
-    aircraft::{normalize_aviation_heading, AircraftState, MovementMode, TurnDirection},
+    aircraft::{aviation_heading, normalize_aviation_heading, AircraftState, TurnDirection},
+    geo::{clockwise_angle_deg, METRES_PER_NM},
     pattern::PatternDirection,
     performance::AircraftPerformance,
     protocol::TrainerCommand,
-    GroundState,
+    rules,
 };
 use gpui::{Bounds, Pixels, Point, SharedString};
 
@@ -11,7 +12,6 @@ use crate::sector::Airport;
 
 use super::camera::{project_map_point, viewport, MapBounds, SectorCamera};
 
-const METRES_PER_NM: f64 = 1_852.0;
 /// Minimum screen distance (px) from the aircraft before rendering a live heading vector.
 const MIN_VECTOR_DISTANCE_PX: f64 = 8.0;
 /// Minimum angular delta (degrees) before showing a Left/Right turn indicator in Auto mode.
@@ -58,9 +58,7 @@ pub struct VectorOverlayModel {
 /// Airborne aircraft outside a VFR traffic pattern are vectorable, IFR and VFR alike.
 #[must_use]
 pub fn is_vectorable(aircraft: &AircraftState) -> bool {
-    aircraft.physical.ground_state == GroundState::Flight
-        && aircraft.physical.movement_mode == MovementMode::Airborne
-        && aircraft.physical.traffic_pattern.is_none()
+    rules::vector(aircraft).is_ok()
 }
 
 /// Rounds a continuous bearing in degrees to the nearest `5°` aviation heading in `5..=360`
@@ -98,7 +96,7 @@ pub fn effective_turn_direction(
         0.0
     };
     let target = f64::from(target_heading_deg % 360);
-    let cw = (target - current).rem_euclid(360.0);
+    let cw = clockwise_angle_deg(current, target);
     let aligned = cw <= MIN_TURN_INDICATOR_DEG || (360.0 - cw) <= MIN_TURN_INDICATOR_DEG;
     if aligned {
         return None;
@@ -294,10 +292,7 @@ pub fn build_assign_heading_command(
     heading_deg: u16,
     turn_direction: TurnDirection,
 ) -> Option<TrainerCommand> {
-    if !is_vectorable(aircraft) {
-        return None;
-    }
-    let normalized = normalize_aviation_heading(heading_deg)?;
+    let (_, normalized) = rules::assign_heading(aircraft, heading_deg).ok()?;
     Some(TrainerCommand::AssignHeading {
         aircraft_id: aircraft.aircraft_id.clone(),
         heading_deg: normalized,
@@ -311,13 +306,7 @@ pub fn build_assign_altitude_command(
     aircraft: &AircraftState,
     altitude_ft: i32,
 ) -> Option<TrainerCommand> {
-    if !is_vectorable(aircraft) {
-        return None;
-    }
-    let max_alt = AircraftPerformance::for_model(aircraft.model()).max_altitude_i32();
-    if altitude_ft < 0 || altitude_ft > max_alt {
-        return None;
-    }
+    rules::assign_altitude(aircraft, altitude_ft).ok()?;
     Some(TrainerCommand::AssignAltitude {
         aircraft_id: aircraft.aircraft_id.clone(),
         altitude_ft,
@@ -331,15 +320,7 @@ pub fn build_assign_speed_command(
     aircraft: &AircraftState,
     speed_kt: Option<u16>,
 ) -> Option<TrainerCommand> {
-    if !is_vectorable(aircraft) {
-        return None;
-    }
-    if let Some(spd) = speed_kt {
-        let (min_kt, max_kt) = AircraftPerformance::for_model(aircraft.model()).speed_envelope_kt();
-        if spd < min_kt || spd > max_kt {
-            return None;
-        }
-    }
+    rules::assign_speed(aircraft, speed_kt).ok()?;
     Some(TrainerCommand::AssignSpeed {
         aircraft_id: aircraft.aircraft_id.clone(),
         speed_kt,
@@ -360,24 +341,8 @@ pub const fn step_aviation_heading(base_deg: u16, delta_deg: i16) -> u16 {
 
 /// Returns the aircraft's current heading rounded to `1..=360`.
 #[must_use]
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "rem_euclid(360.0).round() is guaranteed finite in 0..=360"
-)]
 pub fn current_heading_u16(aircraft: &AircraftState) -> u16 {
-    let raw = aircraft.physical.heading_deg;
-    let norm = if raw.is_finite() {
-        raw.rem_euclid(360.0)
-    } else {
-        0.0
-    };
-    let rounded = (norm.round() as u16) % 360;
-    if rounded == 0 {
-        360
-    } else {
-        rounded
-    }
+    aviation_heading(f64::from(aircraft.physical.heading_deg))
 }
 
 #[cfg(test)]

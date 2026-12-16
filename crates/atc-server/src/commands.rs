@@ -35,7 +35,6 @@ use crate::logging::{
 use crate::sessions::{
     lock_session, prefixed_id, publish_session_events, update_session, SessionRecord,
 };
-use crate::sim::AircraftMotion;
 
 pub fn handle_client_event(
     state: &AppState,
@@ -397,32 +396,7 @@ fn handle_trainer_command(
                 let mut rec = lock_session(arc)?;
                 let idx = aircraft_index(&rec, &aircraft_id)?;
                 let phase_before = AircraftPhase::from_physical(&rec.aircraft[idx].physical);
-                if !runway::reject_takeoff(&mut rec, idx) {
-                    let aircraft = &mut rec.aircraft[idx];
-                    if aircraft.physical.ground_state == GroundState::Flight {
-                        return Err(AppError::BadRequest(
-                            "Cannot reject takeoff in flight".into(),
-                        ));
-                    }
-                    if aircraft.physical.active_pushback.is_some()
-                        || aircraft.physical.movement_mode == MovementMode::Taxiing
-                    {
-                        return Err(AppError::BadRequest(
-                            "Cannot reject takeoff during ground movement".into(),
-                        ));
-                    }
-                    aircraft.active_path = None;
-                    aircraft.draft_path = None;
-                    aircraft.physical.ground_speed_kt = 0.0;
-                    aircraft.physical.movement_mode = MovementMode::Holding;
-                    if rec
-                        .motions
-                        .get(&aircraft_id)
-                        .is_some_and(AircraftMotion::is_flight_path_active)
-                    {
-                        rec.motions.remove(&aircraft_id);
-                    }
-                }
+                runway::reject_takeoff(&mut rec, idx)?;
                 prepare_aircraft_updated_with_phase(&mut rec, idx, phase_before)
             };
             emit.finish(LogActor::Instructor, "Triggered rejected takeoff");
@@ -1005,6 +979,7 @@ mod tests {
         let (broadcaster, _) = broadcast::channel(8);
         Arc::new(Mutex::new(SessionRecord {
             anchors: Vec::new(),
+            runways: atc_shared::runway::RunwayCatalog::default(),
             traffic_patterns: Vec::new(),
             vfr_points: Vec::new(),
             motions: Default::default(),
@@ -1153,18 +1128,18 @@ mod tests {
     #[test]
     fn step_session_auto_stops_for_occupied_anchor_and_resumes_after_blocker_removed() {
         use atc_shared::fixtures::ground_anchor;
+        use atc_shared::geo::METRES_PER_DEGREE;
         use atc_shared::{AnchorCapability, GroundAnchorId, PhysicalAircraftState};
 
-        const METRES_PER_DEGREE: f64 = 111_320.0;
         let arc = sample_record(StudentPositionType::Gnd);
         let taxi_id = AircraftId::new("ac_t");
         let blocker_id = AircraftId::new("ac_blocker");
         {
             let mut rec = arc.lock().unwrap();
-            rec.anchors = vec![
+            rec.set_anchors(vec![
                 ground_anchor("B", 0.0, 65.0 / METRES_PER_DEGREE, vec![AnchorCapability::Taxi]),
                 ground_anchor("C", 0.0, 120.0 / METRES_PER_DEGREE, vec![AnchorCapability::Taxi]),
-            ];
+            ]);
             let mut blocker = rec.aircraft[0].clone();
             blocker.aircraft_id = blocker_id.clone();
             blocker.callsign = "BLOCK1".into();
@@ -1397,7 +1372,11 @@ mod tests {
                 arc.lock().unwrap().aircraft[0].physical.active_ground_route,
                 ["B".into()]
             );
-            send(TrainerCommand::TriggerRejectedTakeoff { aircraft_id: id() }).unwrap();
+            // Rejected takeoff is refused during ordinary ground taxi holding.
+            assert!(matches!(
+                send(TrainerCommand::TriggerRejectedTakeoff { aircraft_id: id() }),
+                Err(AppError::BadRequest(_))
+            ));
             send(go()).unwrap();
             send(SetGroundRoute {
                 aircraft_id: id(),
@@ -1524,7 +1503,7 @@ mod tests {
         handle_trainer_command(
             &arc,
             "trainer:test",
-            TrainerCommand::TriggerRejectedTakeoff {
+            TrainerCommand::MarkClearanceReceived {
                 aircraft_id: AircraftId::new("ac_t"),
             },
         )
@@ -1533,7 +1512,7 @@ mod tests {
         let rec = arc.lock().unwrap();
         let aircraft = &rec.aircraft[0];
         assert_eq!(rec.active_runway, "36");
-        assert_eq!(aircraft.physical.movement_mode, MovementMode::Holding);
+        assert_eq!(aircraft.physical.ground_state, GroundState::Cleared);
         assert_eq!(aircraft.student, before);
     }
 }

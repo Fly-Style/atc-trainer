@@ -707,7 +707,7 @@ async fn phase4_student_ground_workflow_end_to_end() {
     assert_eq!(instructor_ac2_row.assigned_runway.as_deref(), Some("36R"));
     assert_eq!(instructor_ac2_row.assigned_sid.as_deref(), Some("SLV1D"));
     assert_eq!(instructor_ac2_row.sid_match, SidMatch::Valid);
-    assert_eq!(instructor_ac2_row.climb_label.as_ref(), "A50");
+    assert_eq!(instructor_ac2_row.climb_label.as_deref(), Some("A50"));
     assert_eq!(instructor_ac2_row.assigned_squawk.as_deref(), Some("4321"));
     assert_eq!(instructor_ac2_row.status, StudentStatus::Cleared);
     assert_eq!(instructor_ac2_row.scratchpad.as_deref(), Some("TWY A 36"));

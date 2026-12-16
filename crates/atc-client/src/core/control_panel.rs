@@ -20,6 +20,7 @@ use crate::sector::Anchor;
 
 use super::{
     context_menu::ground_state_label,
+    flight_plan::format_type_and_wake,
     lists::format_climb_altitude,
     pattern_ops::{
         available_pattern_runways, build_depart_pattern_command, build_extend_downwind_command,
@@ -31,7 +32,7 @@ use super::{
         resume_action_label, PatternContext,
     },
     role::{ClientRole, InstructorInteraction, InteractionMode},
-    route::{aircraft_ground_route, can_edit_ground_route, route_box_props, RouteBoxProps},
+    route::{route_box_props, RouteBoxProps},
     runway_ops::{
         active_clearance_summary, build_go_around_command, build_reject_takeoff_command,
         build_takeoff_command, landing_option_short_label, runway_eligibility, LANDING_OPTIONS,
@@ -118,9 +119,10 @@ pub(crate) fn is_pushback_in_progress(physical: &PhysicalAircraftState) -> bool 
 pub(crate) fn ground_movement_eligibility(
     physical: &PhysicalAircraftState,
 ) -> GroundMovementEligibility {
+    use atc_shared::rules;
     use GroundState::{Arrived, Startup, TaxiIn, TaxiOut};
 
-    if !can_edit_ground_route(physical.ground_state) {
+    if rules::set_ground_route(physical).is_err() {
         return GroundMovementEligibility {
             terminal_action: None,
             starting_taxi: false,
@@ -131,29 +133,23 @@ pub(crate) fn ground_movement_eligibility(
     }
 
     let starting_taxi = matches!(physical.ground_state, Startup | Arrived);
-    let has_route = !aircraft_ground_route(physical).is_empty();
     let taxiing = physical.movement_mode == MovementMode::Taxiing;
-    let on_runway_roll = matches!(
-        physical.movement_mode,
-        MovementMode::Lineup | MovementMode::TakeoffRoll | MovementMode::LandingRoll
-    );
-    let stationary = physical.ground_speed_kt == 0.0 && !taxiing && !on_runway_roll;
-    let can_finish_taxi = stationary
-        && matches!(
-            physical.movement_mode,
-            MovementMode::Parked | MovementMode::Holding
-        );
     let terminal_action = match physical.ground_state {
         TaxiOut => Some(TerminalGroundAction::MarkDepReady),
         TaxiIn => Some(TerminalGroundAction::Shutdown),
         _ => None,
     };
+    let can_finish_taxi = match physical.ground_state {
+        TaxiOut => rules::mark_dep_ready(physical).is_ok(),
+        TaxiIn => rules::mark_shutdown(physical).is_ok(),
+        _ => false,
+    };
 
     GroundMovementEligibility {
         terminal_action,
         starting_taxi,
-        can_move: has_route && stationary,
-        can_stop: !starting_taxi && taxiing,
+        can_move: rules::move_ground(physical).is_ok(),
+        can_stop: rules::stop_ground(physical).is_ok() && taxiing,
         can_finish_taxi,
     }
 }
@@ -548,18 +544,7 @@ fn runway_control_props(
 }
 
 fn normalized_heading_u16(heading_deg: f32) -> u16 {
-    let norm = if heading_deg.is_finite() {
-        heading_deg.rem_euclid(360.0)
-    } else {
-        0.0
-    };
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "rem_euclid(360.0).round() is guaranteed finite in 0.0..=360.0"
-    )]
-    let rounded = (norm.round() as u16) % 360;
-    rounded
+    atc_shared::aircraft::aviation_heading(f64::from(heading_deg))
 }
 
 #[expect(
@@ -846,33 +831,13 @@ fn route_slot(
 }
 
 #[must_use]
-fn format_type_and_wake(aircraft: &AircraftState) -> SharedString {
-    let wake = aircraft.wake_turbulence.as_code();
-    let mut text = String::with_capacity(aircraft.aircraft_type.len() + 1 + wake.len());
-    text.push_str(&aircraft.aircraft_type);
-    text.push('/');
-    text.push_str(wake);
-    SharedString::from(text)
-}
-
-#[must_use]
 fn format_speed_heading(physical: &PhysicalAircraftState) -> SharedString {
     let speed = if physical.ground_speed_kt.is_finite() && physical.ground_speed_kt > 0.0 {
         physical.ground_speed_kt
     } else {
         0.0
     };
-    let heading_norm = if physical.heading_deg.is_finite() {
-        physical.heading_deg.rem_euclid(360.0)
-    } else {
-        0.0
-    };
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "rem_euclid(360.0).round() is guaranteed finite in 0.0..=360.0"
-    )]
-    let heading = (heading_norm.round() as u16) % 360;
+    let heading = atc_shared::aircraft::aviation_heading(f64::from(physical.heading_deg));
 
     if physical.ground_state == GroundState::Flight {
         let altitude = if physical.altitude_ft.is_finite() && physical.altitude_ft > 0.0 {
@@ -917,11 +882,10 @@ pub fn student_marks_props(aircraft: &AircraftState) -> StudentMarksProps {
     } else if let Some(sid) = student.assigned_sid.as_deref() {
         push_token(&mut line_one, sid);
     }
-    let climb = format_climb_altitude(
+    if let Some(climb) = format_climb_altitude(
         student.assigned_altitude_ft,
         aircraft.flight_plan.flight_rules,
-    );
-    if climb != "---" {
+    ) {
         push_token(&mut line_one, &climb);
     }
     let line_one: SharedString = if line_one.is_empty() {
@@ -1351,32 +1315,22 @@ pub(crate) fn command_for_action_in_session(
             PatternDeparture::ViaVfrPoint { point_name },
         ),
         ControlPanelAction::AcceptOutboundTransfer
-            if matches!(
-                aircraft.student.pending_transfer,
-                Some(PendingTransfer::Outbound { .. })
-            ) =>
+            if atc_shared::rules::require_pending_outbound(&aircraft.student).is_ok() =>
         {
             Some(TrainerCommand::AcceptOutboundTransfer { aircraft_id })
         }
         ControlPanelAction::RejectOutboundTransfer
-            if matches!(
-                aircraft.student.pending_transfer,
-                Some(PendingTransfer::Outbound { .. })
-            ) =>
+            if atc_shared::rules::require_pending_outbound(&aircraft.student).is_ok() =>
         {
             Some(TrainerCommand::RejectOutboundTransfer { aircraft_id })
         }
         ControlPanelAction::CancelInboundTransfer
-            if matches!(
-                aircraft.student.pending_transfer,
-                Some(PendingTransfer::Inbound { .. })
-            ) =>
+            if atc_shared::rules::require_pending_inbound(&aircraft.student).is_ok() =>
         {
             Some(TrainerCommand::CancelInboundTransfer { aircraft_id })
         }
         ControlPanelAction::InitiateInboundTransfer(from_position)
-            if aircraft.student.label_control != LabelControlState::Assumed
-                && aircraft.student.pending_transfer.is_none() =>
+            if atc_shared::rules::initiate_inbound_transfer(&aircraft.student).is_ok() =>
         {
             let canonical = emulated_neighbors.iter().find(|neighbor| {
                 neighbor
@@ -1557,7 +1511,7 @@ mod tests {
         let role = instructor_selecting(&aircraft.aircraft_id, InteractionMode::Idle);
 
         let moving = control_panel_props(&role, Some(&aircraft), &[], map_bounds()).unwrap();
-        assert_eq!(moving.speed_heading.as_ref(), "GS 15 kt · HDG 000°");
+        assert_eq!(moving.speed_heading.as_ref(), "GS 15 kt · HDG 360°");
         assert_eq!(moving.motion_status, MotionStatus::Moving);
         assert_eq!(moving.motion_status.label(), "Moving");
 
@@ -1614,7 +1568,7 @@ mod tests {
         aircraft.physical.ground_speed_kt = -5.0;
         aircraft.physical.heading_deg = f32::INFINITY;
         let sanitized = control_panel_props(&role, Some(&aircraft), &[], Bounds::default()).unwrap();
-        assert_eq!(sanitized.speed_heading.as_ref(), "GS 0 kt · HDG 000°");
+        assert_eq!(sanitized.speed_heading.as_ref(), "GS 0 kt · HDG 360°");
         assert!(sanitized.max_height.is_none());
     }
 
@@ -1626,28 +1580,34 @@ mod tests {
 
         let catalog = [
             Anchor {
-                id: "HOLD-C".into(),
-                lat_deg: 50.335,
-                lon_deg: 30.887,
+                ground: atc_shared::GroundAnchor {
+                    id: "HOLD-C".into(),
+                    lat_deg: 50.335,
+                    lon_deg: 30.887,
+                    speed_class: AnchorSpeedClass::Standard,
+                    capabilities: vec![AnchorCapability::Taxi],
+                },
                 position: [0.0, 0.0],
-                speed_class: AnchorSpeedClass::Standard,
-                capabilities: vec![AnchorCapability::Taxi],
             },
             Anchor {
-                id: "TWY-B1".into(),
-                lat_deg: 50.336,
-                lon_deg: 30.888,
+                ground: atc_shared::GroundAnchor {
+                    id: "TWY-B1".into(),
+                    lat_deg: 50.336,
+                    lon_deg: 30.888,
+                    speed_class: AnchorSpeedClass::Main,
+                    capabilities: vec![AnchorCapability::Taxi],
+                },
                 position: [100.0, 100.0],
-                speed_class: AnchorSpeedClass::Main,
-                capabilities: vec![AnchorCapability::Taxi],
             },
             Anchor {
-                id: "TWY-B2".into(),
-                lat_deg: 50.337,
-                lon_deg: 30.888,
+                ground: atc_shared::GroundAnchor {
+                    id: "TWY-B2".into(),
+                    lat_deg: 50.337,
+                    lon_deg: 30.888,
+                    speed_class: AnchorSpeedClass::Main,
+                    capabilities: vec![AnchorCapability::Taxi],
+                },
                 position: [100.0, 200.0],
-                speed_class: AnchorSpeedClass::Main,
-                capabilities: vec![AnchorCapability::Taxi],
             },
         ];
         let a1 = GroundAnchorId::new("HOLD-C");
@@ -2447,7 +2407,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             arr_props.speed_heading.as_ref(),
-            "ALT 2500 ft · GS 160 kt · HDG 000°"
+            "ALT 2500 ft · GS 160 kt · HDG 360°"
         );
         assert_eq!(arr_props.motion_status, MotionStatus::Airborne);
         let arr_runway = arr_props.runway.expect("airborne runway section");

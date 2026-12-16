@@ -1,27 +1,15 @@
-use std::f64::consts::PI;
-
 use atc_shared::{
     aircraft::{
         AircraftState, LandingOption, MovementMode, PhysicalAircraftState, RunwayClearance,
     },
-    pattern::TrafficPatternState,
     protocol::TrainerCommand,
-    GroundAnchorId, GroundState,
+    rules::{self, Refusal},
+    runway::RunwayCatalog,
 };
 
 use crate::sector::Anchor;
 
-use super::{
-    anchors::{runway_designator, supports_runway_landing, supports_runway_takeoff},
-    pattern_ops::find_tdz_anchor_for_runway,
-    role::{InstructorInteraction, InteractionMode},
-};
-
-/// Largest distance in metres from a `TORA` anchor where a stationary aircraft can take off.
-/// Matches `atc-server`'s `TORA_TOLERANCE_M`.
-pub const TORA_TOLERANCE_M: f64 = 10.0;
-
-const METRES_PER_DEGREE: f64 = 6_371_000.0 * PI / 180.0;
+use super::role::{InstructorInteraction, InteractionMode};
 
 /// All four `TDZ`-gated landing options in display order.
 pub const LANDING_OPTIONS: [LandingOption; 4] = [
@@ -51,88 +39,25 @@ pub struct RunwayEligibility {
     pub can_go_around: bool,
 }
 
-/// Flat-earth local-plane distance in metres between two `(lat_deg, lon_deg)` points.
-#[must_use]
-pub fn distance_m(from: (f64, f64), to: (f64, f64)) -> f64 {
-    let cos_lat = from.0.to_radians().cos();
-    let dlon = (to.1 - from.1 + 180.0).rem_euclid(360.0) - 180.0;
-    let east = dlon * cos_lat * METRES_PER_DEGREE;
-    let north = (to.0 - from.0) * METRES_PER_DEGREE;
-    east.hypot(north)
-}
-
 /// Evaluates instructor Tower runway command eligibility for `physical` at `anchors`.
 #[must_use]
 pub fn runway_eligibility(
     physical: &PhysicalAircraftState,
     anchors: &[Anchor],
 ) -> RunwayEligibility {
-    let stationary = physical.ground_speed_kt == 0.0
-        && matches!(
-            physical.movement_mode,
-            MovementMode::Holding | MovementMode::Parked
-        );
-    let takeoff_ground_state = matches!(
-        physical.ground_state,
-        GroundState::TaxiOut | GroundState::DepReady
-    );
-    let (takeoff_runway, post_stop_and_go) = if stationary && takeoff_ground_state {
-        match &physical.runway_clearance {
-            Some(RunwayClearance::Landing {
-                runway,
-                option: LandingOption::StopAndGo,
-            }) => (Some(runway.clone()), true),
-            _ => {
-                let runway = anchors
-                    .iter()
-                    .filter(|anchor| supports_runway_takeoff(anchor))
-                    .find(|anchor| {
-                        distance_m(
-                            (anchor.lat_deg, anchor.lon_deg),
-                            (physical.lat_deg, physical.lon_deg),
-                        ) <= TORA_TOLERANCE_M
-                    })
-                    .and_then(|anchor| runway_designator(&anchor.id));
-                (runway, false)
-            }
-        }
-    } else {
-        (None, false)
-    };
+    let runways = RunwayCatalog::from_anchors(anchors.iter().map(|anchor| &anchor.ground));
+    let takeoff_grant = rules::takeoff(physical, &runways).ok();
+    let takeoff_runway = takeoff_grant.map(|grant| grant.runway.to_string());
+    let post_stop_and_go = takeoff_grant.is_some_and(|grant| grant.post_stop_and_go);
+    let can_takeoff_into_pattern =
+        takeoff_grant.is_some_and(|grant| runways.tdz(grant.runway).is_some());
 
-    let can_takeoff_into_pattern = takeoff_runway
-        .as_deref()
-        .is_some_and(|runway| find_tdz_anchor_for_runway(anchors, runway).is_some());
-
-    let can_reject_takeoff = physical.ground_state == GroundState::DepReady
-        && matches!(
-            physical.movement_mode,
-            MovementMode::Lineup | MovementMode::TakeoffRoll
-        );
-    let is_airborne = physical.ground_state == GroundState::Flight;
-    let (can_land, pattern_landing_blocked) = match physical.traffic_pattern.as_ref() {
-        Some(pattern) => {
-            if !is_airborne {
-                (false, false)
-            } else if pattern.can_accept_landing() {
-                (
-                    find_tdz_anchor_for_runway(anchors, &pattern.runway).is_some(),
-                    false,
-                )
-            } else {
-                (false, true)
-            }
-        }
-        None => (is_airborne && anchors.iter().any(supports_runway_landing), false),
-    };
-    let can_go_around = is_airborne
-        && (matches!(
-            physical.runway_clearance,
-            Some(RunwayClearance::Landing { .. })
-        ) || physical
-            .traffic_pattern
-            .as_ref()
-            .is_some_and(TrafficPatternState::can_accept_landing));
+    let can_reject_takeoff = rules::reject_takeoff(physical).is_ok();
+    let land_result = rules::can_land_any(physical, &runways);
+    let can_land = land_result.is_ok();
+    let pattern_landing_blocked =
+        matches!(land_result, Err(Refusal::PatternLandingRequiresBaseToFinal));
+    let can_go_around = rules::go_around(physical).is_ok();
 
     RunwayEligibility {
         takeoff_runway,
@@ -213,8 +138,9 @@ pub fn build_takeoff_command(
     aircraft: &AircraftState,
     anchors: &[Anchor],
 ) -> Option<TrainerCommand> {
-    runway_eligibility(&aircraft.physical, anchors)
-        .takeoff_runway
+    let runways = RunwayCatalog::from_anchors(anchors.iter().map(|anchor| &anchor.ground));
+    rules::takeoff(&aircraft.physical, &runways)
+        .ok()
         .map(|_| TrainerCommand::Takeoff {
             aircraft_id: aircraft.aircraft_id.clone(),
         })
@@ -223,8 +149,8 @@ pub fn build_takeoff_command(
 /// Builds `TrainerCommand::TriggerRejectedTakeoff` only during line-up or takeoff roll.
 #[must_use]
 pub fn build_reject_takeoff_command(aircraft: &AircraftState) -> Option<TrainerCommand> {
-    runway_eligibility(&aircraft.physical, &[])
-        .can_reject_takeoff
+    rules::reject_takeoff(&aircraft.physical)
+        .is_ok()
         .then(|| TrainerCommand::TriggerRejectedTakeoff {
             aircraft_id: aircraft.aircraft_id.clone(),
         })
@@ -239,30 +165,20 @@ pub fn build_land_command(
     anchor: &Anchor,
     option: LandingOption,
 ) -> Option<TrainerCommand> {
-    if aircraft.physical.ground_state != GroundState::Flight || !supports_runway_landing(anchor) {
-        return None;
-    }
-    if let Some(pattern) = aircraft.physical.traffic_pattern.as_ref() {
-        if !pattern.can_accept_landing() {
-            return None;
-        }
-        let anchor_runway = runway_designator(&anchor.id)?;
-        if !anchor_runway.eq_ignore_ascii_case(&pattern.runway) {
-            return None;
-        }
-    }
+    rules::land(&aircraft.physical, &anchor.ground).ok()?;
     Some(TrainerCommand::Land {
         aircraft_id: aircraft.aircraft_id.clone(),
-        anchor_id: GroundAnchorId::new(anchor.id.as_str()),
+        anchor_id: anchor.ground.id.clone(),
         option,
     })
 }
 
-/// Builds `TrainerCommand::TriggerGoAround` only for an airborne aircraft on an active approach.
+/// Builds `TrainerCommand::TriggerGoAround` only for an airborne aircraft on an active approach
+/// or established on `BASE-TO-FINAL` in a traffic pattern.
 #[must_use]
 pub fn build_go_around_command(aircraft: &AircraftState) -> Option<TrainerCommand> {
-    runway_eligibility(&aircraft.physical, &[])
-        .can_go_around
+    rules::go_around(&aircraft.physical)
+        .is_ok()
         .then(|| TrainerCommand::TriggerGoAround {
             aircraft_id: aircraft.aircraft_id.clone(),
         })
@@ -365,12 +281,14 @@ mod tests {
         capabilities: &[AnchorCapability],
     ) -> Anchor {
         Anchor {
-            id: id.into(),
-            lat_deg,
-            lon_deg,
+            ground: atc_shared::GroundAnchor {
+                id: id.into(),
+                lat_deg,
+                lon_deg,
+                speed_class: AnchorSpeedClass::Main,
+                capabilities: capabilities.to_vec(),
+            },
             position: [0.0, 0.0],
-            speed_class: AnchorSpeedClass::Main,
-            capabilities: capabilities.to_vec(),
         }
     }
 

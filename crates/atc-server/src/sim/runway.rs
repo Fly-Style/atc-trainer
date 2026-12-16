@@ -4,32 +4,20 @@
 //! anchors of the session catalog. The airborne parts use [`step_airborne`].
 
 use atc_shared::aircraft::{
-    AirborneTargets, LandingOption, MovementMode, PhysicalAircraftState, RunwayClearance,
+    aviation_heading, AirborneTargets, LandingOption, MovementMode, PhysicalAircraftState,
+    RunwayClearance,
 };
+use atc_shared::geo::{turn_delta_deg, METRES_PER_NM, METRES_PER_SECOND_PER_KNOT};
 use atc_shared::ground::{GroundAnchor, GroundState};
 use atc_shared::performance::AircraftPerformance;
+use atc_shared::visibility::ControlledVolume;
 
-use super::airborne::heading_delta_deg;
 use super::{
-    advance_speed, normalize_heading_f32, sanitize_speed, step_airborne, AirborneMotion,
-    AirborneTarget, LocalPlane, TurnDirection,
+    advance_speed, locate_aircraft, normalize_heading_f32, sanitize_speed, step_airborne,
+    AirborneMotion, AirborneTarget, LocalPlane, TurnDirection,
 };
 
-const METRES_PER_NM: f64 = 1_852.0;
 const FEET_PER_METRE: f64 = 1.0 / 0.3048;
-
-/// Tower line of sight: a departing aircraft leaves the session outside these limits.
-pub const TOWER_LINE_OF_SIGHT: TowerLineOfSight = TowerLineOfSight {
-    max_distance_nm: 10.0,
-    max_altitude_ft: 4_000.0,
-};
-
-/// Distance from the airport and altitude limits of the tower view.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct TowerLineOfSight {
-    pub max_distance_nm: f64,
-    pub max_altitude_ft: f64,
-}
 
 /// Departure climb target when the flight plan has no cruise altitude.
 pub const DEFAULT_DEPARTURE_CLIMB_FT: f64 = 5_000.0;
@@ -39,117 +27,25 @@ pub const GO_AROUND_CLIMB_FT: f64 = 1_000.0;
 pub const TOUCHDOWN_MAX_ALTITUDE_FT: f32 = 100.0;
 /// Glidepath angle of the final approach.
 pub const GLIDEPATH_DEG: f64 = 3.0;
-const LINEUP_TURN_DEG_PER_SEC: f64 = 15.0;
-const ESTABLISHED_CROSS_TRACK_M: f64 = 150.0;
-const ESTABLISHED_HEADING_DEG: f64 = 15.0;
+pub(super) const LINEUP_TURN_DEG_PER_SEC: f64 = 15.0;
+pub(super) const ESTABLISHED_CROSS_TRACK_M: f64 = 150.0;
+pub(super) const ESTABLISHED_HEADING_DEG: f64 = 15.0;
 const MIN_FINAL_FIX_M: f64 = METRES_PER_NM;
 
-/// Runway designator, such as `18L`, from an anchor ID such as `RWY-18L-TORA`.
+/// Report a departing aircraft in flight that has exited `volume`.
 #[must_use]
-pub fn runway_designator(anchor_id: &str) -> Option<String> {
-    let mut parts = anchor_id.split('-');
-    let (Some(prefix), Some(designator), Some(_kind), None) =
-        (parts.next(), parts.next(), parts.next(), parts.next())
-    else {
-        return None;
-    };
-    if !prefix.eq_ignore_ascii_case("RWY") {
-        return None;
-    }
-    parse_designator(designator).map(|(number, side)| format!("{number:02}{side}"))
-}
-
-fn parse_designator(designator: &str) -> Option<(u8, &'static str)> {
-    let upper = designator.to_ascii_uppercase();
-    let digits = upper.trim_end_matches(['L', 'C', 'R']);
-    let side = match &upper[digits.len()..] {
-        "" => "",
-        "L" => "L",
-        "C" => "C",
-        "R" => "R",
-        _ => return None,
-    };
-    let number: u8 = digits.parse().ok()?;
-    (digits.len() == 2 && (1..=36).contains(&number)).then_some((number, side))
-}
-
-fn reciprocal_designator(designator: &str) -> Option<String> {
-    let (number, side) = parse_designator(designator)?;
-    let side = match side {
-        "L" => "R",
-        "R" => "L",
-        other => other,
-    };
-    Some(format!("{:02}{side}", (number + 17) % 36 + 1))
-}
-
-fn tdz_anchor<'a>(catalog: &'a [GroundAnchor], designator: &str) -> Option<&'a GroundAnchor> {
-    let id = format!("RWY-{designator}-TDZ");
-    catalog
-        .iter()
-        .find(|anchor| anchor.id.as_str().eq_ignore_ascii_case(&id))
-}
-
-/// True course of a runway in degrees: from its `TDZ` anchor to the reciprocal `TDZ` anchor.
-/// Without both anchors, the course is the designator number times ten.
-#[must_use]
-pub fn runway_course_deg(catalog: &[GroundAnchor], designator: &str) -> Option<f64> {
-    let (number, _) = parse_designator(designator)?;
-    let own = tdz_anchor(catalog, designator);
-    let far = reciprocal_designator(designator).and_then(|far| tdz_anchor(catalog, &far));
-    Some(match (own, far) {
-        (Some(own), Some(far)) => {
-            let [east, north] =
-                LocalPlane::at(own.lat_deg, own.lon_deg).project(far.lat_deg, far.lon_deg);
-            east.atan2(north).to_degrees().rem_euclid(360.0)
-        }
-        _ => f64::from(number) * 10.0 % 360.0,
-    })
-}
-
-/// Distance in metres between two `(lat, lon)` positions on the local plane of `from`.
-#[must_use]
-pub fn distance_m(from: (f64, f64), to: (f64, f64)) -> f64 {
-    let [east, north] = LocalPlane::at(from.0, from.1).project(to.0, to.1);
-    east.hypot(north)
-}
-
-/// Mean position of the catalog anchors, used as the airport reference point.
-/// The mean uses offsets from the first anchor, so it is correct across the 180° meridian.
-#[must_use]
-pub fn airport_reference(catalog: &[GroundAnchor]) -> Option<(f64, f64)> {
-    let first = catalog.first()?;
-    let plane = LocalPlane::at(first.lat_deg, first.lon_deg);
-    let count = catalog.len() as f64;
-    let [east, north] = catalog.iter().fold([0.0, 0.0], |[east, north], anchor| {
-        let [e, n] = plane.project(anchor.lat_deg, anchor.lon_deg);
-        [east + e / count, north + n / count]
-    });
-    Some(plane.unproject([east, north]))
-}
-
-/// Report a departing aircraft in flight that is outside [`TOWER_LINE_OF_SIGHT`].
-#[must_use]
-pub fn departure_left_tower_view(
+pub fn departure_left_controlled_volume(
     aircraft: &PhysicalAircraftState,
     airport: Option<(f64, f64)>,
+    volume: ControlledVolume,
 ) -> bool {
-    if aircraft.ground_state != GroundState::Flight
-        || aircraft.traffic_pattern.is_some()
-        || !matches!(
+    aircraft.ground_state == GroundState::Flight
+        && aircraft.traffic_pattern.is_none()
+        && matches!(
             aircraft.runway_clearance,
             Some(RunwayClearance::Takeoff { .. })
         )
-    {
-        return false;
-    }
-    if f64::from(aircraft.altitude_ft) > TOWER_LINE_OF_SIGHT.max_altitude_ft {
-        return true;
-    }
-    airport.is_some_and(|airport| {
-        distance_m(airport, (aircraft.lat_deg, aircraft.lon_deg))
-            > TOWER_LINE_OF_SIGHT.max_distance_nm * METRES_PER_NM
-    })
+        && !volume.contains(airport, aircraft)
 }
 
 /// Motion that replaces the current runway motion after a tick.
@@ -192,7 +88,7 @@ impl TakeoffRoll {
 
     pub(crate) fn step(&self, aircraft: &mut PhysicalAircraftState, dt_secs: f64) -> RunwayNext {
         if aircraft.movement_mode == MovementMode::Lineup {
-            let delta = heading_delta_deg(
+            let delta = turn_delta_deg(
                 f64::from(aircraft.heading_deg),
                 self.course_deg,
                 TurnDirection::Shortest,
@@ -227,7 +123,7 @@ impl TakeoffRoll {
         aircraft.movement_mode = MovementMode::Airborne;
         aircraft.air_speed_kt = Some(aircraft.ground_speed_kt);
         aircraft.airborne_targets = Some(AirborneTargets {
-            heading_deg: Some(aviation_heading_u16(self.course_deg)),
+            heading_deg: Some(aviation_heading(self.course_deg)),
             turn_direction: TurnDirection::Shortest,
             altitude_ft: Some(self.climb_altitude_ft.round() as i32),
             speed_kt: None,
@@ -268,12 +164,7 @@ impl Approach {
         course_deg: f64,
         option: LandingOption,
     ) -> Self {
-        let speed_mps = performance.approach_kt * 1_852.0 / 3_600.0;
-        let turn_rad_per_sec = performance
-            .turn_rate_deg_per_sec(performance.approach_kt)
-            .to_radians()
-            .max(f64::EPSILON);
-        let turn_radius_m = speed_mps / turn_rad_per_sec;
+        let turn_radius_m = performance.turn_radius_m(performance.approach_kt);
         Self {
             performance,
             tdz: (tdz.lat_deg, tdz.lon_deg),
@@ -328,7 +219,7 @@ impl Approach {
         let ([east, north], along_m, cross_m) = self.track(aircraft);
         let (sin, cos) = self.course_deg.to_radians().sin_cos();
         let to_fix_m = (east + sin * self.final_fix_m).hypot(north + cos * self.final_fix_m);
-        let heading_error = heading_delta_deg(
+        let heading_error = turn_delta_deg(
             f64::from(aircraft.heading_deg),
             self.course_deg,
             TurnDirection::Shortest,
@@ -363,7 +254,7 @@ impl Approach {
         // On final, the aircraft descends to the glidepath and does not climb to it.
         let current_ft = f64::from(aircraft.altitude_ft);
         let tas = sanitize_speed(aircraft.air_speed_kt.unwrap_or(aircraft.ground_speed_kt));
-        let next_along_m = along_m - tas * 1_852.0 / 3_600.0 * dt_secs;
+        let next_along_m = along_m - tas * METRES_PER_SECOND_PER_KNOT * dt_secs;
         let base_alt_ft = self.altitude_override_ft.unwrap_or(current_ft);
         let altitude_ft = if self.on_final {
             glidepath_ft(next_along_m).min(base_alt_ft)
@@ -480,7 +371,7 @@ pub fn go_around(
     aircraft.runway_clearance = None;
     let climb_ft = f64::from(aircraft.altitude_ft.max(0.0)) + GO_AROUND_CLIMB_FT;
     aircraft.airborne_targets = Some(AirborneTargets {
-        heading_deg: Some(aviation_heading_u16(course_deg)),
+        heading_deg: Some(aviation_heading(course_deg)),
         turn_direction: TurnDirection::Shortest,
         altitude_ft: Some(climb_ft.round() as i32),
         speed_kt: None,
@@ -493,26 +384,12 @@ pub fn go_around(
     )
 }
 
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "rem_euclid(360.0).round() is bounded in 0..=360"
-)]
-fn aviation_heading_u16(deg: f64) -> u16 {
-    let rounded = (deg.rem_euclid(360.0).round() as u16) % 360;
-    if rounded == 0 {
-        360
-    } else {
-        rounded
-    }
-}
-
 fn glidepath_ft(distance_m: f64) -> f64 {
     distance_m.max(0.0) * GLIDEPATH_DEG.to_radians().tan() * FEET_PER_METRE
 }
 
 fn heading_aligned(aircraft: &PhysicalAircraftState, course_deg: f64) -> bool {
-    heading_delta_deg(
+    turn_delta_deg(
         f64::from(aircraft.heading_deg),
         course_deg,
         TurnDirection::Shortest,
@@ -523,28 +400,9 @@ fn heading_aligned(aircraft: &PhysicalAircraftState, course_deg: f64) -> bool {
 
 fn move_along(aircraft: &mut PhysicalAircraftState, course_deg: f64, travel_m: f64) {
     let (sin, cos) = course_deg.to_radians().sin_cos();
-    LocalPlane::at(aircraft.lat_deg, aircraft.lon_deg)
-        .locate([travel_m * sin, travel_m * cos], aircraft);
-}
-
-#[cfg(test)]
-mod tests {
-    use atc_shared::ground::{AnchorSpeedClass, GroundAnchor};
-
-    use super::airport_reference;
-
-    #[test]
-    fn airport_reference_is_the_anchor_centre_across_the_180_degree_meridian() {
-        let anchor = |id: &str, lon_deg: f64| GroundAnchor {
-            id: id.into(),
-            lat_deg: -16.8,
-            lon_deg,
-            speed_class: AnchorSpeedClass::Standard,
-            capabilities: Vec::new(),
-        };
-        let (lat, lon) = airport_reference(&[anchor("E", 179.99), anchor("W", -179.99)]).unwrap();
-        assert!((lat + 16.8).abs() < 1e-9);
-        assert!(lon.abs() > 179.999, "reference longitude {lon}");
-        assert_eq!(airport_reference(&[]), None);
-    }
+    locate_aircraft(
+        LocalPlane::at(aircraft.lat_deg, aircraft.lon_deg),
+        [travel_m * sin, travel_m * cos],
+        aircraft,
+    );
 }

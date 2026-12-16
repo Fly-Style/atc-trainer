@@ -13,9 +13,9 @@ pub use airborne::{step_airborne, AirborneMotion, AirborneTarget, TurnDirection}
 use flight_path::FlightPathMotion;
 use ground::{PushbackMotion, TaxiRoute, OCCUPIED_STANDOFF_M};
 pub use ground::TrafficSnapshot;
-#[cfg(test)]
-use kinematics::{METRES_PER_DEGREE, METRES_PER_SECOND_PER_KNOT};
-use kinematics::{advance_speed, normalize_heading_f32, sanitize_speed, LocalPlane};
+use kinematics::{
+    advance_speed, locate_aircraft, normalize_heading_f32, sanitize_speed, LocalPlane,
+};
 pub use pattern::{DirectToPoint, TrafficPatternMotion};
 use runway::{Approach, Rollout, RunwayNext, TakeoffRoll};
 pub(crate) use tick::spawn_session_loop;

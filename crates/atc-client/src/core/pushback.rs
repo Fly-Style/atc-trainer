@@ -4,7 +4,7 @@ use super::{
     role::{InstructorInteraction, InteractionMode},
 };
 use crate::sector::Anchor;
-use atc_shared::{ids::AircraftId, protocol::TrainerCommand, GroundAnchorId};
+use atc_shared::{ids::AircraftId, protocol::TrainerCommand};
 use gpui::{px, size, Bounds, Pixels, Point, SharedString};
 use std::fmt::Write as _;
 
@@ -25,8 +25,9 @@ impl PushbackTarget {
     #[must_use]
     fn new(index: usize, anchor: &Anchor, sorted_headings: Vec<u16>) -> Self {
         const HEADER_SUFFIX: &str = " · Heading";
-        let mut header = String::with_capacity(anchor.id.len() + HEADER_SUFFIX.len());
-        header.push_str(&anchor.id);
+        let id = anchor.id();
+        let mut header = String::with_capacity(id.len() + HEADER_SUFFIX.len());
+        header.push_str(id);
         header.push_str(HEADER_SUFFIX);
 
         let mut headings = Vec::with_capacity(sorted_headings.len());
@@ -110,7 +111,7 @@ impl InstructorInteraction {
             self.cancel_pushback();
             return Some(command);
         };
-        let mut sorted = Vec::with_capacity(anchor.capabilities.len());
+        let mut sorted = Vec::with_capacity(anchor.ground.capabilities.len());
         sorted.push(first);
         sorted.push(second);
         sorted.extend(headings);
@@ -148,7 +149,7 @@ fn start_pushback(
 ) -> TrainerCommand {
     TrainerCommand::StartPushback {
         aircraft_id: aircraft_id.clone(),
-        anchor_id: GroundAnchorId::new(anchor.id.as_str()),
+        anchor_id: anchor.ground.id.clone(),
         facing_deg,
         with_startup,
     }
@@ -264,19 +265,21 @@ mod tests {
 
     fn anchor(headings: &[u16]) -> Anchor {
         Anchor {
-            id: "PB-101".into(),
-            lat_deg: 0.0,
-            lon_deg: 0.0,
+            ground: atc_shared::GroundAnchor {
+                id: "PB-101".into(),
+                lat_deg: 0.0,
+                lon_deg: 0.0,
+                speed_class: AnchorSpeedClass::Standard,
+                capabilities: std::iter::once(AnchorCapability::Taxi)
+                    .chain(
+                        headings
+                            .iter()
+                            .copied()
+                            .map(AnchorCapability::PushbackFacing),
+                    )
+                    .collect(),
+            },
             position: [0.0; 2],
-            speed_class: AnchorSpeedClass::Standard,
-            capabilities: std::iter::once(AnchorCapability::Taxi)
-                .chain(
-                    headings
-                        .iter()
-                        .copied()
-                        .map(AnchorCapability::PushbackFacing),
-                )
-                .collect(),
         }
     }
 
@@ -402,7 +405,7 @@ mod tests {
         let mut interaction = picking(true);
         let first = anchor(&[90, 270]);
         let mut second = anchor(&[180]);
-        second.id = "PB-102".into();
+        second.ground.id = "PB-102".into();
 
         assert!(!interaction.dismiss_pushback_target());
         assert!(interaction.pick_pushback_target(1, &first).is_none());

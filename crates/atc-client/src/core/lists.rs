@@ -1,5 +1,3 @@
-use std::borrow::Cow;
-
 use atc_shared::{
     aircraft::{
         AircraftState, FlightRuleType, LabelControlState, RunwayClearance, StudentStatus,
@@ -223,7 +221,7 @@ pub struct DepartureRow {
     pub ades: String,
     pub assigned_runway: Option<String>,
     pub assigned_sid: Option<String>,
-    pub climb_label: Cow<'static, str>,
+    pub climb_label: Option<String>,
     pub assigned_squawk: Option<String>,
     pub scratchpad: Option<String>,
     /// Live airborne altitude indicator (e.g. `015+`), or `None` when on the ground.
@@ -370,25 +368,23 @@ pub fn candidate_sids<'a, S: AsRef<str>>(
 }
 
 /// Formats an assigned initial climb altitude for the compact `CLMB` column
-/// (`5000` -> `A50`, `10000` -> `FL100`, VFR or unset -> `---`).
+/// (`5000` -> `Some("A50")`, `10000` -> `Some("FL100")`, VFR or unset -> `None`).
 #[must_use]
 pub fn format_climb_altitude(
     altitude_ft: Option<i32>,
     flight_rules: FlightRuleType,
-) -> Cow<'static, str> {
+) -> Option<String> {
     if flight_rules == FlightRuleType::Vfr {
-        return Cow::Borrowed("---");
+        return None;
     }
-    let Some(alt) = altitude_ft.filter(|&alt| alt > 0) else {
-        return Cow::Borrowed("---");
-    };
-    if alt >= 10_000 {
-        Cow::Owned(format!("FL{}", alt / 100))
+    let alt = altitude_ft.filter(|&alt| alt > 0)?;
+    Some(if alt >= 10_000 {
+        format!("FL{}", alt / 100)
     } else if alt >= 100 {
-        Cow::Owned(format!("A{:02}", alt / 100))
+        format!("A{:02}", alt / 100)
     } else {
-        Cow::Owned(format!("{alt}ft"))
-    }
+        format!("{alt}ft")
+    })
 }
 
 /// Builds Departure and Arrival list projections applying airport matching,
@@ -565,17 +561,11 @@ pub fn cell_initial_text(cell: EditableListCell, aircraft: &AircraftState) -> St
             .unwrap_or_default()
             .trim()
             .to_owned(),
-        EditableListCell::Climb => {
-            let formatted = format_climb_altitude(
-                aircraft.student.assigned_altitude_ft,
-                aircraft.flight_plan.flight_rules,
-            );
-            if formatted == "---" {
-                String::new()
-            } else {
-                formatted.into_owned()
-            }
-        }
+        EditableListCell::Climb => format_climb_altitude(
+            aircraft.student.assigned_altitude_ft,
+            aircraft.flight_plan.flight_rules,
+        )
+        .unwrap_or_default(),
         EditableListCell::Squawk => aircraft
             .student
             .assigned_squawk
@@ -1382,7 +1372,7 @@ mod tests {
         assert_eq!(dep.callsign, "DEP1");
         assert!(dep.selected);
         assert_eq!(dep.sid_match, SidMatch::Valid);
-        assert_eq!(dep.climb_label, "A50");
+        assert_eq!(dep.climb_label.as_deref(), Some("A50"));
         assert_eq!(dep.assigned_squawk.as_deref(), Some("4123"));
         assert_eq!(flight_rule_code(dep.flight_rules), "I");
 
@@ -1473,32 +1463,32 @@ mod tests {
     #[test]
     fn format_climb_altitude_formats_altitudes_flight_levels_and_vfr_placeholders() {
         assert_eq!(
-            format_climb_altitude(Some(5_000), FlightRuleType::Ifr),
-            "A50"
+            format_climb_altitude(Some(5_000), FlightRuleType::Ifr).as_deref(),
+            Some("A50")
         );
         assert_eq!(
-            format_climb_altitude(Some(4_000), FlightRuleType::Ifr),
-            "A40"
-        );
-        assert_eq!(format_climb_altitude(Some(900), FlightRuleType::Ifr), "A09");
-        assert_eq!(
-            format_climb_altitude(Some(10_000), FlightRuleType::Ifr),
-            "FL100"
+            format_climb_altitude(Some(4_000), FlightRuleType::Ifr).as_deref(),
+            Some("A40")
         );
         assert_eq!(
-            format_climb_altitude(Some(36_000), FlightRuleType::Ifr),
-            "FL360"
+            format_climb_altitude(Some(900), FlightRuleType::Ifr).as_deref(),
+            Some("A09")
+        );
+        assert_eq!(
+            format_climb_altitude(Some(10_000), FlightRuleType::Ifr).as_deref(),
+            Some("FL100")
+        );
+        assert_eq!(
+            format_climb_altitude(Some(36_000), FlightRuleType::Ifr).as_deref(),
+            Some("FL360")
         );
         assert_eq!(
             format_climb_altitude(Some(5_000), FlightRuleType::Vfr),
-            "---"
+            None
         );
-        assert_eq!(format_climb_altitude(None, FlightRuleType::Ifr), "---");
-        assert_eq!(format_climb_altitude(Some(0), FlightRuleType::Ifr), "---");
-        assert_eq!(
-            format_climb_altitude(Some(-500), FlightRuleType::Ifr),
-            "---"
-        );
+        assert_eq!(format_climb_altitude(None, FlightRuleType::Ifr), None);
+        assert_eq!(format_climb_altitude(Some(0), FlightRuleType::Ifr), None);
+        assert_eq!(format_climb_altitude(Some(-500), FlightRuleType::Ifr), None);
     }
 
     #[test]

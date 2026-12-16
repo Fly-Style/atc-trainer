@@ -368,6 +368,26 @@ pub const fn normalize_aviation_heading(heading_deg: u16) -> Option<u16> {
     }
 }
 
+/// Rounds a heading in degrees to an aviation heading in `1..=360` (mapping north `0°`/`360°`
+/// to `360`). Non-finite inputs return `360`.
+#[must_use]
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "rem_euclid(360.0).round() is guaranteed finite in 0.0..=360.0"
+)]
+pub fn aviation_heading(degrees: f64) -> u16 {
+    if !degrees.is_finite() {
+        return 360;
+    }
+    let rounded = (degrees.rem_euclid(360.0).round() as u16) % 360;
+    if rounded == 0 {
+        360
+    } else {
+        rounded
+    }
+}
+
 /// Action that an aircraft on approach does at the `TDZ` anchor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -546,6 +566,15 @@ mod tests {
         assert_eq!(normalize_aviation_heading(275), Some(275));
         assert_eq!(normalize_aviation_heading(360), Some(360));
         assert_eq!(normalize_aviation_heading(361), None);
+
+        assert_eq!(aviation_heading(0.0), 360);
+        assert_eq!(aviation_heading(-0.2), 360);
+        assert_eq!(aviation_heading(359.6), 360);
+        assert_eq!(aviation_heading(360.0), 360);
+        assert_eq!(aviation_heading(0.4), 360);
+        assert_eq!(aviation_heading(0.6), 1);
+        assert_eq!(aviation_heading(90.0), 90);
+        assert_eq!(aviation_heading(f64::NAN), 360);
 
         let default_targets: AirborneTargets = serde_json::from_str("{}").unwrap();
         assert_eq!(default_targets, AirborneTargets::default());

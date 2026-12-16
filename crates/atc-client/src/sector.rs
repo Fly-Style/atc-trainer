@@ -6,8 +6,8 @@ use atc_shared::scenario::{
     AnchorLookupError, ResolvedScenario, ScenarioFile, ScenarioValidationError, StandLookupError,
 };
 use atc_shared::{
-    sector::SectorIdentity, session::AtcPosition, GroundAnchor, TrafficPatternDefinition,
-    VfrReportingPoint,
+    runway::RunwayCatalog, sector::SectorIdentity, session::AtcPosition, GroundAnchor,
+    TrafficPatternDefinition, VfrReportingPoint,
 };
 use thiserror::Error;
 
@@ -139,10 +139,19 @@ pub struct Airport {
     pub sids: Vec<SidProcedure>,
     pub vfr_points: Vec<VfrPoint>,
     pub anchors: Result<Vec<Anchor>, AnchorFileError>,
+    pub runway_catalog: RunwayCatalog,
     pub traffic_patterns: Vec<TrafficPatternDefinition>,
 }
 
 impl Airport {
+    /// Replace the airport's anchor list and rebuild its precomputed [`RunwayCatalog`].
+    #[cfg(test)]
+    pub(crate) fn set_anchors(&mut self, anchors: Vec<Anchor>) {
+        self.runway_catalog =
+            RunwayCatalog::from_anchors(anchors.iter().map(|anchor| &anchor.ground));
+        self.anchors = Ok(anchors);
+    }
+
     /// Convert this airport's instructor anchor file into the authoritative session catalog.
     ///
     /// # Errors
@@ -153,7 +162,7 @@ impl Airport {
             .anchors
             .as_ref()?
             .iter()
-            .map(Anchor::to_ground_anchor)
+            .map(|anchor| anchor.ground.clone())
             .collect())
     }
 
@@ -174,6 +183,15 @@ impl Airport {
     #[must_use]
     pub fn project_geo(&self, lat_deg: f64, lon_deg: f64) -> [f64; 2] {
         projection::project_position(self.origin_lon_lat, self.scale_x, [lon_deg, lat_deg])
+    }
+
+    /// Aerodrome reference `[lon_deg, lat_deg]` matching the server's anchor centroid when an
+    /// anchor catalog is loaded, falling back to the sector linework center.
+    #[must_use]
+    pub fn aerodrome_origin_lon_lat(&self) -> [f64; 2] {
+        self.runway_catalog
+            .centroid()
+            .map_or(self.reference_lon_lat, |(lat, lon)| [lon, lat])
     }
 
     /// Looks up the coordinates of a unique stand by name.
@@ -215,11 +233,11 @@ impl Airport {
             })?;
         let anchor = anchors
             .iter()
-            .find(|anchor| anchor.id.eq_ignore_ascii_case(id))
+            .find(|anchor| anchor.id().eq_ignore_ascii_case(id))
             .ok_or_else(|| AnchorLookupError::NotFound {
                 anchor: id.to_owned(),
             })?;
-        Ok((anchor.lat_deg, anchor.lon_deg))
+        Ok((anchor.ground.lat_deg, anchor.ground.lon_deg))
     }
 }
 
@@ -815,10 +833,13 @@ mod tests {
             .unwrap();
         let points = airport.anchors.as_ref().unwrap();
         assert_eq!(points.len(), 1);
-        assert_eq!(points[0].id, "STAND-100");
-        assert_eq!(points[0].speed_class, atc_shared::AnchorSpeedClass::Main);
+        assert_eq!(points[0].id(), "STAND-100");
         assert_eq!(
-            points[0].capabilities,
+            points[0].ground.speed_class,
+            atc_shared::AnchorSpeedClass::Main
+        );
+        assert_eq!(
+            points[0].ground.capabilities,
             [
                 atc_shared::AnchorCapability::Taxi,
                 atc_shared::AnchorCapability::PushbackFacing(0),
@@ -828,7 +849,7 @@ mod tests {
         assert_eq!(catalog[0].lat_deg, 50.01);
         assert_eq!(catalog[0].lon_deg, 9.99);
         assert_eq!(catalog[0].speed_class, atc_shared::AnchorSpeedClass::Main);
-        assert_eq!(catalog[0].capabilities, points[0].capabilities);
+        assert_eq!(catalog[0].capabilities, points[0].ground.capabilities);
         assert!((points[0].position[0] - stand.position[0]).abs() < 1e-6);
         assert!((points[0].position[1] - stand.position[1]).abs() < 1e-6);
         let other = sector

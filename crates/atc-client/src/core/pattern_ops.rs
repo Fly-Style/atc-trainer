@@ -1,24 +1,23 @@
 use atc_shared::{
     aircraft::{AircraftState, LandingOption, PhysicalAircraftState},
+    geo::METRES_PER_NM,
     pattern::{
         normalize_runway_designator, PatternDeparture, PatternDirection, PatternJoinMode,
         PatternLeg, PatternManeuver, TrafficPatternDefinition, TrafficPatternGeometry,
         TrafficPatternState, VfrReportingPoint,
     },
+    performance::AircraftPerformance,
     protocol::TrainerCommand,
-    GroundAnchor, GroundAnchorId, GroundState,
+    rules,
+    runway::{RunwayCatalog, RunwayDesignator},
+    GroundState,
 };
 
 use crate::sector::{Airport, Anchor};
 
-use super::{
-    anchors::{runway_designator, supports_runway_landing, supports_runway_takeoff},
-    runway_ops::runway_eligibility,
-    vectoring::is_vectorable,
-};
+use super::anchors::{runway_designator, supports_runway_landing};
 
-const EXTENSION_CUE_M: f64 = 1_852.0;
-const ORBIT_CUE_RADIUS_M: f64 = 380.0;
+const EXTENSION_CUE_M: f64 = METRES_PER_NM;
 
 /// Borrowed airport/session metadata used by VFR traffic pattern menus and control panels.
 #[derive(Debug, Clone, Copy, Default)]
@@ -76,10 +75,9 @@ pub struct PatternCircuitOverlay {
 /// Finds the `TDZ` anchor matching `runway` (case-insensitive, normalized designator).
 #[must_use]
 pub fn find_tdz_anchor_for_runway<'a>(anchors: &'a [Anchor], runway: &str) -> Option<&'a Anchor> {
-    let normalized = normalize_runway_designator(runway)?;
+    let target = RunwayDesignator::parse(runway)?;
     anchors.iter().find(|anchor| {
-        supports_runway_landing(anchor)
-            && runway_designator(&anchor.id).is_some_and(|rwy| rwy == normalized)
+        supports_runway_landing(anchor) && RunwayDesignator::from_anchor_id(anchor.id()) == Some(target)
     })
 }
 
@@ -89,12 +87,12 @@ pub fn published_direction_for(
     published: &[TrafficPatternDefinition],
     runway: &str,
 ) -> PatternDirection {
-    let Some(normalized) = normalize_runway_designator(runway) else {
+    let Some(target) = RunwayDesignator::parse(runway) else {
         return PatternDirection::Left;
     };
     published
         .iter()
-        .find(|def| def.runway.eq_ignore_ascii_case(&normalized))
+        .find(|def| RunwayDesignator::parse(&def.runway) == Some(target))
         .map_or(PatternDirection::Left, |def| def.direction)
 }
 
@@ -108,17 +106,9 @@ pub fn is_on_dead_side(
     runway: &str,
     direction: PatternDirection,
 ) -> bool {
-    let anchors: Vec<GroundAnchor> = anchors
-        .iter()
-        .filter(|anchor| supports_runway_landing(anchor) || supports_runway_takeoff(anchor))
-        .map(Anchor::to_ground_anchor)
-        .collect();
-    TrafficPatternGeometry::resolve(&anchors, published, runway, Some(direction)).is_some_and(
-        |geometry| {
-            let (_, side_m) = geometry.to_local(physical.lat_deg, physical.lon_deg);
-            side_m < -0.5 * geometry.downwind_offset_m
-        },
-    )
+    let runways = RunwayCatalog::from_anchors(anchors.iter().map(|anchor| &anchor.ground));
+    TrafficPatternGeometry::resolve_from_catalog(&runways, published, runway, Some(direction))
+        .is_some_and(|geometry| geometry.is_on_dead_side(physical.lat_deg, physical.lon_deg))
 }
 
 /// Returns all runways at the airport that have a `TDZ` anchor and can fly a VFR traffic pattern,
@@ -150,7 +140,7 @@ pub fn available_pattern_runways(
     let mut fallback: Vec<String> = anchors
         .iter()
         .filter(|anchor| supports_runway_landing(anchor))
-        .filter_map(|anchor| runway_designator(&anchor.id))
+        .filter_map(|anchor| runway_designator(anchor.id()))
         .filter(|rwy| !choices.iter().any(|entry| entry.runway == *rwy))
         .collect();
     fallback.sort();
@@ -175,31 +165,31 @@ pub fn preferred_pattern_runway<'a>(
     if choices.is_empty() {
         return None;
     }
-    if let Some(active) = active_runway.and_then(normalize_runway_designator) {
+    if let Some(active) = active_runway.and_then(RunwayDesignator::parse) {
         if let Some(exact_pub) = choices
             .iter()
-            .find(|choice| choice.published && choice.runway == active)
+            .find(|choice| choice.published && RunwayDesignator::parse(&choice.runway) == Some(active))
         {
             return Some(exact_pub);
         }
-        if let Some(prefix) = active.get(..2) {
-            if let Some(published_axis) = choices
-                .iter()
-                .find(|choice| choice.published && choice.runway.starts_with(prefix))
-            {
-                return Some(published_axis);
-            }
+        if let Some(published_axis) = choices.iter().find(|choice| {
+            choice.published
+                && RunwayDesignator::parse(&choice.runway)
+                    .is_some_and(|candidate| candidate.same_axis(active))
+        }) {
+            return Some(published_axis);
         }
-        if let Some(exact) = choices.iter().find(|choice| choice.runway == active) {
+        if let Some(exact) = choices
+            .iter()
+            .find(|choice| RunwayDesignator::parse(&choice.runway) == Some(active))
+        {
             return Some(exact);
         }
-        if let Some(prefix) = active.get(..2) {
-            if let Some(same_axis) = choices
-                .iter()
-                .find(|choice| choice.runway.starts_with(prefix))
-            {
-                return Some(same_axis);
-            }
+        if let Some(same_axis) = choices.iter().find(|choice| {
+            RunwayDesignator::parse(&choice.runway)
+                .is_some_and(|candidate| candidate.same_axis(active))
+        }) {
+            return Some(same_axis);
         }
     }
     choices.first()
@@ -208,22 +198,7 @@ pub fn preferred_pattern_runway<'a>(
 /// Returns whether the viewed airport has any resolvable VFR traffic pattern geometry.
 #[must_use]
 pub fn airport_has_traffic_patterns(airport: &Airport) -> bool {
-    airport.anchors.as_ref().is_ok_and(|anchors| {
-        anchors.iter().any(|anchor| {
-            supports_runway_landing(anchor) && runway_designator(&anchor.id).is_some()
-        })
-    })
-}
-
-fn runway_ground_anchors(airport: &Airport) -> Option<Vec<GroundAnchor>> {
-    let local = airport.anchors.as_ref().ok()?;
-    Some(
-        local
-            .iter()
-            .filter(|anchor| supports_runway_landing(anchor) || supports_runway_takeoff(anchor))
-            .map(Anchor::to_ground_anchor)
-            .collect(),
-    )
+    airport.runway_catalog.has_any_tdz()
 }
 
 /// Projects the active VFR traffic pattern circuit(s) for the 2D map canvas.
@@ -238,25 +213,22 @@ pub fn build_pattern_overlay(
     instructor_selected: Option<&AircraftState>,
 ) -> Vec<PatternCircuitOverlay> {
     let published = effective_published(airport, session_published);
-    let Some(anchors) = runway_ground_anchors(airport) else {
+    let runways = &airport.runway_catalog;
+    if !runways.has_any_tdz() {
         return Vec::new();
-    };
+    }
 
     // If the instructor has selected an aircraft already inside a traffic pattern, show its exact
     // runway & direction with active-leg highlighting and any tactical maneuver cue.
     if let Some(aircraft) = instructor_selected {
         if let Some(pattern) = aircraft.physical.traffic_pattern.as_ref() {
-            if let Some(geometry) = TrafficPatternGeometry::resolve(
-                &anchors,
+            if let Some(geometry) = TrafficPatternGeometry::resolve_from_catalog(
+                runways,
                 published,
                 &pattern.runway,
                 Some(pattern.direction),
             ) {
-                return vec![project_circuit(
-                    airport,
-                    &geometry,
-                    Some((pattern, &aircraft.physical)),
-                )];
+                return vec![project_circuit(airport, &geometry, Some((pattern, aircraft)))];
             }
         }
     }
@@ -264,16 +236,17 @@ pub fn build_pattern_overlay(
     // Otherwise display the active/published aerodrome traffic pattern cleanly without overlapping
     // reciprocal direction labels.
     let target_runway = selected_display_runway(
-        &anchors,
+        runways,
         published,
         active_runway,
         instructor_selected.map(|ac| &ac.physical),
-        airport.anchors.as_deref().unwrap_or(&[]),
     );
     let Some(runway) = target_runway else {
         return Vec::new();
     };
-    let Some(geometry) = TrafficPatternGeometry::resolve(&anchors, published, &runway, None) else {
+    let Some(geometry) =
+        TrafficPatternGeometry::resolve_from_catalog(runways, published, &runway, None)
+    else {
         return Vec::new();
     };
     vec![project_circuit(airport, &geometry, None)]
@@ -289,67 +262,56 @@ fn effective_published<'a>(
 }
 
 fn selected_display_runway(
-    anchors: &[GroundAnchor],
+    runways: &RunwayCatalog,
     published: &[TrafficPatternDefinition],
     active_runway: Option<&str>,
     instructor_physical: Option<&PhysicalAircraftState>,
-    local_anchors: &[Anchor],
 ) -> Option<String> {
     if let Some(physical) = instructor_physical {
-        if let Some(takeoff_rwy) = runway_eligibility(physical, local_anchors).takeoff_runway {
-            if TrafficPatternGeometry::resolve(anchors, published, &takeoff_rwy, None).is_some() {
-                return Some(takeoff_rwy);
+        if let Ok(grant) = rules::takeoff(physical, runways) {
+            if runways.tdz(grant.runway).is_some() {
+                return Some(grant.runway.to_string());
             }
         }
     }
 
-    let resolvable_published: Vec<&str> = published
+    let resolvable_published: Vec<RunwayDesignator> = published
         .iter()
-        .filter(|def| {
-            TrafficPatternGeometry::resolve(anchors, published, &def.runway, None).is_some()
-        })
-        .map(|def| def.runway.as_str())
+        .filter_map(|def| RunwayDesignator::parse(&def.runway))
+        .filter(|designator| runways.tdz(*designator).is_some())
         .collect();
 
-    if let Some(active) = active_runway.and_then(normalize_runway_designator) {
-        if resolvable_published
+    if let Some(active) = active_runway.and_then(RunwayDesignator::parse) {
+        if resolvable_published.contains(&active) {
+            return Some(active.to_string());
+        }
+        if let Some(matching_pub) = resolvable_published
             .iter()
-            .any(|rwy| rwy.eq_ignore_ascii_case(&active))
+            .copied()
+            .find(|candidate| candidate.same_axis(active))
         {
-            return Some(active);
+            return Some(matching_pub.to_string());
         }
-        if let Some(prefix) = active.get(..2) {
-            if let Some(matching_pub) = resolvable_published
-                .iter()
-                .find(|rwy| rwy.starts_with(prefix))
-            {
-                return normalize_runway_designator(matching_pub);
-            }
-        }
-        if TrafficPatternGeometry::resolve(anchors, published, &active, None).is_some() {
-            return Some(active);
+        if runways.tdz(active).is_some() {
+            return Some(active.to_string());
         }
     }
 
     if let Some(first_pub) = resolvable_published.first() {
-        return normalize_runway_designator(first_pub);
+        return Some(first_pub.to_string());
     }
 
-    anchors
+    runways
+        .runways()
         .iter()
-        .filter(|anchor| {
-            anchor
-                .capabilities
-                .contains(&atc_shared::AnchorCapability::Tdz)
-        })
-        .filter_map(|anchor| runway_designator(anchor.id.as_str()))
-        .find(|rwy| TrafficPatternGeometry::resolve(anchors, published, rwy, None).is_some())
+        .find(|runway| runway.tdz.is_some())
+        .map(|runway| runway.designator.to_string())
 }
 
 fn project_circuit(
     airport: &Airport,
     geometry: &TrafficPatternGeometry,
-    active_aircraft: Option<(&TrafficPatternState, &PhysicalAircraftState)>,
+    active_aircraft: Option<(&TrafficPatternState, &AircraftState)>,
 ) -> PatternCircuitOverlay {
     let project = |(lat, lon): (f64, f64)| airport.project_geo(lat, lon);
     let tdz = project((geometry.tdz_lat_deg, geometry.tdz_lon_deg));
@@ -402,7 +364,7 @@ fn project_circuit(
         PatternManeuver::Normal | PatternManeuver::OrbitLeft | PatternManeuver::OrbitRight => None,
     });
 
-    let orbit_cue = active_aircraft.and_then(|(pat, physical)| {
+    let orbit_cue = active_aircraft.and_then(|(pat, aircraft)| {
         let direction = match pat.maneuver {
             PatternManeuver::OrbitLeft => PatternDirection::Left,
             PatternManeuver::OrbitRight => PatternDirection::Right,
@@ -410,18 +372,26 @@ fn project_circuit(
             | PatternManeuver::ExtendedUpwind
             | PatternManeuver::ExtendedDownwind => return None,
         };
+        let performance = AircraftPerformance::for_model(aircraft.model());
+        let orbit_speed_kt = if pat.leg == PatternLeg::BaseToFinal {
+            performance.approach_kt
+        } else {
+            performance.circuit_kt
+        };
+        let radius_m = performance.turn_radius_m(orbit_speed_kt);
+        let physical = &aircraft.physical;
         let pos = airport.project_geo(physical.lat_deg, physical.lon_deg);
         let heading_rad = f64::from(physical.heading_deg).to_radians();
         let (sin_h, cos_h) = heading_rad.sin_cos();
         let sign = direction.sign();
         // Perpendicular to heading in east/north metres.
         let center = [
-            pos[0] + sign * cos_h * ORBIT_CUE_RADIUS_M,
-            pos[1] - sign * sin_h * ORBIT_CUE_RADIUS_M,
+            pos[0] + sign * cos_h * radius_m,
+            pos[1] - sign * sin_h * radius_m,
         ];
         Some(PatternOrbitCue {
             center,
-            radius_m: ORBIT_CUE_RADIUS_M,
+            radius_m,
             direction,
         })
     });
@@ -512,25 +482,19 @@ pub fn pattern_maneuver_eligibility(
     physical: &PhysicalAircraftState,
     anchors: &[Anchor],
 ) -> PatternManeuverEligibility {
-    let Some(pat) = physical.traffic_pattern.as_ref() else {
+    if physical.traffic_pattern.is_none() {
         return PatternManeuverEligibility::default();
-    };
+    }
     let airborne = physical.ground_state == GroundState::Flight;
-    let established = airborne && pat.joining_via.is_none() && !pat.overhead_joining;
+    let runways = RunwayCatalog::from_anchors(anchors.iter().map(|anchor| &anchor.ground));
     PatternManeuverEligibility {
-        can_extend_upwind: established
-            && pat.leg == PatternLeg::Upwind
-            && pat.maneuver == PatternManeuver::Normal,
-        can_extend_downwind: established
-            && pat.leg == PatternLeg::Downwind
-            && pat.maneuver == PatternManeuver::Normal,
-        can_orbit_left: airborne && pat.maneuver != PatternManeuver::OrbitLeft,
-        can_orbit_right: airborne && pat.maneuver != PatternManeuver::OrbitRight,
-        can_resume: airborne && pat.maneuver != PatternManeuver::Normal,
+        can_extend_upwind: rules::extend_pattern(physical, PatternLeg::Upwind).is_ok(),
+        can_extend_downwind: rules::extend_pattern(physical, PatternLeg::Downwind).is_ok(),
+        can_orbit_left: rules::orbit_in_pattern(physical, PatternDirection::Left).is_ok(),
+        can_orbit_right: rules::orbit_in_pattern(physical, PatternDirection::Right).is_ok(),
+        can_resume: rules::resume_pattern(physical).is_ok(),
         can_depart: airborne,
-        can_land_in_pattern: airborne
-            && pat.can_accept_landing()
-            && find_tdz_anchor_for_runway(anchors, &pat.runway).is_some(),
+        can_land_in_pattern: rules::can_land_any(physical, &runways).is_ok(),
     }
 }
 
@@ -542,11 +506,8 @@ pub fn build_takeoff_into_pattern_command(
     anchors: &[Anchor],
     direction: Option<PatternDirection>,
 ) -> Option<TrainerCommand> {
-    if !aircraft.can_fly_traffic_pattern() {
-        return None;
-    }
-    let runway = runway_eligibility(&aircraft.physical, anchors).takeoff_runway?;
-    find_tdz_anchor_for_runway(anchors, &runway)?;
+    let runways = RunwayCatalog::from_anchors(anchors.iter().map(|anchor| &anchor.ground));
+    rules::takeoff_into_pattern(aircraft, &runways).ok()?;
     Some(TrainerCommand::TakeoffIntoPattern {
         aircraft_id: aircraft.aircraft_id.clone(),
         direction,
@@ -554,7 +515,7 @@ pub fn build_takeoff_into_pattern_command(
 }
 
 /// Builds `TrainerCommand::JoinTrafficPattern` for an airborne aircraft targeting a runway with a
-/// valid `TDZ` anchor.
+/// valid `TDZ` anchor, enforcing dead-side rejection for direct `BASE-TO-FINAL` joins.
 #[must_use]
 pub fn build_join_pattern_command(
     aircraft: &AircraftState,
@@ -563,20 +524,12 @@ pub fn build_join_pattern_command(
     direction: Option<PatternDirection>,
     join: PatternJoinMode,
 ) -> Option<TrainerCommand> {
-    if aircraft.physical.ground_state != GroundState::Flight || !aircraft.can_fly_traffic_pattern()
-    {
-        return None;
-    }
-    let normalized = normalize_runway_designator(runway)?;
-    find_tdz_anchor_for_runway(anchors, &normalized)?;
-    if let PatternJoinMode::ViaVfrPoint { point_name, .. } = &join {
-        if point_name.trim().is_empty() {
-            return None;
-        }
-    }
+    let runways = RunwayCatalog::from_anchors(anchors.iter().map(|anchor| &anchor.ground));
+    let geometry = TrafficPatternGeometry::resolve_from_catalog(&runways, &[], runway, direction)?;
+    rules::join_pattern(aircraft, &join, &geometry).ok()?;
     Some(TrainerCommand::JoinTrafficPattern {
         aircraft_id: aircraft.aircraft_id.clone(),
-        runway: normalized,
+        runway: geometry.runway,
         direction,
         join,
     })
@@ -585,8 +538,8 @@ pub fn build_join_pattern_command(
 /// Builds `TrainerCommand::ExtendUpwind` only on `UPWIND` in normal sequencing.
 #[must_use]
 pub fn build_extend_upwind_command(aircraft: &AircraftState) -> Option<TrainerCommand> {
-    pattern_maneuver_eligibility(&aircraft.physical, &[])
-        .can_extend_upwind
+    rules::extend_pattern(&aircraft.physical, PatternLeg::Upwind)
+        .is_ok()
         .then(|| TrainerCommand::ExtendUpwind {
             aircraft_id: aircraft.aircraft_id.clone(),
         })
@@ -595,8 +548,8 @@ pub fn build_extend_upwind_command(aircraft: &AircraftState) -> Option<TrainerCo
 /// Builds `TrainerCommand::ExtendDownwind` only on `DOWNWIND` in normal sequencing.
 #[must_use]
 pub fn build_extend_downwind_command(aircraft: &AircraftState) -> Option<TrainerCommand> {
-    pattern_maneuver_eligibility(&aircraft.physical, &[])
-        .can_extend_downwind
+    rules::extend_pattern(&aircraft.physical, PatternLeg::Downwind)
+        .is_ok()
         .then(|| TrainerCommand::ExtendDownwind {
             aircraft_id: aircraft.aircraft_id.clone(),
         })
@@ -608,22 +561,19 @@ pub fn build_orbit_pattern_command(
     aircraft: &AircraftState,
     direction: PatternDirection,
 ) -> Option<TrainerCommand> {
-    let elig = pattern_maneuver_eligibility(&aircraft.physical, &[]);
-    let allowed = match direction {
-        PatternDirection::Left => elig.can_orbit_left,
-        PatternDirection::Right => elig.can_orbit_right,
-    } || is_vectorable(aircraft);
-    allowed.then(|| TrainerCommand::OrbitPattern {
-        aircraft_id: aircraft.aircraft_id.clone(),
-        direction,
-    })
+    rules::orbit_pattern(aircraft, direction)
+        .is_ok()
+        .then(|| TrainerCommand::OrbitPattern {
+            aircraft_id: aircraft.aircraft_id.clone(),
+            direction,
+        })
 }
 
 /// Builds `TrainerCommand::ResumePattern` when an orbit or leg extension is active.
 #[must_use]
 pub fn build_resume_pattern_command(aircraft: &AircraftState) -> Option<TrainerCommand> {
-    pattern_maneuver_eligibility(&aircraft.physical, &[])
-        .can_resume
+    rules::resume_pattern(&aircraft.physical)
+        .is_ok()
         .then(|| TrainerCommand::ResumePattern {
             aircraft_id: aircraft.aircraft_id.clone(),
         })
@@ -635,27 +585,14 @@ pub fn build_depart_pattern_command(
     aircraft: &AircraftState,
     departure: PatternDeparture,
 ) -> Option<TrainerCommand> {
-    if !pattern_maneuver_eligibility(&aircraft.physical, &[]).can_depart {
-        return None;
-    }
+    rules::depart_pattern(&aircraft.physical, &departure).ok()?;
     let normalized = match departure {
-        PatternDeparture::Heading { heading_deg } => {
-            if !heading_deg.is_finite() {
-                return None;
-            }
-            PatternDeparture::Heading {
-                heading_deg: heading_deg.rem_euclid(360.0),
-            }
-        }
-        PatternDeparture::ViaVfrPoint { point_name } => {
-            let trimmed = point_name.trim();
-            if trimmed.is_empty() {
-                return None;
-            }
-            PatternDeparture::ViaVfrPoint {
-                point_name: trimmed.to_owned(),
-            }
-        }
+        PatternDeparture::Heading { heading_deg } => PatternDeparture::Heading {
+            heading_deg: heading_deg.rem_euclid(360.0),
+        },
+        PatternDeparture::ViaVfrPoint { point_name } => PatternDeparture::ViaVfrPoint {
+            point_name: point_name.trim().to_owned(),
+        },
     };
     Some(TrainerCommand::DepartTrafficPattern {
         aircraft_id: aircraft.aircraft_id.clone(),
@@ -671,17 +608,12 @@ pub fn build_pattern_land_command(
     anchors: &[Anchor],
     option: LandingOption,
 ) -> Option<TrainerCommand> {
-    if aircraft.physical.ground_state != GroundState::Flight {
-        return None;
-    }
     let pat = aircraft.physical.traffic_pattern.as_ref()?;
-    if !pat.can_accept_landing() {
-        return None;
-    }
     let tdz = find_tdz_anchor_for_runway(anchors, &pat.runway)?;
+    rules::land(&aircraft.physical, &tdz.ground).ok()?;
     Some(TrainerCommand::Land {
         aircraft_id: aircraft.aircraft_id.clone(),
-        anchor_id: GroundAnchorId::new(tdz.id.as_str()),
+        anchor_id: tdz.ground.id.clone(),
         option,
     })
 }
@@ -729,12 +661,14 @@ mod tests {
 
     fn anchor(id: &str, (lat_deg, lon_deg): (f64, f64), caps: &[AnchorCapability]) -> Anchor {
         Anchor {
-            id: id.into(),
-            lat_deg,
-            lon_deg,
+            ground: atc_shared::GroundAnchor {
+                id: id.into(),
+                lat_deg,
+                lon_deg,
+                speed_class: AnchorSpeedClass::Main,
+                capabilities: caps.to_vec(),
+            },
             position: [0.0, 0.0],
-            speed_class: AnchorSpeedClass::Main,
-            capabilities: caps.to_vec(),
         }
     }
 
@@ -791,7 +725,7 @@ mod tests {
         .unwrap();
         let mut sector = crate::sector::load(&dir.path().join("TEST.isc")).unwrap();
         let mut airport = sector.airports.remove(0);
-        airport.anchors = Ok(ukbb_anchors());
+        airport.set_anchors(ukbb_anchors());
         airport.traffic_patterns = ukbb_published();
         (dir, airport)
     }
@@ -996,7 +930,7 @@ mod tests {
         let chart = &student_overlays[0];
         let tdz_36l = find_tdz_anchor_for_runway(airport.anchors.as_deref().unwrap(), "36L")
             .unwrap();
-        let expected_tdz = airport.project_geo(tdz_36l.lat_deg, tdz_36l.lon_deg);
+        let expected_tdz = airport.project_geo(tdz_36l.ground.lat_deg, tdz_36l.ground.lon_deg);
         assert!((chart.final_end[0] - expected_tdz[0]).abs() < 1.0);
         assert!((chart.final_end[1] - expected_tdz[1]).abs() < 1.0);
         // Left-hand circuit for north-pointing runway 36L places downwind west of TDZ.
@@ -1312,5 +1246,37 @@ mod tests {
                 warned
             );
         }
+    }
+
+    #[test]
+    fn build_join_pattern_command_rejects_dead_side_base_to_final() {
+        let anchors = ukbb_anchors();
+        // East of 36L left-hand circuit is the dead side.
+        let dead_side = test_aircraft(
+            GroundState::Flight,
+            MovementMode::Airborne,
+            (50.32, 30.92),
+            None,
+        );
+        assert!(build_join_pattern_command(
+            &dead_side,
+            &anchors,
+            "36L",
+            Some(PatternDirection::Left),
+            PatternJoinMode::Direct {
+                leg: PatternLeg::BaseToFinal,
+            },
+        )
+        .is_none());
+        assert!(build_join_pattern_command(
+            &dead_side,
+            &anchors,
+            "36L",
+            Some(PatternDirection::Left),
+            PatternJoinMode::Direct {
+                leg: PatternLeg::Downwind,
+            },
+        )
+        .is_some());
     }
 }

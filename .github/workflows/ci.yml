@@ -60,6 +60,27 @@ jobs:
             fail=1
           fi
           exit $fail
+      - name: Check duplicate constants
+        run: |
+          set -euo pipefail
+          allowed=$(cat <<'EOF'
+          REJECT_BG
+          REJECT_HOVER_BG
+          TDZ_18R
+          TDZ_36L
+          TDZ_36R
+          TORA_18R
+          TORA_36L
+          TORA_36R
+          EOF
+          )
+          found=$(git grep -hoP '^\s*(pub(\([^)]*\))? )?const \K[A-Z][A-Z0-9_]+(?=: )' -- ':(glob)crates/*/src/**/*.rs' | sort | uniq -d || true)
+          unexpected=$(comm -23 <(printf '%s\n' "$found" | sed '/^$/d') <(printf '%s\n' "$allowed"))
+          if [[ -n "$unexpected" ]]; then
+            echo "::error::unexpected duplicate const definitions across crates:"
+            printf '%s\n' "$unexpected"
+            exit 1
+          fi
       - &install-linux-dependencies
         name: Install GPUI system dependencies and mold linker
         run: &install-linux-build-packages |

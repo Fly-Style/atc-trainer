@@ -1,59 +1,14 @@
 use atc_shared::aircraft::PhysicalAircraftState;
+pub(super) use atc_shared::geo::{
+    wrap_longitude, LocalPlane, ARRIVAL_TOLERANCE_M, METRES_PER_SECOND_PER_KNOT,
+};
 
-pub(super) const METRES_PER_DEGREE: f64 = 6_371_000.0 * std::f64::consts::PI / 180.0;
-pub(super) const METRES_PER_SECOND_PER_KNOT: f64 = 1852.0 / 3600.0;
-pub(super) const ARRIVAL_TOLERANCE_M: f64 = 0.000_01;
-
-#[derive(Debug, Clone, Copy)]
-pub(super) struct LocalPlane {
-    lat_deg: f64,
-    lon_deg: f64,
-    east_scale: f64,
-}
-
-impl LocalPlane {
-    pub(super) fn at(lat_deg: f64, lon_deg: f64) -> Self {
-        Self::with_scale_at_latitude(lat_deg, lon_deg, lat_deg)
-    }
-
-    pub(super) fn with_scale_at_latitude(
-        lat_deg: f64,
-        lon_deg: f64,
-        scale_lat_deg: f64,
-    ) -> Self {
-        Self {
-            lat_deg,
-            lon_deg,
-            east_scale: (METRES_PER_DEGREE * scale_lat_deg.to_radians().cos()).max(f64::EPSILON),
-        }
-    }
-
-    pub(super) fn project(self, lat_deg: f64, lon_deg: f64) -> [f64; 2] {
-        let lon_delta = wrap_longitude(lon_deg - self.lon_deg);
-        [
-            lon_delta * self.east_scale,
-            (lat_deg - self.lat_deg) * METRES_PER_DEGREE,
-        ]
-    }
-
-    pub(super) fn unproject(self, [east, north]: [f64; 2]) -> (f64, f64) {
-        (
-            self.lat_deg + north / METRES_PER_DEGREE,
-            wrap_longitude(self.lon_deg + east / self.east_scale),
-        )
-    }
-
-    pub(super) fn locate(self, position: [f64; 2], aircraft: &mut PhysicalAircraftState) {
-        (aircraft.lat_deg, aircraft.lon_deg) = self.unproject(position);
-    }
-}
-
-pub(super) fn wrap_longitude(degrees: f64) -> f64 {
-    if (-180.0..=180.0).contains(&degrees) {
-        degrees
-    } else {
-        (degrees + 180.0).rem_euclid(360.0) - 180.0
-    }
+pub(super) fn locate_aircraft(
+    plane: LocalPlane,
+    position: [f64; 2],
+    aircraft: &mut PhysicalAircraftState,
+) {
+    (aircraft.lat_deg, aircraft.lon_deg) = plane.unproject(position);
 }
 
 pub(super) fn normalize_heading_f32(degrees: f64) -> f32 {

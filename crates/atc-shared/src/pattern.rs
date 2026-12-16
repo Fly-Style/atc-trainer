@@ -6,7 +6,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::ground::{AnchorCapability, GroundAnchor};
+use crate::geo::{LocalPlane, METRES_PER_NM};
+use crate::ground::GroundAnchor;
+use crate::runway::{RunwayCatalog, RunwayDesignator};
 
 /// Fixed VFR traffic pattern height above ground/aerodrome baseline (feet).
 pub const DEFAULT_PATTERN_HEIGHT_FT: f32 = 1_000.0;
@@ -21,8 +23,6 @@ pub const DEFAULT_UPWIND_EXTENSION_NM: f64 = 0.7;
 /// Default final approach leg length before the approach threshold (NM).
 pub const DEFAULT_BASE_EXTENSION_NM: f64 = 1.2;
 
-const METRES_PER_NM: f64 = 1_852.0;
-const METRES_PER_DEGREE: f64 = 6_371_000.0 * std::f64::consts::PI / 180.0;
 const FALLBACK_RUNWAY_LENGTH_M: f64 = 2_500.0;
 
 #[must_use]
@@ -188,6 +188,30 @@ pub struct TrafficPatternDefinition {
     pub base_extension_nm: f64,
 }
 
+impl TrafficPatternDefinition {
+    /// Validate runway designator, pattern height, and leg offsets.
+    ///
+    /// # Errors
+    ///
+    /// Returns a static human-readable reason when any field is invalid.
+    pub fn validate(&self) -> Result<RunwayDesignator, &'static str> {
+        let runway = RunwayDesignator::parse(&self.runway)
+            .ok_or("use a valid runway designator such as 36L or 18R")?;
+        if !self.pattern_altitude_ft.is_finite()
+            || !(500.0..=10_000.0).contains(&self.pattern_altitude_ft)
+            || !self.downwind_offset_nm.is_finite()
+            || self.downwind_offset_nm < 0.5
+            || !self.upwind_extension_nm.is_finite()
+            || self.upwind_extension_nm < 0.2
+            || !self.base_extension_nm.is_finite()
+            || self.base_extension_nm < 0.5
+        {
+            return Err("use finite positive traffic pattern leg distances");
+        }
+        Ok(runway)
+    }
+}
+
 /// Named sector VFR reporting point carried in the session catalog for VFR join/departure commands.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct VfrReportingPoint {
@@ -219,54 +243,40 @@ pub struct TrafficPatternGeometry {
     pub downwind_entry_point: (f64, f64),
     pub base_turn_point: (f64, f64),
     pub final_turn_point: (f64, f64),
-    east_scale: f64,
+    plane: LocalPlane,
     fwd: [f64; 2],
     side: [f64; 2],
 }
 
 impl TrafficPatternGeometry {
-    /// Build runway-referenced traffic pattern geometry from the session anchor catalog and
-    /// optional published pattern definitions.
+    /// Build runway-referenced traffic pattern geometry from a precomputed [`RunwayCatalog`]
+    /// and optional published pattern definitions.
     ///
     /// Uses the published definition for `runway` when present; otherwise falls back to standard
     /// ICAO left-hand geometry with default leg offsets derived from the runway's `TDZ`/`TORA`
     /// anchors. An explicit `direction_override` always takes precedence over the published default.
     #[must_use]
-    pub fn resolve(
-        anchors: &[GroundAnchor],
+    pub fn resolve_from_catalog(
+        runways: &RunwayCatalog,
         published: &[TrafficPatternDefinition],
         runway: &str,
         direction_override: Option<PatternDirection>,
     ) -> Option<Self> {
-        let normalized = normalize_runway_designator(runway)?;
-        let own_tdz = find_runway_anchor(anchors, &normalized, AnchorCapability::Tdz)?;
-        let own_tora = find_runway_anchor(anchors, &normalized, AnchorCapability::Tora);
-        let far_designator = reciprocal_runway_designator(&normalized)?;
-        let far_tdz = find_runway_anchor(anchors, &far_designator, AnchorCapability::Tdz);
-        let far_tora = find_runway_anchor(anchors, &far_designator, AnchorCapability::Tora);
+        let designator = RunwayDesignator::parse(runway)?;
+        let own = runways.get(designator)?;
+        let own_tdz = own.tdz.as_ref()?;
+        let own_tora = own.tora.as_ref();
+        let far = runways.get(designator.reciprocal());
+        let far_tdz = far.and_then(|r| r.tdz.as_ref());
+        let far_tora = far.and_then(|r| r.tora.as_ref());
 
-        let east_scale = (METRES_PER_DEGREE * own_tdz.lat_deg.to_radians().cos()).max(f64::EPSILON);
-        let project = |lat_deg: f64, lon_deg: f64| -> [f64; 2] {
-            [
-                wrap_longitude(lon_deg - own_tdz.lon_deg) * east_scale,
-                (lat_deg - own_tdz.lat_deg) * METRES_PER_DEGREE,
-            ]
-        };
-
-        let course_deg = match far_tdz.or(far_tora) {
-            Some(far) => {
-                let [east, north] = project(far.lat_deg, far.lon_deg);
-                east.atan2(north).to_degrees().rem_euclid(360.0)
-            }
-            None => {
-                let (number, _) = parse_runway_designator(&normalized)?;
-                f64::from(number) * 10.0 % 360.0
-            }
-        };
+        let normalized = designator.to_string();
+        let plane = LocalPlane::at(own_tdz.lat_deg, own_tdz.lon_deg);
+        let course_deg = own.course_deg;
 
         let published_def = published
             .iter()
-            .find(|def| def.runway.eq_ignore_ascii_case(&normalized));
+            .find(|def| RunwayDesignator::parse(&def.runway) == Some(designator));
         let direction = direction_override
             .or_else(|| published_def.map(|def| def.direction))
             .unwrap_or(PatternDirection::Left);
@@ -286,7 +296,7 @@ impl TrafficPatternGeometry {
         let side = [sign * cos_c, -sign * sin_c];
 
         let along_of = |anchor: &GroundAnchor| -> f64 {
-            let [e, n] = project(anchor.lat_deg, anchor.lon_deg);
+            let [e, n] = plane.project(anchor.lat_deg, anchor.lon_deg);
             e * fwd[0] + n * fwd[1]
         };
         let threshold_along_m = own_tora.map_or(0.0, |a| along_of(a).min(0.0));
@@ -321,7 +331,7 @@ impl TrafficPatternGeometry {
             downwind_entry_point: (0.0, 0.0),
             base_turn_point: (0.0, 0.0),
             final_turn_point: (0.0, 0.0),
-            east_scale,
+            plane,
             fwd,
             side,
         };
@@ -332,12 +342,23 @@ impl TrafficPatternGeometry {
         Some(geom)
     }
 
+    /// Convenience wrapper around [`Self::resolve_from_catalog`] when only a raw anchor slice is available.
+    #[must_use]
+    pub fn resolve(
+        anchors: &[GroundAnchor],
+        published: &[TrafficPatternDefinition],
+        runway: &str,
+        direction_override: Option<PatternDirection>,
+    ) -> Option<Self> {
+        let catalog = RunwayCatalog::from_anchors(anchors);
+        Self::resolve_from_catalog(&catalog, published, runway, direction_override)
+    }
+
     /// Project a `(lat_deg, lon_deg)` point into `(along_m, side_m)` relative to `TDZ`,
     /// where `along_m` increases along the runway course and `side_m` increases toward the pattern side.
     #[must_use]
     pub fn to_local(&self, lat_deg: f64, lon_deg: f64) -> (f64, f64) {
-        let east = wrap_longitude(lon_deg - self.tdz_lon_deg) * self.east_scale;
-        let north = (lat_deg - self.tdz_lat_deg) * METRES_PER_DEGREE;
+        let [east, north] = self.plane.project(lat_deg, lon_deg);
         let along_m = east * self.fwd[0] + north * self.fwd[1];
         let side_m = east * self.side[0] + north * self.side[1];
         (along_m, side_m)
@@ -348,10 +369,7 @@ impl TrafficPatternGeometry {
     pub fn from_local(&self, along_m: f64, side_m: f64) -> (f64, f64) {
         let east = along_m * self.fwd[0] + side_m * self.side[0];
         let north = along_m * self.fwd[1] + side_m * self.side[1];
-        (
-            self.tdz_lat_deg + north / METRES_PER_DEGREE,
-            wrap_longitude(self.tdz_lon_deg + east / self.east_scale),
-        )
+        self.plane.unproject([east, north])
     }
 
     /// Four ordered circuit corner coordinates `(lat_deg, lon_deg)`:
@@ -371,88 +389,26 @@ impl TrafficPatternGeometry {
     pub fn midfield_along_m(&self) -> f64 {
         0.5 * (self.threshold_along_m + self.departure_end_along_m)
     }
+
+    /// True when `(lat_deg, lon_deg)` lies well on the dead side opposite the traffic circuit,
+    /// where a direct `BASE-TO-FINAL` join would fly the base leg away from the runway.
+    #[must_use]
+    pub fn is_on_dead_side(&self, lat_deg: f64, lon_deg: f64) -> bool {
+        let (_, side_m) = self.to_local(lat_deg, lon_deg);
+        side_m < -0.5 * self.downwind_offset_m
+    }
 }
 
 /// Normalize a runway designator such as `36l` → `36L` or `07` → `07`.
 #[must_use]
 pub fn normalize_runway_designator(designator: &str) -> Option<String> {
-    parse_runway_designator(designator).map(|(number, side)| format!("{number:02}{side}"))
+    RunwayDesignator::parse(designator).map(|parsed| parsed.to_string())
 }
 
 /// Compute the reciprocal runway designator (`36L` ↔ `18R`, `07` ↔ `25`).
 #[must_use]
 pub fn reciprocal_runway_designator(designator: &str) -> Option<String> {
-    let (number, side) = parse_runway_designator(designator)?;
-    let reciprocal_side = match side {
-        "L" => "R",
-        "R" => "L",
-        other => other,
-    };
-    Some(format!("{:02}{reciprocal_side}", (number + 17) % 36 + 1))
-}
-
-/// Extract a normalized runway designator from an anchor ID such as `RWY-36L-TDZ`.
-#[must_use]
-pub fn runway_designator_from_anchor_id(anchor_id: &str) -> Option<String> {
-    let mut parts = anchor_id.split('-');
-    let (Some(prefix), Some(designator), Some(_kind), None) =
-        (parts.next(), parts.next(), parts.next(), parts.next())
-    else {
-        return None;
-    };
-    if !prefix.eq_ignore_ascii_case("RWY") {
-        return None;
-    }
-    normalize_runway_designator(designator)
-}
-
-fn parse_runway_designator(designator: &str) -> Option<(u8, &'static str)> {
-    let trimmed = designator.trim();
-    let bytes = trimmed.as_bytes();
-    let (digits_slice, side) = match bytes.last().copied() {
-        Some(b'L' | b'l') => (&trimmed[..trimmed.len() - 1], "L"),
-        Some(b'C' | b'c') => (&trimmed[..trimmed.len() - 1], "C"),
-        Some(b'R' | b'r') => (&trimmed[..trimmed.len() - 1], "R"),
-        _ => (trimmed, ""),
-    };
-    if digits_slice.len() != 2 || !digits_slice.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    let number: u8 = digits_slice.parse().ok()?;
-    (1..=36).contains(&number).then_some((number, side))
-}
-
-fn find_runway_anchor<'a>(
-    anchors: &'a [GroundAnchor],
-    designator: &str,
-    capability: AnchorCapability,
-) -> Option<&'a GroundAnchor> {
-    let suffix = match capability {
-        AnchorCapability::Tdz => "TDZ",
-        AnchorCapability::Tora => "TORA",
-        _ => return None,
-    };
-    anchors.iter().find(|anchor| {
-        if !anchor.capabilities.contains(&capability) {
-            return false;
-        }
-        let mut parts = anchor.id.as_str().split('-');
-        matches!(
-            (parts.next(), parts.next(), parts.next(), parts.next()),
-            (Some(prefix), Some(rwy), Some(kind), None)
-                if prefix.eq_ignore_ascii_case("RWY")
-                    && rwy.eq_ignore_ascii_case(designator)
-                    && kind.eq_ignore_ascii_case(suffix)
-        )
-    })
-}
-
-fn wrap_longitude(degrees: f64) -> f64 {
-    if (-180.0..=180.0).contains(&degrees) {
-        degrees
-    } else {
-        (degrees + 180.0).rem_euclid(360.0) - 180.0
-    }
+    RunwayDesignator::parse(designator).map(|parsed| parsed.reciprocal().to_string())
 }
 
 fn is_default<T: Default + PartialEq>(value: &T) -> bool {
@@ -462,7 +418,7 @@ fn is_default<T: Default + PartialEq>(value: &T) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ground::AnchorSpeedClass;
+    use crate::ground::{AnchorCapability, AnchorSpeedClass};
 
     fn ukbb_36l_18r_anchors() -> Vec<GroundAnchor> {
         let anchor =

@@ -1,6 +1,7 @@
 use atc_shared::aircraft::{LabelControlState, PendingTransfer};
 use atc_shared::ids::AtcCallsign;
 use atc_shared::role::StudentPositionType;
+use atc_shared::rules;
 use atc_shared::session::AtcPosition;
 
 use crate::error::AppError;
@@ -149,11 +150,7 @@ pub(super) fn assume_aircraft(
     idx: usize,
 ) -> Result<&'static str, AppError> {
     let student = &mut rec.aircraft[idx].student;
-    if student.label_control != LabelControlState::Free || student.pending_transfer.is_some() {
-        return Err(AppError::BadRequest(
-            "Aircraft can only be assumed when Free with no pending transfer".into(),
-        ));
-    }
+    rules::assume_aircraft(student)?;
     student.label_control = LabelControlState::Assumed;
     student.transferred_to = None;
     Ok("assumed")
@@ -165,11 +162,7 @@ pub(super) fn release_aircraft(
     idx: usize,
 ) -> Result<&'static str, AppError> {
     let student = &mut rec.aircraft[idx].student;
-    if student.label_control != LabelControlState::Assumed || student.pending_transfer.is_some() {
-        return Err(AppError::BadRequest(
-            "Aircraft can only be released when Assumed with no pending transfer".into(),
-        ));
-    }
+    rules::release_aircraft(student)?;
     student.label_control = LabelControlState::Free;
     Ok("released")
 }
@@ -180,14 +173,7 @@ pub(super) fn accept_transfer(
     idx: usize,
 ) -> Result<&'static str, AppError> {
     let student = &mut rec.aircraft[idx].student;
-    if !matches!(
-        student.pending_transfer,
-        Some(PendingTransfer::Inbound { .. })
-    ) {
-        return Err(AppError::BadRequest(
-            "Aircraft has no pending inbound transfer to accept".into(),
-        ));
-    }
+    let _ = rules::require_pending_inbound(student)?;
     student.label_control = LabelControlState::Assumed;
     student.pending_transfer = None;
     student.transferred_to = None;
@@ -198,15 +184,9 @@ fn clear_pending_inbound(
     rec: &mut SessionRecord,
     idx: usize,
     ok_msg: &'static str,
-    err_msg: &'static str,
 ) -> Result<&'static str, AppError> {
     let student = &mut rec.aircraft[idx].student;
-    if !matches!(
-        student.pending_transfer,
-        Some(PendingTransfer::Inbound { .. })
-    ) {
-        return Err(AppError::BadRequest(err_msg.into()));
-    }
+    let _ = rules::require_pending_inbound(student)?;
     student.pending_transfer = None;
     Ok(ok_msg)
 }
@@ -215,15 +195,9 @@ fn clear_pending_outbound(
     rec: &mut SessionRecord,
     idx: usize,
     ok_msg: &'static str,
-    err_msg: &'static str,
 ) -> Result<&'static str, AppError> {
     let student = &mut rec.aircraft[idx].student;
-    if !matches!(
-        student.pending_transfer,
-        Some(PendingTransfer::Outbound { .. })
-    ) {
-        return Err(AppError::BadRequest(err_msg.into()));
-    }
+    let _ = rules::require_pending_outbound(student)?;
     student.pending_transfer = None;
     Ok(ok_msg)
 }
@@ -233,12 +207,7 @@ pub(super) fn reject_transfer(
     rec: &mut SessionRecord,
     idx: usize,
 ) -> Result<&'static str, AppError> {
-    clear_pending_inbound(
-        rec,
-        idx,
-        "transfer rejected",
-        "Aircraft has no pending inbound transfer to reject",
-    )
+    clear_pending_inbound(rec, idx, "transfer rejected")
 }
 
 /// Student initiates an outbound transfer of an `Assumed` aircraft to an active emulated neighbor.
@@ -249,11 +218,7 @@ pub(super) fn initiate_outbound_transfer(
 ) -> Result<AtcCallsign, AppError> {
     let canonical = resolve_emulated_neighbor(&rec.emulated_neighbors, target_position)?.clone();
     let student = &mut rec.aircraft[idx].student;
-    if student.label_control != LabelControlState::Assumed || student.pending_transfer.is_some() {
-        return Err(AppError::BadRequest(
-            "Outbound transfer requires an Assumed aircraft with no pending transfer".into(),
-        ));
-    }
+    rules::initiate_outbound_transfer(student)?;
     student.pending_transfer = Some(PendingTransfer::Outbound {
         to_position: canonical.clone(),
     });
@@ -265,12 +230,7 @@ pub(super) fn cancel_outbound_transfer(
     rec: &mut SessionRecord,
     idx: usize,
 ) -> Result<&'static str, AppError> {
-    clear_pending_outbound(
-        rec,
-        idx,
-        "transfer cancelled",
-        "Aircraft has no pending outbound transfer to cancel",
-    )
+    clear_pending_outbound(rec, idx, "transfer cancelled")
 }
 
 /// Instructor initiates an inbound transfer from an active emulated neighbor to the student.
@@ -281,11 +241,7 @@ pub(super) fn initiate_inbound_transfer(
 ) -> Result<AtcCallsign, AppError> {
     let canonical = resolve_emulated_neighbor(&rec.emulated_neighbors, from_position)?.clone();
     let student = &mut rec.aircraft[idx].student;
-    if student.label_control == LabelControlState::Assumed || student.pending_transfer.is_some() {
-        return Err(AppError::BadRequest(
-            "Inbound transfer requires a non-Assumed aircraft with no pending transfer".into(),
-        ));
-    }
+    rules::initiate_inbound_transfer(student)?;
     student.pending_transfer = Some(PendingTransfer::Inbound {
         from_position: canonical.clone(),
     });
@@ -297,12 +253,7 @@ pub(super) fn cancel_inbound_transfer(
     rec: &mut SessionRecord,
     idx: usize,
 ) -> Result<&'static str, AppError> {
-    clear_pending_inbound(
-        rec,
-        idx,
-        "inbound transfer cancelled",
-        "Aircraft has no pending inbound transfer to cancel",
-    )
+    clear_pending_inbound(rec, idx, "inbound transfer cancelled")
 }
 
 /// Instructor accepts a student's pending outbound transfer on behalf of the target neighbor.
@@ -311,15 +262,8 @@ pub(super) fn accept_outbound_transfer(
     idx: usize,
 ) -> Result<AtcCallsign, AppError> {
     let student = &mut rec.aircraft[idx].student;
-    let target = match student.pending_transfer.take() {
-        Some(PendingTransfer::Outbound { to_position }) => to_position,
-        other => {
-            student.pending_transfer = other;
-            return Err(AppError::BadRequest(
-                "Aircraft has no pending outbound transfer to accept".into(),
-            ));
-        }
-    };
+    let target = rules::require_pending_outbound(student)?.clone();
+    student.pending_transfer = None;
     student.label_control = LabelControlState::Transferred;
     student.transferred_to = Some(target.clone());
     Ok(target)
@@ -330,12 +274,7 @@ pub(super) fn reject_outbound_transfer(
     rec: &mut SessionRecord,
     idx: usize,
 ) -> Result<&'static str, AppError> {
-    clear_pending_outbound(
-        rec,
-        idx,
-        "outbound transfer rejected",
-        "Aircraft has no pending outbound transfer to reject",
-    )
+    clear_pending_outbound(rec, idx, "outbound transfer rejected")
 }
 
 #[cfg(test)]
@@ -404,6 +343,7 @@ mod tests {
 
         Arc::new(Mutex::new(SessionRecord {
             anchors: Vec::new(),
+            runways: atc_shared::runway::RunwayCatalog::default(),
             traffic_patterns: Vec::new(),
             vfr_points: Vec::new(),
             motions: Default::default(),

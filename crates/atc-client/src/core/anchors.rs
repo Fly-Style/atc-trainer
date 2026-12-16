@@ -1,5 +1,5 @@
 use crate::sector::{Airport, Anchor};
-use atc_shared::{AnchorCapability, AnchorSpeedClass};
+use atc_shared::{runway::RunwayDesignator, AnchorCapability, AnchorSpeedClass};
 use gpui::{Bounds, Pixels, Point};
 use std::fmt::Write as _;
 
@@ -13,6 +13,7 @@ pub(crate) enum AnchorFilter {
 
 pub(crate) fn pushback_headings(anchor: &Anchor) -> impl Iterator<Item = u16> + '_ {
     anchor
+        .ground
         .capabilities
         .iter()
         .filter_map(|capability| match *capability {
@@ -28,64 +29,34 @@ pub(crate) fn supports_pushback(anchor: &Anchor) -> bool {
 
 #[must_use]
 pub(crate) fn supports_taxi(anchor: &Anchor) -> bool {
-    anchor.capabilities.contains(&AnchorCapability::Taxi)
+    anchor.ground.capabilities.contains(&AnchorCapability::Taxi)
 }
 
 #[must_use]
 pub(crate) fn supports_tora(anchor: &Anchor) -> bool {
-    anchor.capabilities.contains(&AnchorCapability::Tora)
+    anchor.ground.capabilities.contains(&AnchorCapability::Tora)
 }
 
 #[must_use]
 pub(crate) fn supports_tdz(anchor: &Anchor) -> bool {
-    anchor.capabilities.contains(&AnchorCapability::Tdz)
-}
-
-fn parse_runway_designator(anchor_id: &str) -> Option<(u8, &'static str)> {
-    let mut parts = anchor_id.split('-');
-    let (Some(prefix), Some(designator), Some(_kind), None) =
-        (parts.next(), parts.next(), parts.next(), parts.next())
-    else {
-        return None;
-    };
-    if !prefix.eq_ignore_ascii_case("RWY") {
-        return None;
-    }
-    let bytes = designator.as_bytes();
-    let (digits, side) = match bytes {
-        [d0, d1] => ([*d0, *d1], ""),
-        [d0, d1, side] => {
-            let side = match side.to_ascii_uppercase() {
-                b'L' => "L",
-                b'C' => "C",
-                b'R' => "R",
-                _ => return None,
-            };
-            ([*d0, *d1], side)
-        }
-        _ => return None,
-    };
-    if !digits[0].is_ascii_digit() || !digits[1].is_ascii_digit() {
-        return None;
-    }
-    let number = (digits[0] - b'0') * 10 + (digits[1] - b'0');
-    (1..=36).contains(&number).then_some((number, side))
+    anchor.ground.capabilities.contains(&AnchorCapability::Tdz)
 }
 
 /// Runway designator, such as `36R`, parsed from an anchor ID like `RWY-36R-TORA` or `RWY-36R-TDZ`.
 #[must_use]
 pub fn runway_designator(anchor_id: &str) -> Option<String> {
-    parse_runway_designator(anchor_id).map(|(number, side)| format!("{number:02}{side}"))
+    RunwayDesignator::from_anchor_id(anchor_id).map(|designator| designator.to_string())
 }
 
+#[cfg(test)]
 #[must_use]
 pub(crate) fn supports_runway_takeoff(anchor: &Anchor) -> bool {
-    supports_tora(anchor) && parse_runway_designator(&anchor.id).is_some()
+    supports_tora(anchor) && RunwayDesignator::from_anchor_id(anchor.id()).is_some()
 }
 
 #[must_use]
 pub(crate) fn supports_runway_landing(anchor: &Anchor) -> bool {
-    supports_tdz(anchor) && parse_runway_designator(&anchor.id).is_some()
+    supports_tdz(anchor) && RunwayDesignator::from_anchor_id(anchor.id()).is_some()
 }
 
 #[must_use]
@@ -241,7 +212,7 @@ pub(crate) fn classify_anchor_visual(anchor: &Anchor) -> AnchorVisual {
     } else if has_tdz {
         AnchorTone::Tdz
     } else {
-        match anchor.speed_class {
+        match anchor.ground.speed_class {
             AnchorSpeedClass::Standard => AnchorTone::Standard,
             AnchorSpeedClass::Main => AnchorTone::Main,
         }
@@ -258,7 +229,7 @@ pub(crate) fn classify_anchor_visual(anchor: &Anchor) -> AnchorVisual {
 
 #[must_use]
 pub(crate) fn anchor_tooltip(anchor: &Anchor) -> String {
-    let mut headings = Vec::with_capacity(anchor.capabilities.len());
+    let mut headings = Vec::with_capacity(anchor.ground.capabilities.len());
     headings.extend(pushback_headings(anchor));
     headings.sort_unstable();
     let has_tora = supports_tora(anchor);
@@ -271,13 +242,14 @@ pub(crate) fn anchor_tooltip(anchor: &Anchor) -> String {
         } else {
             " · ".len() + headings.len() * ("000°".len() + " / ".len())
         }
-        + if anchor.speed_class == AnchorSpeedClass::Main {
+        + if anchor.ground.speed_class == AnchorSpeedClass::Main {
             " · 30 kt".len()
         } else {
             0
         };
-    let mut text = String::with_capacity(anchor.id.len() + extra_len);
-    text.push_str(&anchor.id);
+    let id = anchor.id();
+    let mut text = String::with_capacity(id.len() + extra_len);
+    text.push_str(id);
     if has_tora {
         text.push_str(" · TORA");
     }
@@ -293,7 +265,7 @@ pub(crate) fn anchor_tooltip(anchor: &Anchor) -> String {
             let _ = write!(text, "{heading:03}°");
         }
     }
-    if anchor.speed_class == AnchorSpeedClass::Main {
+    if anchor.ground.speed_class == AnchorSpeedClass::Main {
         text.push_str(" · 30 kt");
     }
     text
@@ -357,12 +329,14 @@ mod tests {
     #[test]
     fn classifies_anchor_markers_by_speed_class_and_pushback_capability() {
         let anchor = |id: &str, speed_class, capabilities| Anchor {
-            id: id.into(),
-            lat_deg: 50.33,
-            lon_deg: 30.89,
+            ground: atc_shared::GroundAnchor {
+                id: id.into(),
+                lat_deg: 50.33,
+                lon_deg: 30.89,
+                speed_class,
+                capabilities,
+            },
             position: [0.0, 0.0],
-            speed_class,
-            capabilities,
         };
 
         assert_eq!(
@@ -418,12 +392,14 @@ mod tests {
     #[test]
     fn formats_anchor_tooltips_with_sorted_pushback_headings_and_main_speed() {
         let anchor = |id: &str, speed_class, capabilities| Anchor {
-            id: id.into(),
-            lat_deg: 50.33,
-            lon_deg: 30.89,
+            ground: atc_shared::GroundAnchor {
+                id: id.into(),
+                lat_deg: 50.33,
+                lon_deg: 30.89,
+                speed_class,
+                capabilities,
+            },
             position: [0.0, 0.0],
-            speed_class,
-            capabilities,
         };
 
         assert_eq!(
@@ -568,24 +544,28 @@ mod tests {
     #[test]
     fn pushback_picking_dims_taxi_anchors_and_distinguishes_hovered_pushback_targets() {
         let taxi = Anchor {
-            id: "TWY-B1".into(),
-            lat_deg: 0.0,
-            lon_deg: 0.0,
+            ground: atc_shared::GroundAnchor {
+                id: "TWY-B1".into(),
+                lat_deg: 0.0,
+                lon_deg: 0.0,
+                speed_class: AnchorSpeedClass::Main,
+                capabilities: vec![AnchorCapability::Taxi],
+            },
             position: [0.0; 2],
-            speed_class: AnchorSpeedClass::Main,
-            capabilities: vec![AnchorCapability::Taxi],
         };
         let pushback = Anchor {
-            id: "PB-101".into(),
-            lat_deg: 0.0,
-            lon_deg: 0.0,
+            ground: atc_shared::GroundAnchor {
+                id: "PB-101".into(),
+                lat_deg: 0.0,
+                lon_deg: 0.0,
+                speed_class: AnchorSpeedClass::Standard,
+                capabilities: vec![
+                    AnchorCapability::Taxi,
+                    AnchorCapability::PushbackFacing(90),
+                    AnchorCapability::PushbackFacing(270),
+                ],
+            },
             position: [0.0; 2],
-            speed_class: AnchorSpeedClass::Standard,
-            capabilities: vec![
-                AnchorCapability::Taxi,
-                AnchorCapability::PushbackFacing(90),
-                AnchorCapability::PushbackFacing(270),
-            ],
         };
 
         let picking = AnchorPaintMode::PickingPushback {
@@ -611,20 +591,24 @@ mod tests {
     #[test]
     fn route_picking_dims_non_taxi_anchors_and_highlights_taxi_anchors() {
         let taxi_main = Anchor {
-            id: "TWY-B1".into(),
-            lat_deg: 0.0,
-            lon_deg: 0.0,
+            ground: atc_shared::GroundAnchor {
+                id: "TWY-B1".into(),
+                lat_deg: 0.0,
+                lon_deg: 0.0,
+                speed_class: AnchorSpeedClass::Main,
+                capabilities: vec![AnchorCapability::Taxi],
+            },
             position: [26.0, 20.0],
-            speed_class: AnchorSpeedClass::Main,
-            capabilities: vec![AnchorCapability::Taxi],
         };
         let pushback_only = Anchor {
-            id: "PB-ONLY".into(),
-            lat_deg: 0.0,
-            lon_deg: 0.0,
+            ground: atc_shared::GroundAnchor {
+                id: "PB-ONLY".into(),
+                lat_deg: 0.0,
+                lon_deg: 0.0,
+                speed_class: AnchorSpeedClass::Standard,
+                capabilities: vec![AnchorCapability::PushbackFacing(90)],
+            },
             position: [20.0, 20.0],
-            speed_class: AnchorSpeedClass::Standard,
-            capabilities: vec![AnchorCapability::PushbackFacing(90)],
         };
 
         let dimmed = anchor_marker_style(&pushback_only, AnchorPaintMode::PickingRoute, false);
@@ -658,20 +642,24 @@ mod tests {
     #[test]
     fn runway_tdz_and_tora_capabilities_respect_taxi_and_pushback_filters() {
         let tdz_only = Anchor {
-            id: "RWY-36R-TDZ".into(),
-            lat_deg: 0.0,
-            lon_deg: 0.0,
+            ground: atc_shared::GroundAnchor {
+                id: "RWY-36R-TDZ".into(),
+                lat_deg: 0.0,
+                lon_deg: 0.0,
+                speed_class: AnchorSpeedClass::Main,
+                capabilities: vec![AnchorCapability::Tdz],
+            },
             position: [20.0, 20.0],
-            speed_class: AnchorSpeedClass::Main,
-            capabilities: vec![AnchorCapability::Tdz],
         };
         let tora_taxi = Anchor {
-            id: "RWY-36R-TORA".into(),
-            lat_deg: 0.0,
-            lon_deg: 0.0,
+            ground: atc_shared::GroundAnchor {
+                id: "RWY-36R-TORA".into(),
+                lat_deg: 0.0,
+                lon_deg: 0.0,
+                speed_class: AnchorSpeedClass::Main,
+                capabilities: vec![AnchorCapability::Taxi, AnchorCapability::Tora],
+            },
             position: [26.0, 20.0],
-            speed_class: AnchorSpeedClass::Main,
-            capabilities: vec![AnchorCapability::Taxi, AnchorCapability::Tora],
         };
         assert!(!supports_taxi(&tdz_only));
         assert!(!supports_pushback(&tdz_only));
@@ -701,20 +689,24 @@ mod tests {
 
         let pushback_anchors = [
             Anchor {
-                id: "TAXI-ONLY".into(),
-                lat_deg: 0.0,
-                lon_deg: 0.0,
+                ground: atc_shared::GroundAnchor {
+                    id: "TAXI-ONLY".into(),
+                    lat_deg: 0.0,
+                    lon_deg: 0.0,
+                    speed_class: AnchorSpeedClass::Standard,
+                    capabilities: vec![AnchorCapability::Taxi],
+                },
                 position: [20.0, 20.0],
-                speed_class: AnchorSpeedClass::Standard,
-                capabilities: vec![AnchorCapability::Taxi],
             },
             Anchor {
-                id: "PB-90".into(),
-                lat_deg: 0.0,
-                lon_deg: 0.0,
+                ground: atc_shared::GroundAnchor {
+                    id: "PB-90".into(),
+                    lat_deg: 0.0,
+                    lon_deg: 0.0,
+                    speed_class: AnchorSpeedClass::Standard,
+                    capabilities: vec![AnchorCapability::Taxi, AnchorCapability::PushbackFacing(90)],
+                },
                 position: [26.0, 20.0],
-                speed_class: AnchorSpeedClass::Standard,
-                capabilities: vec![AnchorCapability::Taxi, AnchorCapability::PushbackFacing(90)],
             },
         ];
         assert_eq!(
@@ -732,12 +724,14 @@ mod tests {
     #[test]
     fn tora_and_tdz_anchors_project_distinct_cues_tooltips_and_landing_pick_highlights() {
         let anchor = |id: &str, capabilities| Anchor {
-            id: id.into(),
-            lat_deg: 50.33,
-            lon_deg: 30.90,
+            ground: atc_shared::GroundAnchor {
+                id: id.into(),
+                lat_deg: 50.33,
+                lon_deg: 30.90,
+                speed_class: AnchorSpeedClass::Main,
+                capabilities,
+            },
             position: [20.0, 20.0],
-            speed_class: AnchorSpeedClass::Main,
-            capabilities,
         };
         let tora = anchor(
             "RWY-36R-TORA",

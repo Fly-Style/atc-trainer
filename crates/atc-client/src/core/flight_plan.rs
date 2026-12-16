@@ -53,7 +53,8 @@ fn trimmed_or_placeholder(value: Option<&str>) -> SharedString {
     }
 }
 
-fn format_type_and_wake(aircraft: &AircraftState) -> SharedString {
+#[must_use]
+pub(crate) fn format_type_and_wake(aircraft: &AircraftState) -> SharedString {
     let aircraft_type = aircraft.aircraft_type.trim();
     let wake = aircraft.wake_turbulence.as_code();
     let mut text = String::with_capacity(aircraft_type.len() + 1 + wake.len());

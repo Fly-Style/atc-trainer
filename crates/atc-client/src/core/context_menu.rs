@@ -346,18 +346,7 @@ pub(crate) struct ContextMenuProps {
 }
 
 fn normalized_heading_deg(heading_deg: f32) -> u16 {
-    let norm = if heading_deg.is_finite() {
-        heading_deg.rem_euclid(360.0)
-    } else {
-        0.0
-    };
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "rem_euclid(360.0).round() is guaranteed finite in 0.0..=360.0"
-    )]
-    let rounded = (norm.round() as u16) % 360;
-    rounded
+    atc_shared::aircraft::aviation_heading(f64::from(heading_deg))
 }
 
 fn direction_detail(direction: PatternDirection) -> SharedString {
@@ -1728,28 +1717,34 @@ mod tests {
         const TDZ: (f64, f64) = (50.328_552_152_8, 30.904_116_805_6);
         let anchors = vec![
             Anchor {
-                id: "HOLD-A1".into(),
-                lat_deg: 50.326_0,
-                lon_deg: 30.902_0,
+                ground: atc_shared::GroundAnchor {
+                    id: "HOLD-A1".into(),
+                    lat_deg: 50.326_0,
+                    lon_deg: 30.902_0,
+                    speed_class: AnchorSpeedClass::Standard,
+                    capabilities: vec![AnchorCapability::Taxi],
+                },
                 position: [0.0, 0.0],
-                speed_class: AnchorSpeedClass::Standard,
-                capabilities: vec![AnchorCapability::Taxi],
             },
             Anchor {
-                id: "RWY-36R-TORA".into(),
-                lat_deg: TORA.0,
-                lon_deg: TORA.1,
+                ground: atc_shared::GroundAnchor {
+                    id: "RWY-36R-TORA".into(),
+                    lat_deg: TORA.0,
+                    lon_deg: TORA.1,
+                    speed_class: AnchorSpeedClass::Main,
+                    capabilities: vec![AnchorCapability::Taxi, AnchorCapability::Tora],
+                },
                 position: [10.0, 10.0],
-                speed_class: AnchorSpeedClass::Main,
-                capabilities: vec![AnchorCapability::Taxi, AnchorCapability::Tora],
             },
             Anchor {
-                id: "RWY-36R-TDZ".into(),
-                lat_deg: TDZ.0,
-                lon_deg: TDZ.1,
+                ground: atc_shared::GroundAnchor {
+                    id: "RWY-36R-TDZ".into(),
+                    lat_deg: TDZ.0,
+                    lon_deg: TDZ.1,
+                    speed_class: AnchorSpeedClass::Main,
+                    capabilities: vec![AnchorCapability::Tdz],
+                },
                 position: [20.0, 20.0],
-                speed_class: AnchorSpeedClass::Main,
-                capabilities: vec![AnchorCapability::Tdz],
             },
         ];
         let map = Bounds::new(point(px(0.), px(0.)), size(px(800.), px(600.)));

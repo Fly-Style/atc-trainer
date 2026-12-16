@@ -174,6 +174,13 @@ async fn live_1hz_loop_broadcasts_pushback_taxi_and_airborne_flight_paths() {
             AnchorSpeedClass::Standard,
             vec![AnchorCapability::Taxi],
         ),
+        anchor_at(
+            "RWY-36-TDZ",
+            4_000.0,
+            500.0,
+            AnchorSpeedClass::Main,
+            vec![AnchorCapability::Tdz],
+        ),
     ];
     let wp_lat = 680.0 / METRES_PER_DEGREE;
     let aircraft = vec![
@@ -334,7 +341,19 @@ async fn live_1hz_loop_broadcasts_pushback_taxi_and_airborne_flight_paths() {
     assert!(tx_moved && tx_done);
     assert!(air_climbed && air_done);
 
-    // Also verify TriggerGoAround and airborne SpawnAircraft initial paths run on the unified 1 Hz loop.
+    // Also verify TriggerGoAround (from an active landing clearance) and airborne SpawnAircraft
+    // initial paths run on the unified 1 Hz loop.
+    send_trainer_cmd(
+        &mut trainer_ws,
+        &sid,
+        "land-before-ga",
+        TrainerCommand::Land {
+            aircraft_id: AircraftId::new("ac_air"),
+            anchor_id: GroundAnchorId::new("RWY-36-TDZ"),
+            option: atc_shared::aircraft::LandingOption::FullStop,
+        },
+    )
+    .await;
     send_trainer_cmd(
         &mut trainer_ws,
         &sid,
@@ -627,7 +646,7 @@ async fn embedded_session_created_outside_tokio_simulates_when_connected() {
             .unwrap();
         let mut rec = arc.lock().unwrap();
         rec.status = SessionStatus::WaitingForStudent;
-        rec.aircraft = vec![test_aircraft(
+        let mut ac = test_aircraft(
             "ac_air",
             "EMB1",
             [0.0, 0.0],
@@ -635,7 +654,12 @@ async fn embedded_session_created_outside_tokio_simulates_when_connected() {
             GroundState::Flight,
             MovementMode::Airborne,
             1000.0,
-        )];
+        );
+        ac.physical.runway_clearance = Some(atc_shared::aircraft::RunwayClearance::Landing {
+            runway: "36".into(),
+            option: atc_shared::aircraft::LandingOption::FullStop,
+        });
+        rec.aircraft = vec![ac];
         rec.session_id.clone()
     })
     .join()

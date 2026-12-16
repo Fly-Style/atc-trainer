@@ -613,14 +613,20 @@ pub fn command_for_transfer_hud_action(
     action: TransferHudAction,
 ) -> Option<TrainerCommand> {
     let aircraft_id = aircraft.aircraft_id.clone();
-    match (action, &aircraft.student.pending_transfer) {
-        (TransferHudAction::AcceptOutbound, Some(PendingTransfer::Outbound { .. })) => {
+    match action {
+        TransferHudAction::AcceptOutbound
+            if atc_shared::rules::require_pending_outbound(&aircraft.student).is_ok() =>
+        {
             Some(TrainerCommand::AcceptOutboundTransfer { aircraft_id })
         }
-        (TransferHudAction::RejectOutbound, Some(PendingTransfer::Outbound { .. })) => {
+        TransferHudAction::RejectOutbound
+            if atc_shared::rules::require_pending_outbound(&aircraft.student).is_ok() =>
+        {
             Some(TrainerCommand::RejectOutboundTransfer { aircraft_id })
         }
-        (TransferHudAction::CancelInbound, Some(PendingTransfer::Inbound { .. })) => {
+        TransferHudAction::CancelInbound
+            if atc_shared::rules::require_pending_inbound(&aircraft.student).is_ok() =>
+        {
             Some(TrainerCommand::CancelInboundTransfer { aircraft_id })
         }
         _ => None,
