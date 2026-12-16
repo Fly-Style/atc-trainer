@@ -6,13 +6,12 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use atc_shared::aircraft::AircraftState;
 use atc_shared::ground::{AnchorCapability, GroundAnchor};
 use atc_shared::ids::{
-    AircraftId, AtcCallsign, ConnectionId, SectorId, SessionHash, SessionId, TrainerId,
+    AircraftId, AtcCallsign, SectorId, SessionHash, SessionId, TrainerId,
 };
 use atc_shared::pattern::{
     normalize_runway_designator, TrafficPatternDefinition, VfrReportingPoint,
 };
-use atc_shared::protocol::{HelloPayload, ServerEvent, SessionUpdatedPayload};
-use atc_shared::role::Role;
+use atc_shared::protocol::{ServerEvent, SessionUpdatedPayload};
 use atc_shared::scenario::{ResolvedScenario, ScenarioFile};
 use atc_shared::sector::{SectorIdentity, BUILTIN_SECTOR_ID, BUILTIN_SECTOR_NAME};
 use atc_shared::session::{
@@ -560,12 +559,6 @@ fn resolve_seed(
 }
 
 #[must_use]
-pub fn rand_suffix(n: usize) -> String {
-    let mut rng = rand::rng();
-    Alphanumeric.sample_string(&mut rng, n)
-}
-
-#[must_use]
 pub fn prefixed_id(prefix: &str, random_len: usize) -> String {
     let mut out = String::with_capacity(prefix.len() + random_len);
     out.push_str(prefix);
@@ -579,14 +572,6 @@ pub fn prefixed_upper_id(prefix: &str, random_len: usize) -> String {
     let mut out = prefixed_id(prefix, random_len);
     out[prefix.len()..].make_ascii_uppercase();
     out
-}
-
-#[must_use]
-pub fn initial_hello(role: Role, connection_id: ConnectionId) -> ServerEvent {
-    ServerEvent::Hello(HelloPayload {
-        connection_id,
-        role,
-    })
 }
 
 fn normalize_traffic_patterns(

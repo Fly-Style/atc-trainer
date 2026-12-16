@@ -192,11 +192,6 @@ impl TrafficPatternMotion {
         matches!(self.phase, PatternSimPhase::TakeoffRoll)
     }
 
-    #[must_use]
-    pub const fn geometry(&self) -> &TrafficPatternGeometry {
-        &self.geometry
-    }
-
     /// Reset an active circuit (e.g. after `TriggerGoAround`) onto `UPWIND` climbing out.
     pub fn restart_upwind(&mut self, aircraft: &mut PhysicalAircraftState) {
         aircraft.runway_clearance = None;

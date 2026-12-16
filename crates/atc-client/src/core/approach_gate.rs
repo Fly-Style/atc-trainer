@@ -10,7 +10,6 @@ const METRES_PER_NM: f64 = 1_852.0;
 /// The extended centerline of one arrival runway, in map metres.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ApproachGate {
-    pub runway: String,
     pub threshold: [f64; 2],
     /// One point for each whole nautical mile from the threshold. The last point is the gate end.
     pub range_marks: Vec<[f64; 2]>,
@@ -40,7 +39,6 @@ pub fn approach_gates(airport: &Airport, arrival_runways: &[String]) -> Vec<Appr
                 })
                 .collect();
             Some(ApproachGate {
-                runway: threshold.runway.clone(),
                 threshold: threshold.position,
                 range_marks,
             })
@@ -83,7 +81,6 @@ mod tests {
 
         assert_eq!(gates.len(), 1);
         let gate = &gates[0];
-        assert_eq!(gate.runway, "36R");
         assert!((gate.threshold[0] - threshold_36r[0]).abs() < 1.0);
         assert!((gate.threshold[1] - threshold_36r[1]).abs() < 1.0);
         assert_eq!(gate.range_marks.len(), 10);
@@ -101,9 +98,10 @@ mod tests {
         assert!(approach_gates(&airport, &[]).is_empty());
         assert!(approach_gates(&airport, &["18R".into()]).is_empty());
         let gates = approach_gates(&airport, &["18l".into(), "36R".into()]);
-        let runways: Vec<_> = gates.iter().map(|gate| gate.runway.as_str()).collect();
-        assert_eq!(runways, ["18L", "36R"]);
+        assert_eq!(gates.len(), 2);
         // Runway 18L lands to the south, so its gate points north of the threshold.
         assert!(gates[0].range_marks[9][1] > gates[0].threshold[1] + 18_000.0);
+        // Runway 36R lands to the north, so its gate points south of the threshold.
+        assert!(gates[1].range_marks[9][1] < gates[1].threshold[1] - 18_000.0);
     }
 }

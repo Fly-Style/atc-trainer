@@ -1,46 +1,5 @@
 //! Deterministic, pure validation helpers shared between client and server.
 
-/// Returns the SID that corresponds to the active runway for the same SID family,
-/// or `None` if the SID is unknown.
-#[must_use]
-pub fn paired_sid_for_runway(sid: &str, target_runway: &str) -> Option<&'static str> {
-    match (sid, target_runway) {
-        ("north1a", "36") => Some("north1b"),
-        ("east1a", "36") => Some("east1b"),
-        ("south1a", "36") => Some("south1b"),
-        ("west1a", "36") => Some("west1b"),
-        ("north1b", "18") => Some("north1a"),
-        ("east1b", "18") => Some("east1a"),
-        ("south1b", "18") => Some("south1a"),
-        ("west1b", "18") => Some("west1a"),
-        (s, r) if matches_runway(s, r) => None, // already matches, no conversion needed
-        _ => None,
-    }
-}
-
-/// Maps a SID variant to its displayed directional outer fix.
-#[must_use]
-pub fn sid_outer_fix(sid: &str) -> Option<&'static str> {
-    if sid.starts_with("north1") {
-        Some("NORTH")
-    } else if sid.starts_with("east1") {
-        Some("EAST")
-    } else if sid.starts_with("south1") {
-        Some("SOUTH")
-    } else if sid.starts_with("west1") {
-        Some("WEST")
-    } else {
-        None
-    }
-}
-
-fn matches_runway(sid: &str, runway: &str) -> bool {
-    matches!(
-        (sid.ends_with('a'), sid.ends_with('b'), runway),
-        (true, _, "18") | (_, true, "36")
-    )
-}
-
 /// Returns true for a valid WGS84 latitude and longitude in degrees.
 #[must_use]
 pub const fn is_valid_coordinates(lat_deg: f64, lon_deg: f64) -> bool {

@@ -49,9 +49,7 @@ pub struct VectorOverlayModel {
     pub cursor: Point<Pixels>,
     pub current_heading_deg: f32,
     pub target_heading_deg: u16,
-    pub turn_direction: TurnDirection,
     pub effective_turn: Option<PatternDirection>,
-    pub distance_nm: f32,
     pub badge_text: SharedString,
 }
 
@@ -167,9 +165,7 @@ pub(crate) fn compute_cursor_vector(
         cursor,
         current_heading_deg: aircraft.physical.heading_deg,
         target_heading_deg,
-        turn_direction,
         effective_turn,
-        distance_nm,
         badge_text,
     })
 }
@@ -583,8 +579,12 @@ mod tests {
         .expect("vector computed");
         assert_eq!(west.target_heading_deg, 270);
         assert_eq!(west.effective_turn, Some(PatternDirection::Left));
-        assert!(west.distance_nm > 1.0);
-        assert!(west.badge_text.starts_with("270° L"));
+        let distance_label = west
+            .badge_text
+            .strip_prefix("270° L · ")
+            .and_then(|rest| rest.strip_suffix("NM"))
+            .expect("badge format");
+        assert!(distance_label.parse::<f32>().unwrap() > 1.0);
 
         // Cursor directly north of aircraft -> 360° aligned (no L/R indicator).
         let north = compute_cursor_vector(

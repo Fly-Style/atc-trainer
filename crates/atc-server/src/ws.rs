@@ -226,9 +226,7 @@ async fn handle_socket(
                                 &session_id,
                                 &guard.subject,
                                 env.payload,
-                            )
-                            .await
-                            {
+                            ) {
                                 tracing::debug!(
                                     session_id = session_id.as_str(),
                                     error = %err,
