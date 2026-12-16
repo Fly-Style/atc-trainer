@@ -13,8 +13,8 @@ pub const METRES_PER_NM: f64 = 1_852.0;
 pub const METRES_PER_SECOND_PER_KNOT: f64 = METRES_PER_NM / 3_600.0;
 /// Position tolerance in metres used when matching route/waypoint arrivals.
 pub const ARRIVAL_TOLERANCE_M: f64 = 0.000_01;
-
-const HEADING_EPSILON_DEG: f64 = 1e-4;
+/// Tolerance below which heading difference is treated as aligned (exceeds `f32` ULP at 360°).
+pub const HEADING_EPSILON_DEG: f64 = 1e-4;
 
 /// Local tangent east/north plane in metres anchored at `(lat_deg, lon_deg)`.
 #[derive(Debug, Clone, Copy, PartialEq)]

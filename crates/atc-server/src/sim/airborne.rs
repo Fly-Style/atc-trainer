@@ -5,13 +5,10 @@
 
 use atc_shared::aircraft::{MovementMode, PhysicalAircraftState};
 pub use atc_shared::aircraft::TurnDirection;
-use atc_shared::geo::turn_delta_deg;
+use atc_shared::geo::{turn_delta_deg, HEADING_EPSILON_DEG};
 use atc_shared::performance::AircraftPerformance;
 
 use super::{advance_speed, locate_aircraft, normalize_heading_f32, sanitize_speed, LocalPlane};
-
-/// Tolerance below which heading difference is treated as aligned (exceeds `f32` ULP at 360°).
-const HEADING_EPSILON_DEG: f64 = 1e-4;
 
 /// Commanded target state for the pure airborne kinematics integrator.
 #[derive(Debug, Clone, Copy, PartialEq)]
