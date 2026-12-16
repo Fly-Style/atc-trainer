@@ -276,26 +276,14 @@ mod tests {
 
     fn airborne_aircraft(heading_deg: f32, altitude_ft: f32, tas_kt: f32) -> PhysicalAircraftState {
         PhysicalAircraftState {
-            lat_deg: 50.345,
-            lon_deg: 30.8947,
-            heading_deg,
             altitude_ft,
             ground_speed_kt: tas_kt,
             air_speed_kt: Some(tas_kt),
-            vertical_speed_fpm: 0.0,
             movement_mode: MovementMode::Airborne,
             squawk_mode: SquawkMode::Charlie,
             squawk_code: Some("1000".into()),
-            stand_label: None,
             ground_state: GroundState::Flight,
-            active_ground_route: Vec::new(),
-            draft_ground_route: Vec::new(),
-            active_pushback: None,
-            active_ground_leg_speed_kt: None,
-            auto_stopped_for_occupancy: false,
-            runway_clearance: None,
-            traffic_pattern: None,
-            airborne_targets: None,
+            ..PhysicalAircraftState::parked_at(50.345, 30.8947, heading_deg)
         }
     }
 

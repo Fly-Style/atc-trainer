@@ -118,8 +118,8 @@ pub fn flight_plan_overlay_props(
 mod tests {
     use atc_shared::{
         aircraft::{
-            AircraftOrigin, AircraftState, FlightPlan, FlightRuleType, MovementMode,
-            PhysicalAircraftState, SquawkMode, StudentAircraftState, WakeTurbulenceCategory,
+            AircraftOrigin, AircraftState, FlightPlan, FlightRuleType,
+            PhysicalAircraftState, StudentAircraftState, WakeTurbulenceCategory,
         },
         ground::GroundState,
         ids::AircraftId,
@@ -142,26 +142,10 @@ mod tests {
             wake_turbulence,
             flight_plan,
             physical: PhysicalAircraftState {
-                lat_deg: 50.34,
-                lon_deg: 30.89,
-                heading_deg: 180.0,
                 altitude_ft: 420.0,
-                ground_speed_kt: 0.0,
-                air_speed_kt: None,
-                vertical_speed_fpm: 0.0,
-                movement_mode: MovementMode::Parked,
-                squawk_mode: SquawkMode::Standby,
-                squawk_code: None,
                 stand_label: stand_label.map(str::to_owned),
                 ground_state: GroundState::Cleared,
-                active_ground_route: Vec::new(),
-                draft_ground_route: Vec::new(),
-                active_pushback: None,
-                active_ground_leg_speed_kt: None,
-                auto_stopped_for_occupancy: false,
-                runway_clearance: None,
-                traffic_pattern: None,
-                airborne_targets: None,
+                ..PhysicalAircraftState::parked_at(50.34, 30.89, 180.0)
             },
             student: StudentAircraftState::default(),
             draft_path: None,

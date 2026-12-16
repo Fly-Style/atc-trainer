@@ -9,14 +9,12 @@ use atc_shared::protocol::{ServerEvent, WsEnvelope};
 use atc_shared::role::StudentPositionType;
 use atc_shared::session::SessionStatus;
 use atc_test_support::client::{next_ws_text, TestClient};
-use atc_test_support::fixtures::{base_config, TEST_TRAINER_HASH};
+use atc_test_support::fixtures::TEST_TRAINER_HASH;
 use atc_test_support::server::TestServer;
 use reqwest::StatusCode;
 
 async fn start_server() -> (TestServer, TestClient) {
-    let server = TestServer::start(base_config()).await;
-    let client = TestClient::new(server.http_base(), server.ws_base());
-    (server, client)
+    TestServer::start_with_client().await
 }
 
 #[tokio::test]

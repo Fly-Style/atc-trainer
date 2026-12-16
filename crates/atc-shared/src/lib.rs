@@ -14,6 +14,8 @@ pub mod sector;
 pub mod scenario;
 pub mod protocol;
 pub mod validation;
+#[cfg(any(test, feature = "fixtures"))]
+pub mod fixtures;
 
 pub use ids::*;
 pub use role::*;

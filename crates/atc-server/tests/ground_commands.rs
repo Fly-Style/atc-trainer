@@ -2,32 +2,19 @@ use std::time::Duration;
 
 use atc_shared::{
     AnchorCapability, GroundAnchor, GroundState, ServerEvent, SessionState, StudentPositionType,
-    WsEnvelope,
 };
-use atc_test_support::client::{next_ws_text, TestClient, WsStream};
+use atc_test_support::client::{connect_and_drain, next_server_event, TestClient, WsStream};
 use atc_test_support::fixtures::{base_config, TEST_TRAINER_HASH};
 use atc_test_support::server::TestServer;
 use futures_util::SinkExt;
 use serde_json::{json, Value};
 
 async fn next_event(ws: &mut WsStream) -> ServerEvent {
-    let text = tokio::time::timeout(Duration::from_secs(3), next_ws_text(ws))
-        .await
-        .unwrap()
-        .unwrap();
-    serde_json::from_str::<WsEnvelope<ServerEvent>>(&text)
-        .unwrap()
-        .payload
+    next_server_event(ws, Duration::from_secs(3)).await
 }
 
 async fn connect(client: &TestClient, token: &str, sid: &str) -> WsStream {
-    let mut ws = client.connect_ws(token, sid).await.unwrap();
-    assert!(matches!(next_event(&mut ws).await, ServerEvent::Hello(_)));
-    assert!(matches!(
-        next_event(&mut ws).await,
-        ServerEvent::SessionState(_)
-    ));
-    ws
+    connect_and_drain(client, token, sid).await
 }
 
 async fn command(ws: &mut WsStream, sid: &str, mut cmd: Value) -> ServerEvent {
@@ -43,15 +30,7 @@ async fn command(ws: &mut WsStream, sid: &str, mut cmd: Value) -> ServerEvent {
 }
 
 async fn snapshot(client: &TestClient, sid: &str) -> SessionState {
-    client
-        .get_session_raw(sid, client.trainer_token.as_ref().unwrap())
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap()
+    client.session_snapshot(sid).await
 }
 
 async fn rejected(ws: &mut WsStream, client: &TestClient, sid: &str, cmd: Value, code: &str) {

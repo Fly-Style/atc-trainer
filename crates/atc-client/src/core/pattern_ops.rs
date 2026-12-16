@@ -829,9 +829,6 @@ mod tests {
                 remarks: String::new(),
             },
             physical: PhysicalAircraftState {
-                lat_deg,
-                lon_deg,
-                heading_deg: 183.0,
                 altitude_ft: if ground_state == GroundState::Flight {
                     1_000.0
                 } else {
@@ -843,20 +840,12 @@ mod tests {
                     0.0
                 },
                 air_speed_kt: (ground_state == GroundState::Flight).then_some(85.0),
-                vertical_speed_fpm: 0.0,
                 movement_mode,
                 squawk_mode: SquawkMode::Charlie,
                 squawk_code: Some("7000".into()),
-                stand_label: None,
                 ground_state,
-                active_ground_route: Vec::new(),
-                draft_ground_route: Vec::new(),
-                active_pushback: None,
-                active_ground_leg_speed_kt: None,
-                auto_stopped_for_occupancy: false,
-                runway_clearance: None,
                 traffic_pattern,
-                airborne_targets: None,
+                ..PhysicalAircraftState::parked_at(lat_deg, lon_deg, 183.0)
             },
             student: StudentAircraftState::default(),
             draft_path: None,

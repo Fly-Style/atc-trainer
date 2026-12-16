@@ -1,10 +1,16 @@
+use std::time::Duration;
+
 use atc_shared::protocol::{
     CreateSessionRequest, CreateSessionResponse, CreateStudentPositionRequest,
-    CreateStudentPositionResponse, JoinStudentRequest, JoinStudentResponse, StartSessionRequest,
-    StartSessionResponse, TrainerLoginRequest, TrainerLoginResponse,
+    CreateStudentPositionResponse, JoinStudentRequest, JoinStudentResponse, ServerEvent,
+    StartSessionRequest, StartSessionResponse, StudentCommand, TrainerCommand,
+    TrainerLoginRequest, TrainerLoginResponse, WsEnvelope,
 };
-use futures_util::StreamExt;
+use atc_shared::session::SessionState;
+use futures_util::{SinkExt, StreamExt};
 use reqwest::StatusCode;
+use serde_json::json;
+use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::protocol::Message as WsMessage;
 use tokio_tungstenite::MaybeTlsStream;
 
@@ -136,6 +142,30 @@ impl TestClient {
         self.http.get(url).bearer_auth(token).send().await
     }
 
+    /// Fetch and deserialize the current [`SessionState`] using an explicit bearer token.
+    pub async fn session_state(&self, session_id: &str, token: &str) -> SessionState {
+        let resp = self
+            .get_session_raw(session_id, token)
+            .await
+            .expect("GET session request");
+        assert!(
+            resp.status().is_success(),
+            "GET session failed with {}",
+            resp.status()
+        );
+        serde_json::from_slice(&resp.bytes().await.expect("GET session body"))
+            .expect("decode SessionState")
+    }
+
+    /// Fetch and deserialize the current [`SessionState`] using the logged-in trainer token.
+    pub async fn session_snapshot(&self, session_id: &str) -> SessionState {
+        let token = self
+            .trainer_token
+            .as_deref()
+            .expect("trainer login before session_snapshot");
+        self.session_state(session_id, token).await
+    }
+
     pub async fn join_student(
         &mut self,
         session_hash: &str,
@@ -208,6 +238,81 @@ pub async fn next_ws_text(stream: &mut WsStream) -> Option<String> {
         }
     }
     None
+}
+
+/// Receive and decode the next [`ServerEvent`] from a WebSocket within `wait`.
+pub async fn next_server_event(ws: &mut WsStream, wait: Duration) -> ServerEvent {
+    let text = timeout(wait, next_ws_text(ws))
+        .await
+        .expect("timed out waiting for WebSocket event")
+        .expect("WebSocket closed unexpectedly");
+    serde_json::from_str::<WsEnvelope<ServerEvent>>(&text)
+        .expect("decode ServerEvent envelope")
+        .payload
+}
+
+/// Connect to a session WebSocket and drain the initial `Hello` and `SessionState` messages.
+pub async fn connect_and_drain(client: &TestClient, token: &str, session_id: &str) -> WsStream {
+    let mut ws = client
+        .connect_ws(token, session_id)
+        .await
+        .expect("connect_ws");
+    let wait = Duration::from_secs(3);
+    assert!(matches!(
+        next_server_event(&mut ws, wait).await,
+        ServerEvent::Hello(_)
+    ));
+    assert!(matches!(
+        next_server_event(&mut ws, wait).await,
+        ServerEvent::SessionState(_)
+    ));
+    ws
+}
+
+/// Send a `trainer_command` envelope over a connected trainer WebSocket.
+pub async fn send_trainer_command(
+    ws: &mut WsStream,
+    session_id: &str,
+    correlation_id: &str,
+    command: TrainerCommand,
+) {
+    let envelope = json!({
+        "type": "trainer_command",
+        "message_id": format!("msg_{correlation_id}"),
+        "session_id": session_id,
+        "sent_at": "2026-12-12T12:00:00Z",
+        "payload": {
+            "type": "trainer_command",
+            "correlation_id": correlation_id,
+            "command": command,
+        }
+    });
+    ws.send(envelope.to_string().into())
+        .await
+        .expect("send trainer_command");
+}
+
+/// Send a `student_command` envelope over a connected student WebSocket.
+pub async fn send_student_command(
+    ws: &mut WsStream,
+    session_id: &str,
+    correlation_id: &str,
+    command: StudentCommand,
+) {
+    let envelope = json!({
+        "type": "student_command",
+        "message_id": format!("msg_{correlation_id}"),
+        "session_id": session_id,
+        "sent_at": "2026-12-12T12:00:00Z",
+        "payload": {
+            "type": "student_command",
+            "correlation_id": correlation_id,
+            "command": command,
+        }
+    });
+    ws.send(envelope.to_string().into())
+        .await
+        .expect("send student_command");
 }
 
 #[derive(Debug, thiserror::Error)]

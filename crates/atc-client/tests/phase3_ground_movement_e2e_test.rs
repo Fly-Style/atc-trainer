@@ -4,7 +4,7 @@ use atc_client::host::{self, HostStartup};
 use atc_client::transport::{session, ws::WsSession};
 use atc_shared::aircraft::{
     AircraftOrigin, AircraftState, FlightPath, FlightPlan, FlightRuleType, LabelControlState,
-    MovementMode, PathPoint, PhysicalAircraftState, SquawkMode, StudentAircraftState,
+    MovementMode, PathPoint, PhysicalAircraftState, StudentAircraftState,
     StudentStatus, TargetAltitude, WakeTurbulenceCategory,
 };
 use atc_shared::ground::{AnchorCapability, AnchorSpeedClass, GroundAnchor, GroundState};
@@ -56,26 +56,13 @@ fn aircraft(
             remarks: String::new(),
         },
         physical: PhysicalAircraftState {
-            lat_deg: north_m / METRES_PER_DEGREE,
-            lon_deg: east_m / METRES_PER_DEGREE,
-            heading_deg: 180.0,
-            altitude_ft: 0.0,
-            ground_speed_kt: 0.0,
-            air_speed_kt: None,
-            vertical_speed_fpm: 0.0,
             movement_mode,
-            squawk_mode: SquawkMode::Standby,
-            squawk_code: None,
-            stand_label: None,
             ground_state,
-            active_ground_route: Vec::new(),
-            draft_ground_route: Vec::new(),
-            active_pushback: None,
-            active_ground_leg_speed_kt: None,
-            auto_stopped_for_occupancy: false,
-            runway_clearance: None,
-            traffic_pattern: None,
-            airborne_targets: None,
+            ..PhysicalAircraftState::parked_at(
+                north_m / METRES_PER_DEGREE,
+                east_m / METRES_PER_DEGREE,
+                180.0,
+            )
         },
         student: student_marks(),
         draft_path: None,

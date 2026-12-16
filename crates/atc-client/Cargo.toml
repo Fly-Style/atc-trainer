@@ -34,4 +34,5 @@ sha2 = { workspace = true }
 libc = ">=0.2, <=0.2.189"
 
 [dev-dependencies]
+atc-shared = { path = "../atc-shared", features = ["fixtures"] }
 tempfile = { workspace = true }

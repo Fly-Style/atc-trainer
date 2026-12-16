@@ -1384,4 +1384,87 @@ mod tests {
         }
         assert!((physical(&arc).heading_deg - 180.0).abs() < 1.0);
     }
+
+    #[test]
+    fn vfr_depart_via_point_then_assign_altitude_characterizes_stale_heading_bug_b1() {
+        // Bug B1 characterization test (#142 / J01):
+        // Assign heading 090 -> join VFR pattern -> depart via BRAVO (~272° west) -> assign altitude only.
+        // Pattern join/depart currently leave `airborne_targets.heading_deg = Some(90)` intact,
+        // so assigning altitude afterwards pulls the aircraft back toward 090° and exposes stale TGT 090°.
+        let arc = ukbb_c172_session((50.345, 30.895), 360.0, GroundState::Flight, 1_500.0);
+
+        send(
+            &arc,
+            TrainerCommand::AssignHeading {
+                aircraft_id: id(),
+                heading_deg: 90,
+                turn_direction: TurnDirection::Shortest,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            physical(&arc).airborne_targets.and_then(|t| t.heading_deg),
+            Some(90)
+        );
+
+        send(
+            &arc,
+            TrainerCommand::JoinTrafficPattern {
+                aircraft_id: id(),
+                runway: RWY_36L.into(),
+                direction: Some(PatternDirection::Left),
+                join: PatternJoinMode::Direct {
+                    leg: PatternLeg::Downwind,
+                },
+            },
+        )
+        .unwrap();
+        assert!(physical(&arc).traffic_pattern.is_some());
+
+        send(
+            &arc,
+            TrainerCommand::DepartTrafficPattern {
+                aircraft_id: id(),
+                departure: PatternDeparture::ViaVfrPoint {
+                    point_name: VFR_BRAVO_NAME.into(),
+                },
+            },
+        )
+        .unwrap();
+        for _ in 0..40 {
+            tick(&arc);
+        }
+        let departure_heading = physical(&arc).heading_deg;
+        assert!(
+            (220.0..=300.0).contains(&departure_heading),
+            "expected departure track toward BRAVO (~272°), got {departure_heading:.1}°"
+        );
+
+        send(
+            &arc,
+            TrainerCommand::AssignAltitude {
+                aircraft_id: id(),
+                altitude_ft: 2_500,
+            },
+        )
+        .unwrap();
+
+        // TODO(#146): once begin() clears airborne_targets on pattern join/depart, flip these
+        // assertions so `heading_deg` target is `None` (no stale `TGT 090°`) and the aircraft
+        // maintains its westerly departure track instead of turning back toward 090°.
+        assert_eq!(
+            physical(&arc).airborne_targets.and_then(|t| t.heading_deg),
+            Some(90),
+            "current Bug B1 behavior: stale heading target 090 survives pattern join/depart"
+        );
+        for _ in 0..80 {
+            tick(&arc);
+        }
+        let after_alt_heading = physical(&arc).heading_deg;
+        let diff_to_090 = ((after_alt_heading - 90.0 + 540.0).rem_euclid(360.0) - 180.0).abs();
+        assert!(
+            diff_to_090 < 15.0,
+            "current Bug B1 behavior: aircraft reverted toward stale 090° (got {after_alt_heading:.1}°)"
+        );
+    }
 }

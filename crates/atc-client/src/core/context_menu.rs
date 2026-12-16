@@ -1329,7 +1329,7 @@ impl InstructorInteraction {
 #[cfg(test)]
 mod tests {
     use atc_shared::{
-        aircraft::{MovementMode, PhysicalAircraftState, SquawkMode},
+        aircraft::{MovementMode, PhysicalAircraftState},
         GroundAnchorId, GroundState, PushbackPlan,
     };
     use gpui::{point, px, size, Bounds};
@@ -1338,26 +1338,9 @@ mod tests {
 
     fn physical(ground_state: GroundState) -> PhysicalAircraftState {
         PhysicalAircraftState {
-            lat_deg: 0.0,
-            lon_deg: 0.0,
-            heading_deg: 0.0,
-            altitude_ft: 0.0,
-            ground_speed_kt: 0.0,
-            air_speed_kt: None,
-            vertical_speed_fpm: 0.0,
             movement_mode: MovementMode::Holding,
-            squawk_mode: SquawkMode::Standby,
-            squawk_code: None,
-            stand_label: None,
             ground_state,
-            active_ground_route: Vec::new(),
-            draft_ground_route: Vec::new(),
-            active_pushback: None,
-            active_ground_leg_speed_kt: None,
-            auto_stopped_for_occupancy: false,
-            runway_clearance: None,
-            traffic_pattern: None,
-            airborne_targets: None,
+            ..PhysicalAircraftState::parked_at(0.0, 0.0, 0.0)
         }
     }
 

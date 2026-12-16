@@ -1,3 +1,5 @@
+use crate::client::TestClient;
+use crate::fixtures::base_config;
 use atc_server::{build_router, AppState, ServerConfig};
 use std::net::SocketAddr;
 use tokio::net::TcpListener;
@@ -30,6 +32,13 @@ impl TestServer {
             log_dir: temp,
             _join: join,
         }
+    }
+
+    /// Start a test server with [`base_config`] and a matching [`TestClient`].
+    pub async fn start_with_client() -> (Self, TestClient) {
+        let server = Self::start(base_config()).await;
+        let client = TestClient::new(server.http_base(), server.ws_base());
+        (server, client)
     }
 
     pub fn http_base(&self) -> String {

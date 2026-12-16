@@ -94,8 +94,8 @@ fn distance_nm([from_lon, from_lat]: [f64; 2], [to_lon, to_lat]: [f64; 2]) -> f6
 mod tests {
     use atc_shared::{
         aircraft::{
-            AircraftOrigin, AircraftState, FlightPlan, FlightRuleType, MovementMode,
-            PhysicalAircraftState, SquawkMode, StudentAircraftState, WakeTurbulenceCategory,
+            AircraftOrigin, AircraftState, FlightPlan, FlightRuleType,
+            PhysicalAircraftState, StudentAircraftState, WakeTurbulenceCategory,
         },
         ground::GroundState,
         ids::AircraftId,
@@ -122,30 +122,13 @@ mod tests {
                 remarks: String::new(),
             },
             physical: PhysicalAircraftState {
-                lat_deg: 0.0,
-                lon_deg: 0.0,
-                heading_deg: 0.0,
                 altitude_ft: if ground_state == GroundState::Flight {
                     3_500.0
                 } else {
                     420.0
                 },
-                ground_speed_kt: 0.0,
-                air_speed_kt: None,
-                vertical_speed_fpm: 0.0,
-                movement_mode: MovementMode::Parked,
-                squawk_mode: SquawkMode::Standby,
-                squawk_code: None,
-                stand_label: None,
                 ground_state,
-                active_ground_route: Vec::new(),
-                draft_ground_route: Vec::new(),
-                active_pushback: None,
-                active_ground_leg_speed_kt: None,
-                auto_stopped_for_occupancy: false,
-                runway_clearance: None,
-                traffic_pattern: None,
-                airborne_targets: None,
+                ..PhysicalAircraftState::parked_at(0.0, 0.0, 0.0)
             },
             student: StudentAircraftState::default(),
             draft_path: None,
