@@ -549,7 +549,7 @@ mod tests {
     use atc_shared::{
         aircraft::{
             AircraftOrigin, AircraftState, FlightPlan, FlightRuleType, MovementMode,
-            PhysicalAircraftState, SquawkMode, StudentAircraftState, WakeTurbulenceCategory,
+            PhysicalAircraftState, StudentAircraftState, WakeTurbulenceCategory,
         },
         ids::AircraftId,
         protocol::TrainerCommand,
@@ -610,30 +610,14 @@ mod tests {
                 remarks: String::new(),
             },
             physical: PhysicalAircraftState {
-                lat_deg,
-                lon_deg,
-                heading_deg: 90.0,
-                altitude_ft: 0.0,
                 ground_speed_kt: if movement_mode == MovementMode::Taxiing {
                     15.0
                 } else {
                     0.0
                 },
-                air_speed_kt: None,
-                vertical_speed_fpm: 0.0,
                 movement_mode,
-                squawk_mode: SquawkMode::Standby,
-                squawk_code: None,
-                stand_label: None,
                 ground_state,
-                active_ground_route: Vec::new(),
-                draft_ground_route: Vec::new(),
-                active_pushback: None,
-                active_ground_leg_speed_kt: None,
-                auto_stopped_for_occupancy: false,
-                runway_clearance: None,
-                traffic_pattern: None,
-                airborne_targets: None,
+                ..PhysicalAircraftState::parked_at(lat_deg, lon_deg, 90.0)
             },
             student: StudentAircraftState::default(),
             draft_path: None,

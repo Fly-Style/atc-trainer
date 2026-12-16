@@ -8,7 +8,7 @@ use atc_shared::role::StudentPositionType;
 use atc_shared::sector::SectorIdentity;
 use atc_shared::session::SessionState;
 use atc_test_support::client::TestClient;
-use atc_test_support::fixtures::{base_config, TEST_TRAINER_HASH};
+use atc_test_support::fixtures::TEST_TRAINER_HASH;
 use atc_test_support::server::TestServer;
 use reqwest::StatusCode;
 
@@ -20,15 +20,11 @@ fn loaded_sector() -> SectorIdentity {
 }
 
 async fn start_server() -> (TestServer, TestClient) {
-    let server = TestServer::start(base_config()).await;
-    let client = TestClient::new(server.http_base(), server.ws_base());
-    (server, client)
+    TestServer::start_with_client().await
 }
 
 async fn session_state(client: &TestClient, session_id: &str, token: &str) -> SessionState {
-    let response = client.get_session_raw(session_id, token).await.unwrap();
-    assert!(response.status().is_success());
-    serde_json::from_slice(&response.bytes().await.unwrap()).unwrap()
+    client.session_state(session_id, token).await
 }
 
 #[tokio::test]

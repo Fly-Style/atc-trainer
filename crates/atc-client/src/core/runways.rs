@@ -291,10 +291,9 @@ mod tests {
 
     use atc_shared::{
         aircraft::{
-            AircraftOrigin, FlightPlan, FlightRuleType, MovementMode, PhysicalAircraftState,
-            SquawkMode, StudentAircraftState, WakeTurbulenceCategory,
+            AircraftOrigin, FlightPlan, FlightRuleType, PhysicalAircraftState,
+            StudentAircraftState, WakeTurbulenceCategory,
         },
-        ground::GroundState,
         ids::AircraftId,
     };
 
@@ -387,26 +386,9 @@ mod tests {
                 remarks: String::new(),
             },
             physical: PhysicalAircraftState {
-                lat_deg: 50.345,
-                lon_deg: 30.8947,
-                heading_deg: 180.0,
                 altitude_ft: 427.0,
-                ground_speed_kt: 0.0,
-                air_speed_kt: None,
-                vertical_speed_fpm: 0.0,
-                movement_mode: MovementMode::Parked,
-                squawk_mode: SquawkMode::Standby,
-                squawk_code: None,
                 stand_label: Some("100".into()),
-                ground_state: GroundState::New,
-                active_ground_route: Vec::new(),
-                draft_ground_route: Vec::new(),
-                active_pushback: None,
-                active_ground_leg_speed_kt: None,
-                auto_stopped_for_occupancy: false,
-                runway_clearance: None,
-                traffic_pattern: None,
-                airborne_targets: None,
+                ..PhysicalAircraftState::parked_at(50.345, 30.8947, 180.0)
             },
             student: StudentAircraftState {
                 assigned_runway: assigned_runway.map(str::to_owned),

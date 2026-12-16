@@ -6,7 +6,8 @@ use atc_shared::aircraft::{
     PhysicalAircraftState, RunwayClearance, SquawkMode, StudentAircraftState,
     WakeTurbulenceCategory,
 };
-use atc_shared::ground::{AnchorCapability, AnchorSpeedClass, GroundAnchor, GroundState};
+use atc_shared::fixtures::ground_anchor;
+use atc_shared::ground::{AnchorCapability, GroundAnchor, GroundState};
 use atc_shared::ids::{AircraftId, GroundAnchorId};
 use atc_shared::pattern::{
     PatternDeparture, PatternDirection, PatternJoinMode, PatternLeg, PatternManeuver,
@@ -15,16 +16,14 @@ use atc_shared::pattern::{
     UPWIND_TURN_MIN_HEIGHT_FT,
 };
 use atc_shared::protocol::{
-    CreateSessionRequest, CreateSessionResponse, ServerEvent, TrainerCommand, WsEnvelope,
+    CreateSessionRequest, CreateSessionResponse, ServerEvent, TrainerCommand,
 };
 use atc_shared::role::StudentPositionType;
 use atc_shared::session::SessionState;
 use atc_shared::VfrReportingPoint;
-use atc_test_support::client::{next_ws_text, TestClient, WsStream};
+use atc_test_support::client::{next_server_event, send_trainer_command, TestClient, WsStream};
 use atc_test_support::fixtures::{base_config, TEST_TRAINER_HASH};
 use atc_test_support::server::TestServer;
-use futures_util::SinkExt;
-use serde_json::json;
 use tokio::time::timeout;
 
 const TORA_36L: (f64, f64) = (50.321_247_5, 30.879_337_5);
@@ -32,23 +31,13 @@ const TDZ_36L: (f64, f64) = (50.324_584_2, 30.879_592_4);
 const TDZ_18R: (f64, f64) = (50.348_259_5, 30.881_309_3);
 const TORA_18R: (f64, f64) = (50.351_713_9, 30.881_580_6);
 
-fn anchor(id: &str, (lat_deg, lon_deg): (f64, f64), caps: Vec<AnchorCapability>) -> GroundAnchor {
-    GroundAnchor {
-        id: GroundAnchorId::new(id),
-        lat_deg,
-        lon_deg,
-        speed_class: AnchorSpeedClass::Main,
-        capabilities: caps,
-    }
-}
-
 fn ukbb_anchors() -> Vec<GroundAnchor> {
     use AnchorCapability::{Taxi, Tdz, Tora};
     vec![
-        anchor("RWY-36L-TORA", TORA_36L, vec![Taxi, Tora]),
-        anchor("RWY-36L-TDZ", TDZ_36L, vec![Tdz]),
-        anchor("RWY-18R-TDZ", TDZ_18R, vec![Tdz]),
-        anchor("RWY-18R-TORA", TORA_18R, vec![Taxi, Tora]),
+        ground_anchor("RWY-36L-TORA", TORA_36L.0, TORA_36L.1, vec![Taxi, Tora]),
+        ground_anchor("RWY-36L-TDZ", TDZ_36L.0, TDZ_36L.1, vec![Tdz]),
+        ground_anchor("RWY-18R-TDZ", TDZ_18R.0, TDZ_18R.1, vec![Tdz]),
+        ground_anchor("RWY-18R-TORA", TORA_18R.0, TORA_18R.1, vec![Taxi, Tora]),
     ]
 }
 
@@ -97,13 +86,9 @@ fn vfr_aircraft(
             remarks: String::new(),
         },
         physical: PhysicalAircraftState {
-            lat_deg,
-            lon_deg,
-            heading_deg,
             altitude_ft,
             ground_speed_kt: if airborne { 90.0 } else { 0.0 },
             air_speed_kt: airborne.then_some(90.0),
-            vertical_speed_fpm: 0.0,
             movement_mode: if airborne {
                 MovementMode::Airborne
             } else {
@@ -111,16 +96,8 @@ fn vfr_aircraft(
             },
             squawk_mode: SquawkMode::Charlie,
             squawk_code: Some("7000".into()),
-            stand_label: None,
             ground_state,
-            active_ground_route: Vec::new(),
-            draft_ground_route: Vec::new(),
-            active_pushback: None,
-            active_ground_leg_speed_kt: None,
-            auto_stopped_for_occupancy: false,
-            runway_clearance: None,
-            traffic_pattern: None,
-            airborne_targets: None,
+            ..PhysicalAircraftState::parked_at(lat_deg, lon_deg, heading_deg)
         },
         student: StudentAircraftState {
             scratchpad: Some("TWR".into()),
@@ -133,28 +110,11 @@ fn vfr_aircraft(
 }
 
 async fn send_trainer(ws: &mut WsStream, session_id: &str, corr: &str, command: TrainerCommand) {
-    let envelope = json!({
-        "type": "trainer_command",
-        "message_id": format!("msg_{corr}"),
-        "session_id": session_id,
-        "sent_at": "2026-12-11T12:00:00Z",
-        "payload": {
-            "type": "trainer_command",
-            "correlation_id": corr,
-            "command": command,
-        }
-    });
-    ws.send(envelope.to_string().into()).await.unwrap();
+    send_trainer_command(ws, session_id, corr, command).await;
 }
 
 async fn read_event(ws: &mut WsStream) -> ServerEvent {
-    let text = timeout(Duration::from_secs(5), next_ws_text(ws))
-        .await
-        .expect("timed out waiting for WebSocket event")
-        .expect("WebSocket closed unexpectedly");
-    serde_json::from_str::<WsEnvelope<ServerEvent>>(&text)
-        .unwrap()
-        .payload
+    next_server_event(ws, Duration::from_secs(5)).await
 }
 
 async fn wait_for_aircraft(

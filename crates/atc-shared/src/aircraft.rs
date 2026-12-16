@@ -285,6 +285,33 @@ pub struct PhysicalAircraftState {
 }
 
 impl PhysicalAircraftState {
+    /// Baseline stationary, parked aircraft state at the given position and true heading.
+    #[must_use]
+    pub fn parked_at(lat_deg: f64, lon_deg: f64, heading_deg: f32) -> Self {
+        Self {
+            lat_deg,
+            lon_deg,
+            heading_deg: heading_deg.rem_euclid(360.0),
+            altitude_ft: 0.0,
+            ground_speed_kt: 0.0,
+            air_speed_kt: None,
+            vertical_speed_fpm: 0.0,
+            movement_mode: MovementMode::Parked,
+            squawk_mode: SquawkMode::Standby,
+            squawk_code: None,
+            stand_label: None,
+            ground_state: GroundState::New,
+            active_ground_route: Vec::new(),
+            draft_ground_route: Vec::new(),
+            active_pushback: None,
+            active_ground_leg_speed_kt: None,
+            auto_stopped_for_occupancy: false,
+            runway_clearance: None,
+            traffic_pattern: None,
+            airborne_targets: None,
+        }
+    }
+
     /// On `BASE-TO-FINAL` without a landing clearance, the aircraft goes around at the `TDZ`.
     #[must_use]
     pub fn awaits_landing_clearance(&self) -> bool {

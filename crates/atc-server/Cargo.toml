@@ -19,6 +19,7 @@ futures-util = { workspace = true }
 rand = { workspace = true }
 
 [dev-dependencies]
+atc-shared = { path = "../atc-shared", features = ["fixtures"] }
 atc-test-support = { path = "../atc-test-support" }
 reqwest = { workspace = true }
 

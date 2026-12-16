@@ -4,52 +4,31 @@
 use atc_shared::aircraft::{LabelControlState, PendingTransfer, StudentStatus};
 use atc_shared::ids::{AtcCallsign, SessionId};
 use atc_shared::protocol::{
-    ClientEvent, CreateSessionRequest, CreateSessionResponse, ServerEvent, StudentAircraftChanges,
-    StudentCommand, StudentCommandEnvelope, TrainerCommand, TrainerCommandEnvelope, WsEnvelope,
+    CreateSessionRequest, CreateSessionResponse, ServerEvent, StudentAircraftChanges,
+    StudentCommand, TrainerCommand,
 };
 use atc_shared::role::StudentPositionType;
 use atc_shared::session::{AtcPosition, SessionState};
-use atc_test_support::client::{next_ws_text, TestClient, WsStream};
+use atc_test_support::client::{
+    next_server_event, send_student_command, send_trainer_command, TestClient, WsStream,
+};
 use atc_test_support::fixtures::{base_config, TEST_TRAINER_HASH};
 use atc_test_support::server::TestServer;
-use futures_util::SinkExt;
 use reqwest::StatusCode;
-use time::OffsetDateTime;
-use tokio::time::{timeout, Duration};
+use tokio::time::Duration;
 
 const WS_TIMEOUT: Duration = Duration::from_secs(3);
 
 async fn drain_initial(stream: &mut WsStream) -> SessionState {
-    let hello: WsEnvelope<ServerEvent> = serde_json::from_str(
-        &timeout(WS_TIMEOUT, next_ws_text(stream))
-            .await
-            .expect("hello timeout")
-            .expect("hello frame"),
-    )
-    .unwrap();
-    assert!(matches!(hello.payload, ServerEvent::Hello(_)));
-
-    let snap: WsEnvelope<ServerEvent> = serde_json::from_str(
-        &timeout(WS_TIMEOUT, next_ws_text(stream))
-            .await
-            .expect("snapshot timeout")
-            .expect("snapshot frame"),
-    )
-    .unwrap();
-    match snap.payload {
+    assert!(matches!(recv_event(stream).await, ServerEvent::Hello(_)));
+    match recv_event(stream).await {
         ServerEvent::SessionState(state) => *state,
         other => panic!("expected SessionState, got {other:?}"),
     }
 }
 
 async fn recv_event(stream: &mut WsStream) -> ServerEvent {
-    let text = timeout(WS_TIMEOUT, next_ws_text(stream))
-        .await
-        .expect("ws event timeout")
-        .expect("ws frame");
-    serde_json::from_str::<WsEnvelope<ServerEvent>>(&text)
-        .unwrap()
-        .payload
+    next_server_event(stream, WS_TIMEOUT).await
 }
 
 async fn send_student(
@@ -58,20 +37,7 @@ async fn send_student(
     correlation_id: &str,
     command: StudentCommand,
 ) {
-    let env = WsEnvelope {
-        type_: "student_command".into(),
-        message_id: format!("msg_{correlation_id}"),
-        session_id: session_id.clone(),
-        sent_at: OffsetDateTime::now_utc(),
-        payload: ClientEvent::StudentCommand(StudentCommandEnvelope {
-            correlation_id: correlation_id.into(),
-            command,
-        }),
-    };
-    stream
-        .send(serde_json::to_string(&env).unwrap().into())
-        .await
-        .unwrap();
+    send_student_command(stream, session_id.as_str(), correlation_id, command).await;
 }
 
 async fn send_trainer(
@@ -80,20 +46,7 @@ async fn send_trainer(
     correlation_id: &str,
     command: TrainerCommand,
 ) {
-    let env = WsEnvelope {
-        type_: "trainer_command".into(),
-        message_id: format!("msg_{correlation_id}"),
-        session_id: session_id.clone(),
-        sent_at: OffsetDateTime::now_utc(),
-        payload: ClientEvent::TrainerCommand(TrainerCommandEnvelope {
-            correlation_id: correlation_id.into(),
-            command,
-        }),
-    };
-    stream
-        .send(serde_json::to_string(&env).unwrap().into())
-        .await
-        .unwrap();
+    send_trainer_command(stream, session_id.as_str(), correlation_id, command).await;
 }
 
 #[tokio::test]

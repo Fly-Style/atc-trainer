@@ -643,8 +643,8 @@ impl StudentInteraction {
 mod tests {
     use atc_shared::{
         aircraft::{
-            AircraftOrigin, FlightPlan, FlightRuleType, MovementMode, PhysicalAircraftState,
-            SquawkMode, WakeTurbulenceCategory,
+            AircraftOrigin, FlightPlan, FlightRuleType, PhysicalAircraftState,
+            WakeTurbulenceCategory,
         },
         ground::GroundState,
         ids::AircraftId,
@@ -670,26 +670,8 @@ mod tests {
                 remarks: String::new(),
             },
             physical: PhysicalAircraftState {
-                lat_deg: 50.34,
-                lon_deg: 30.89,
-                heading_deg: 180.0,
                 altitude_ft: 400.0,
-                ground_speed_kt: 0.0,
-                air_speed_kt: None,
-                vertical_speed_fpm: 0.0,
-                movement_mode: MovementMode::Parked,
-                squawk_mode: SquawkMode::Standby,
-                squawk_code: None,
-                stand_label: None,
-                ground_state: GroundState::New,
-                active_ground_route: Vec::new(),
-                draft_ground_route: Vec::new(),
-                active_pushback: None,
-                active_ground_leg_speed_kt: None,
-                auto_stopped_for_occupancy: false,
-                runway_clearance: None,
-                traffic_pattern: None,
-                airborne_targets: None,
+                ..PhysicalAircraftState::parked_at(50.34, 30.89, 180.0)
             },
             student,
             draft_path: None,

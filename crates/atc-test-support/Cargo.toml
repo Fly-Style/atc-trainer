@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-atc-shared = { path = "../atc-shared" }
+atc-shared = { path = "../atc-shared", features = ["fixtures"] }
 atc-server = { path = "../atc-server" }
 serde = { workspace = true }
 serde_json = { workspace = true }

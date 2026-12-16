@@ -1054,7 +1054,7 @@ mod tests {
     use atc_shared::{
         aircraft::{
             AircraftOrigin, AircraftState, FlightPlan, FlightRuleType, LabelControlState,
-            MovementMode, PhysicalAircraftState, SquawkMode, StudentAircraftState, StudentStatus,
+            MovementMode, PhysicalAircraftState, StudentAircraftState, StudentStatus,
             WakeTurbulenceCategory,
         },
         ground::GroundState,
@@ -1120,30 +1120,13 @@ mod tests {
                 remarks: String::new(),
             },
             physical: PhysicalAircraftState {
-                lat_deg,
-                lon_deg,
-                heading_deg: 0.0,
                 altitude_ft: if ground_state == GroundState::Flight {
                     2_500.0
                 } else {
                     400.0
                 },
-                ground_speed_kt: 0.0,
-                air_speed_kt: None,
-                vertical_speed_fpm: 0.0,
-                movement_mode: MovementMode::Parked,
-                squawk_mode: SquawkMode::Standby,
-                squawk_code: None,
-                stand_label: None,
                 ground_state,
-                active_ground_route: Vec::new(),
-                draft_ground_route: Vec::new(),
-                active_pushback: None,
-                active_ground_leg_speed_kt: None,
-                auto_stopped_for_occupancy: false,
-                runway_clearance: None,
-                traffic_pattern: None,
-                airborne_targets: None,
+                ..PhysicalAircraftState::parked_at(lat_deg, lon_deg, 0.0)
             },
             student: StudentAircraftState::default(),
             draft_path: None,

@@ -5,19 +5,19 @@ use atc_shared::aircraft::{
     PhysicalAircraftState, SquawkMode, StudentAircraftState, TargetAltitude,
     WakeTurbulenceCategory,
 };
+use atc_shared::fixtures::ground_anchor;
 use atc_shared::ground::{AnchorCapability, AnchorSpeedClass, GroundAnchor, GroundState};
 use atc_shared::ids::{AircraftId, GroundAnchorId, SessionId};
 use atc_shared::protocol::{
     CreateSessionRequest, CreateSessionResponse, ServerEvent, SpawnAircraftPayload, TrainerCommand,
-    WsEnvelope,
 };
 use atc_shared::role::StudentPositionType;
 use atc_shared::session::{SessionState, SessionStatus};
-use atc_test_support::client::{next_ws_text, TestClient, WsStream};
+use atc_test_support::client::{
+    connect_and_drain, next_server_event, next_ws_text, send_trainer_command, TestClient, WsStream,
+};
 use atc_test_support::fixtures::{base_config, TEST_TRAINER_HASH};
 use atc_test_support::server::TestServer;
-use futures_util::SinkExt;
-use serde_json::json;
 use tokio::time::{timeout, Instant};
 
 const METRES_PER_DEGREE: f64 = 6_371_000.0 * std::f64::consts::PI / 180.0;
@@ -30,11 +30,13 @@ fn anchor_at(
     capabilities: Vec<AnchorCapability>,
 ) -> GroundAnchor {
     GroundAnchor {
-        id: GroundAnchorId::new(id),
-        lat_deg: north_m / METRES_PER_DEGREE,
-        lon_deg: east_m / METRES_PER_DEGREE,
         speed_class,
-        capabilities,
+        ..ground_anchor(
+            id,
+            north_m / METRES_PER_DEGREE,
+            east_m / METRES_PER_DEGREE,
+            capabilities,
+        )
     }
 }
 
@@ -63,9 +65,6 @@ fn test_aircraft(
             remarks: String::new(),
         },
         physical: PhysicalAircraftState {
-            lat_deg: north_m / METRES_PER_DEGREE,
-            lon_deg: east_m / METRES_PER_DEGREE,
-            heading_deg,
             altitude_ft,
             ground_speed_kt: if movement_mode == MovementMode::Airborne {
                 140.0
@@ -73,20 +72,13 @@ fn test_aircraft(
                 0.0
             },
             air_speed_kt: (movement_mode == MovementMode::Airborne).then_some(140.0),
-            vertical_speed_fpm: 0.0,
             movement_mode,
-            squawk_mode: SquawkMode::Standby,
-            squawk_code: None,
-            stand_label: None,
             ground_state,
-            active_ground_route: Vec::new(),
-            draft_ground_route: Vec::new(),
-            active_pushback: None,
-            active_ground_leg_speed_kt: None,
-            auto_stopped_for_occupancy: false,
-            runway_clearance: None,
-            traffic_pattern: None,
-            airborne_targets: None,
+            ..PhysicalAircraftState::parked_at(
+                north_m / METRES_PER_DEGREE,
+                east_m / METRES_PER_DEGREE,
+                heading_deg,
+            )
         },
         student: StudentAircraftState::default(),
         draft_path: None,
@@ -146,26 +138,7 @@ async fn create_running_session(
 }
 
 async fn next_event(ws: &mut WsStream, wait: Duration) -> ServerEvent {
-    let text = timeout(wait, next_ws_text(ws))
-        .await
-        .expect("timed out waiting for WebSocket event")
-        .expect("WebSocket closed unexpectedly");
-    serde_json::from_str::<WsEnvelope<ServerEvent>>(&text)
-        .unwrap()
-        .payload
-}
-
-async fn connect_and_drain(client: &TestClient, token: &str, sid: &str) -> WsStream {
-    let mut ws = client.connect_ws(token, sid).await.unwrap();
-    assert!(matches!(
-        next_event(&mut ws, Duration::from_secs(3)).await,
-        ServerEvent::Hello(_)
-    ));
-    assert!(matches!(
-        next_event(&mut ws, Duration::from_secs(3)).await,
-        ServerEvent::SessionState(_)
-    ));
-    ws
+    next_server_event(ws, wait).await
 }
 
 async fn send_trainer_cmd(
@@ -174,30 +147,11 @@ async fn send_trainer_cmd(
     correlation_id: &str,
     command: TrainerCommand,
 ) {
-    let envelope = json!({
-        "type": "trainer_command",
-        "message_id": format!("msg-{correlation_id}"),
-        "session_id": sid,
-        "sent_at": "2026-12-04T12:00:00Z",
-        "payload": {
-            "type": "trainer_command",
-            "correlation_id": correlation_id,
-            "command": command,
-        }
-    });
-    ws.send(envelope.to_string().into()).await.unwrap();
+    send_trainer_command(ws, sid, correlation_id, command).await;
 }
 
 async fn snapshot(client: &TestClient, sid: &str) -> SessionState {
-    client
-        .get_session_raw(sid, client.trainer_token.as_ref().unwrap())
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap()
+    client.session_snapshot(sid).await
 }
 
 #[tokio::test]

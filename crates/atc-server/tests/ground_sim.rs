@@ -1,7 +1,8 @@
 use atc_server::sim::{AircraftMotion, TrafficSnapshot, SIM_TICK_SECS};
 use atc_shared::aircraft::{
-    FlightPath, MovementMode, PathPoint, PhysicalAircraftState, SquawkMode, TargetAltitude,
+    FlightPath, MovementMode, PathPoint, PhysicalAircraftState, TargetAltitude,
 };
+use atc_shared::fixtures::ground_anchor;
 use atc_shared::ground::{
     AnchorCapability, AnchorSpeedClass, GroundAnchor, GroundState, PushbackPlan,
 };
@@ -11,36 +12,21 @@ const METRES_PER_DEGREE: f64 = 6_371_000.0 * std::f64::consts::PI / 180.0;
 
 fn anchor(id: &str, east: f64, north: f64, speed_class: AnchorSpeedClass) -> GroundAnchor {
     GroundAnchor {
-        id: GroundAnchorId::new(id),
-        lat_deg: north / METRES_PER_DEGREE,
-        lon_deg: east / METRES_PER_DEGREE,
         speed_class,
-        capabilities: vec![AnchorCapability::Taxi],
+        ..ground_anchor(
+            id,
+            north / METRES_PER_DEGREE,
+            east / METRES_PER_DEGREE,
+            vec![AnchorCapability::Taxi],
+        )
     }
 }
 
 fn aircraft_at(anchor: &GroundAnchor) -> PhysicalAircraftState {
     PhysicalAircraftState {
-        lat_deg: anchor.lat_deg,
-        lon_deg: anchor.lon_deg,
-        heading_deg: 90.0,
-        altitude_ft: 0.0,
-        ground_speed_kt: 0.0,
-        air_speed_kt: None,
-        vertical_speed_fpm: 0.0,
         movement_mode: MovementMode::Holding,
-        squawk_mode: SquawkMode::Standby,
-        squawk_code: None,
-        stand_label: None,
         ground_state: GroundState::TaxiOut,
-        active_ground_route: Vec::new(),
-        draft_ground_route: Vec::new(),
-        active_pushback: None,
-        active_ground_leg_speed_kt: None,
-        auto_stopped_for_occupancy: false,
-        runway_clearance: None,
-        traffic_pattern: None,
-        airborne_targets: None,
+        ..PhysicalAircraftState::parked_at(anchor.lat_deg, anchor.lon_deg, 90.0)
     }
 }
 

@@ -19,7 +19,7 @@ use atc_client::{
 use atc_shared::{
     aircraft::{
         AircraftOrigin, AircraftState, FlightPlan, FlightRuleType, LabelControlState, MovementMode,
-        PhysicalAircraftState, SquawkMode, StudentAircraftState, StudentStatus,
+        PhysicalAircraftState, StudentAircraftState, StudentStatus,
         WakeTurbulenceCategory,
     },
     ground::GroundState,
@@ -77,26 +77,8 @@ fn sample_aircraft(id: &str, lon: f64, lat: f64) -> AircraftState {
             remarks: String::new(),
         },
         physical: PhysicalAircraftState {
-            lat_deg: lat,
-            lon_deg: lon,
-            heading_deg: 90.0,
             movement_mode: MovementMode::Taxiing,
-            squawk_mode: SquawkMode::Standby,
-            squawk_code: None,
-            stand_label: None,
-            ground_state: GroundState::New,
-            active_ground_route: Vec::new(),
-            draft_ground_route: Vec::new(),
-            active_pushback: None,
-            active_ground_leg_speed_kt: None,
-            auto_stopped_for_occupancy: false,
-            runway_clearance: None,
-            traffic_pattern: None,
-            airborne_targets: None,
-            ground_speed_kt: 0.0,
-            air_speed_kt: None,
-            vertical_speed_fpm: 0.0,
-            altitude_ft: 0.0,
+            ..PhysicalAircraftState::parked_at(lat, lon, 90.0)
         },
         student: StudentAircraftState {
             status: StudentStatus::TaxiOut,
