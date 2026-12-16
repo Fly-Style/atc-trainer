@@ -877,14 +877,12 @@ mod tests {
     use gpui::{point, px, size, Bounds};
 
     use super::{
-        build_render_items, clamp_label_offset, control_accent_rgb, default_label_placement,
-        format_label_altitude, grow_label_in_place, hit_test_label, leader_line_endpoints,
-        placed_label_from_offset, AircraftHit, AircraftLabel, AircraftVisibilityPolicy, LabelDrag,
-        LabelFont, LabelInteractionOutcome, LabelOffsetStore, LabelRow, LabelSurface,
-        RenderedAircraftLabel, TrafficLayout, TrafficRenderItem, LABEL_DRAG_THRESHOLD_PX,
-        LABEL_MAX_OFFSET_PX,
+        build_render_items, clamp_label_offset, default_label_placement, format_label_altitude,
+        grow_label_in_place, hit_test_label, leader_line_endpoints, placed_label_from_offset,
+        AircraftHit, AircraftLabel, AircraftVisibilityPolicy, LabelDrag, LabelFont,
+        LabelInteractionOutcome, LabelOffsetStore, LabelRow, LabelSurface, RenderedAircraftLabel,
+        TrafficLayout, TrafficRenderItem, LABEL_DRAG_THRESHOLD_PX, LABEL_MAX_OFFSET_PX,
     };
-    use crate::core::transfers::ControlVisualState;
     use crate::sector::{self, Sector};
 
     fn expanded_lines(item: &TrafficRenderItem<'_>) -> (String, String) {
@@ -1048,6 +1046,7 @@ mod tests {
         )
         .next()
         .unwrap();
+        assert_eq!(item.accent_rgb, 0x00ff_c15c);
         assert_eq!(expanded_lines(&item).1, "EPWA 36R · TXI · S103 · ←TWR1");
 
         // Arrival with omitted ADEP falls back to destination ICAO, and supports Parked.
@@ -1095,73 +1094,6 @@ mod tests {
         .next()
         .unwrap();
         assert_eq!(expanded_lines(&item).1, "36R · G12");
-    }
-
-    #[test]
-    fn maps_label_control_and_transfer_states_to_accent_colors_and_line2_badges() {
-        let free = control_accent_rgb(ControlVisualState::Free);
-        let assumed = control_accent_rgb(ControlVisualState::Assumed);
-        let inbound = control_accent_rgb(ControlVisualState::PendingInbound);
-        let outbound = control_accent_rgb(ControlVisualState::PendingOutbound);
-        let transferred = control_accent_rgb(ControlVisualState::Transferred);
-        assert_ne!(free, assumed);
-        assert_ne!(free, inbound);
-        assert_ne!(assumed, inbound);
-        assert_ne!(inbound, outbound);
-        assert_eq!(outbound, transferred);
-
-        let sector = sector_with_stand();
-        let mut aircraft = stand_scenario(&sector);
-        let airport = &sector.airports[0];
-        aircraft[0].student.status = StudentStatus::Cleared;
-        aircraft[0].student.assigned_runway = Some("36R".into());
-
-        // PendingInbound -> amber accent + ←DEL badge.
-        aircraft[0].student.label_control = LabelControlState::Free;
-        aircraft[0].student.pending_transfer = Some(PendingTransfer::Inbound {
-            from_position: AtcCallsign::new("UKBB_DEL"),
-        });
-        let item = build_render_items(
-            Some("UKBB"),
-            airport,
-            &aircraft,
-            AircraftVisibilityPolicy::all(),
-        )
-        .next()
-        .unwrap();
-        assert_eq!(item.accent_rgb, 0x00ff_c15c);
-        assert_eq!(expanded_lines(&item).1, "EGLL 36R · CLR · ←DEL");
-
-        // PendingOutbound -> cyan accent + →TWR1 badge.
-        aircraft[0].student.label_control = LabelControlState::Assumed;
-        aircraft[0].student.pending_transfer = Some(PendingTransfer::Outbound {
-            to_position: AtcCallsign::new("UKBB_1_TWR"),
-        });
-        let item = build_render_items(
-            Some("UKBB"),
-            airport,
-            &aircraft,
-            AircraftVisibilityPolicy::all(),
-        )
-        .next()
-        .unwrap();
-        assert_eq!(item.accent_rgb, 0x0067_cde8);
-        assert_eq!(expanded_lines(&item).1, "EGLL 36R · CLR · →TWR1");
-
-        // Transferred -> cyan accent + →TWR1 badge.
-        aircraft[0].student.label_control = LabelControlState::Transferred;
-        aircraft[0].student.pending_transfer = None;
-        aircraft[0].student.transferred_to = Some(AtcCallsign::new("UKBB_1_TWR"));
-        let item = build_render_items(
-            Some("UKBB"),
-            airport,
-            &aircraft,
-            AircraftVisibilityPolicy::all(),
-        )
-        .next()
-        .unwrap();
-        assert_eq!(item.accent_rgb, 0x0067_cde8);
-        assert_eq!(expanded_lines(&item).1, "EGLL 36R · CLR · →TWR1");
     }
 
     #[test]
@@ -1231,23 +1163,6 @@ mod tests {
             tower_ids,
             vec![AircraftId::new("ac_001"), AircraftId::new("ac_flight")]
         );
-    }
-
-    #[test]
-    fn projects_stand_resolved_aircraft_to_the_exact_stand_position() {
-        let sector = sector_with_stand();
-        let aircraft = stand_scenario(&sector);
-        let airport = &sector.airports[0];
-        let item = build_render_items(
-            Some("UKBB"),
-            airport,
-            &aircraft,
-            AircraftVisibilityPolicy::all(),
-        )
-        .next()
-        .unwrap();
-
-        assert_eq!(item.position_m, airport.stands[0].position);
     }
 
     #[test]

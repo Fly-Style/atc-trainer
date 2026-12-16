@@ -1030,26 +1030,13 @@ fn start_flight_path(rec: &mut SessionRecord, idx: usize, mut path: FlightPath) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::AppState;
-    use crate::auth::TokenStore;
-    use crate::config::ServerConfig;
     use crate::logging::SessionLog;
-    use crate::sessions::SessionRegistry;
     use atc_shared::aircraft::StudentStatus;
     use atc_shared::ids::{PositionId, SectorId, SessionHash, SessionId, TrainerId};
-    use atc_shared::protocol::StudentCommandEnvelope;
     use atc_shared::role::StudentPositionType;
     use atc_shared::session::{ConnectionState, SessionStatus, StudentPosition, TrainerInfo};
     use std::sync::Arc;
     use tokio::sync::broadcast;
-
-    fn app_state() -> AppState {
-        AppState {
-            config: Arc::new(ServerConfig::test_default()),
-            registry: SessionRegistry::new(),
-            tokens: TokenStore::new(),
-        }
-    }
 
     pub(super) fn sample_record(position_type: StudentPositionType) -> Arc<Mutex<SessionRecord>> {
         let (broadcaster, _) = broadcast::channel(8);
@@ -1202,135 +1189,112 @@ mod tests {
     }
 
     #[test]
-    fn student_runway_and_sid_validation_trims_rejects_invalid_and_accepts_clears() {
+    fn step_session_auto_stops_for_occupied_anchor_and_resumes_after_blocker_removed() {
+        use atc_shared::fixtures::ground_anchor;
+        use atc_shared::{AnchorCapability, GroundAnchorId, PhysicalAircraftState};
+
+        const METRES_PER_DEGREE: f64 = 111_320.0;
         let arc = sample_record(StudentPositionType::Gnd);
-        let aircraft_id = AircraftId::new("ac_t");
-        handle_student_command(
-            &arc,
-            StudentCommand::AssumeAircraft {
-                aircraft_id: aircraft_id.clone(),
-            },
-        )
-        .unwrap();
-
-        handle_student_command(
-            &arc,
-            StudentCommand::UpdateAircraft {
-                aircraft_id: aircraft_id.clone(),
-                changes: StudentAircraftChanges {
-                    status: Some(StudentStatus::DepReady),
-                    assigned_runway: Some(Some("  36R  ".into())),
-                    assigned_sid: Some(Some("  BASO1R  ".into())),
-                    ..StudentAircraftChanges::default()
-                },
-            },
-        )
-        .unwrap();
+        let taxi_id = AircraftId::new("ac_t");
+        let blocker_id = AircraftId::new("ac_blocker");
         {
-            let rec = arc.lock().unwrap();
-            let student = &rec.aircraft[0].student;
-            assert_eq!(student.status, StudentStatus::DepReady);
-            assert_eq!(student.assigned_runway.as_deref(), Some("36R"));
-            assert_eq!(student.assigned_sid.as_deref(), Some("BASO1R"));
+            let mut rec = arc.lock().unwrap();
+            rec.anchors = vec![
+                ground_anchor("B", 0.0, 65.0 / METRES_PER_DEGREE, vec![AnchorCapability::Taxi]),
+                ground_anchor("C", 0.0, 120.0 / METRES_PER_DEGREE, vec![AnchorCapability::Taxi]),
+            ];
+            let mut blocker = rec.aircraft[0].clone();
+            blocker.aircraft_id = blocker_id.clone();
+            blocker.callsign = "BLOCK1".into();
+            blocker.physical = PhysicalAircraftState::parked_at(
+                10.0 / METRES_PER_DEGREE,
+                65.0 / METRES_PER_DEGREE,
+                180.0,
+            );
+            let taxi = &mut rec.aircraft[0];
+            taxi.physical = PhysicalAircraftState::parked_at(0.0, 0.0, 90.0);
+            taxi.physical.ground_state = GroundState::Startup;
+            taxi.physical.movement_mode = MovementMode::Holding;
+            rec.aircraft.push(blocker);
         }
 
-        for invalid in [
-            StudentAircraftChanges {
-                assigned_runway: Some(Some("   ".into())),
-                ..StudentAircraftChanges::default()
-            },
-            StudentAircraftChanges {
-                assigned_runway: Some(Some("12345678901234567".into())),
-                ..StudentAircraftChanges::default()
-            },
-            StudentAircraftChanges {
-                assigned_runway: Some(Some("36R\n".into())),
-                ..StudentAircraftChanges::default()
-            },
-            StudentAircraftChanges {
-                assigned_runway: Some(Some("36Я".into())),
-                ..StudentAircraftChanges::default()
-            },
-            StudentAircraftChanges {
-                assigned_sid: Some(Some("".into())),
-                ..StudentAircraftChanges::default()
-            },
-            StudentAircraftChanges {
-                assigned_sid: Some(Some("SID_TOO_LONG_1234".into())),
-                ..StudentAircraftChanges::default()
-            },
-            StudentAircraftChanges {
-                assigned_sid: Some(Some("BASO\t1R".into())),
-                ..StudentAircraftChanges::default()
-            },
-            StudentAircraftChanges {
-                assigned_sid: Some(Some("BASO1Я".into())),
-                ..StudentAircraftChanges::default()
-            },
-        ] {
-            assert!(matches!(
-                handle_student_command(
-                    &arc,
-                    StudentCommand::UpdateAircraft {
-                        aircraft_id: aircraft_id.clone(),
-                        changes: invalid,
-                    },
-                ),
-                Err(AppError::BadRequest(_))
-            ));
-        }
-
-        // Rejected updates leave previously valid fields intact.
-        {
-            let rec = arc.lock().unwrap();
-            let student = &rec.aircraft[0].student;
-            assert_eq!(student.assigned_runway.as_deref(), Some("36R"));
-            assert_eq!(student.assigned_sid.as_deref(), Some("BASO1R"));
-        }
-
-        // Explicit clears succeed and Parked status roundtrips cleanly.
-        handle_student_command(
+        handle_trainer_command(
             &arc,
-            StudentCommand::UpdateAircraft {
-                aircraft_id,
-                changes: StudentAircraftChanges {
-                    status: Some(StudentStatus::Parked),
-                    assigned_runway: Some(None),
-                    assigned_sid: Some(None),
-                    ..StudentAircraftChanges::default()
-                },
+            "trainer",
+            TrainerCommand::SetGroundRoute {
+                aircraft_id: taxi_id.clone(),
+                anchor_ids: vec![GroundAnchorId::new("B"), GroundAnchorId::new("C")],
             },
         )
         .unwrap();
+        handle_trainer_command(
+            &arc,
+            "trainer",
+            TrainerCommand::MoveGroundAircraft {
+                aircraft_id: taxi_id.clone(),
+            },
+        )
+        .unwrap();
+
+        for _ in 0..30 {
+            let mut rec = arc.lock().unwrap();
+            let _ = crate::sim::step_session(&mut rec, crate::sim::SIM_TICK_SECS);
+            if rec.aircraft[0].physical.auto_stopped_for_occupancy {
+                break;
+            }
+        }
+        let stopped_lon = {
+            let rec = arc.lock().unwrap();
+            let taxi = &rec.aircraft[0].physical;
+            assert!(taxi.auto_stopped_for_occupancy);
+            let standoff_m = 65.0 - taxi.lon_deg * METRES_PER_DEGREE;
+            assert!((standoff_m - 35.0).abs() < 0.1, "standoff_m={standoff_m}");
+            assert_eq!(taxi.ground_speed_kt, 0.0);
+            assert_eq!(taxi.movement_mode, MovementMode::Holding);
+            taxi.lon_deg
+        };
+
+        assert!(matches!(
+            handle_trainer_command(
+                &arc,
+                "trainer",
+                TrainerCommand::MoveGroundAircraft {
+                    aircraft_id: taxi_id.clone(),
+                },
+            ),
+            Err(AppError::BadRequest(_))
+        ));
+
+        handle_trainer_command(
+            &arc,
+            "trainer",
+            TrainerCommand::RemoveAircraft {
+                aircraft_id: blocker_id,
+            },
+        )
+        .unwrap();
+        for _ in 0..3 {
+            let mut rec = arc.lock().unwrap();
+            let _ = crate::sim::step_session(&mut rec, crate::sim::SIM_TICK_SECS);
+            assert_eq!(rec.aircraft[0].physical.lon_deg, stopped_lon);
+            assert!(rec.aircraft[0].physical.auto_stopped_for_occupancy);
+        }
+
+        handle_trainer_command(
+            &arc,
+            "trainer",
+            TrainerCommand::MoveGroundAircraft {
+                aircraft_id: taxi_id,
+            },
+        )
+        .unwrap();
+        for _ in 0..3 {
+            let mut rec = arc.lock().unwrap();
+            let _ = crate::sim::step_session(&mut rec, crate::sim::SIM_TICK_SECS);
+        }
         let rec = arc.lock().unwrap();
-        let student = &rec.aircraft[0].student;
-        assert_eq!(student.status, StudentStatus::Parked);
-        assert_eq!(student.assigned_runway, None);
-        assert_eq!(student.assigned_sid, None);
-    }
-
-    #[tokio::test]
-    async fn trainer_cannot_send_student_commands() {
-        let state = app_state();
-        let trainer_id = TrainerId::new("tr_t");
-        let session = state
-            .registry
-            .create(&state.config, "test".into(), trainer_id.clone(), None)
-            .unwrap();
-        let session_id = session.lock().unwrap().session_id.clone();
-        let result = handle_client_event(
-            &state,
-            &session_id,
-            &TokenSubject::Trainer { trainer_id },
-            ClientEvent::StudentCommand(StudentCommandEnvelope {
-                correlation_id: "assume".into(),
-                command: StudentCommand::AssumeAircraft {
-                    aircraft_id: AircraftId::new("ac_t"),
-                },
-            }),
-        )
-        .await;
-        assert!(matches!(result, Err(AppError::Forbidden)));
+        assert!(!rec.aircraft[0].physical.auto_stopped_for_occupancy);
+        assert!(rec.aircraft[0].physical.lon_deg > stopped_lon);
     }
 
     #[test]

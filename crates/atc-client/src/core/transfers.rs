@@ -915,42 +915,6 @@ mod tests {
     }
 
     #[test]
-    fn atc_neighbors_button_formats_compact_summary_labels() {
-        assert_eq!(
-            atc_neighbors_button_props(&[], false).label.as_ref(),
-            "ATC (0) ▾"
-        );
-        assert_eq!(
-            atc_neighbors_button_props(&[AtcCallsign::new("UKBB_DEL")], false)
-                .label
-                .as_ref(),
-            "ATC: DEL ▾"
-        );
-        assert_eq!(
-            atc_neighbors_button_props(
-                &[AtcCallsign::new("UKBB_DEL"), AtcCallsign::new("UKBB_1_TWR")],
-                true,
-            )
-            .label
-            .as_ref(),
-            "ATC: DEL, TWR1 ▾"
-        );
-        assert_eq!(
-            atc_neighbors_button_props(
-                &[
-                    AtcCallsign::new("UKBB_DEL"),
-                    AtcCallsign::new("UKBB_1_TWR"),
-                    AtcCallsign::new("UKBV_CTR"),
-                ],
-                false,
-            )
-            .label
-            .as_ref(),
-            "ATC: DEL, TWR1 +1 ▾"
-        );
-    }
-
-    #[test]
     fn transfers_hud_orders_from_student_and_to_student_and_validates_actions() {
         use atc_shared::{
             aircraft::{

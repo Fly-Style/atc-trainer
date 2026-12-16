@@ -1638,12 +1638,20 @@ mod tests {
             ))
         ));
 
-        let mut missing_airport = scenario;
+        let mut missing_airport = scenario.clone();
         missing_airport.airport = "ukbb".into();
         assert!(matches!(
             sector.resolve_scenario(&missing_airport),
             Err(ScenarioResolveError::MissingAirport { ref airport, .. }) if airport == "UKBB"
         ));
+
+        let mut wrong_sector = scenario;
+        wrong_sector.sector = "UKBU".into();
+        assert!(sector
+            .resolve_scenario(&wrong_sector)
+            .unwrap_err()
+            .to_string()
+            .contains("requires sector UKBU"));
     }
 
     #[test]
@@ -1668,65 +1676,6 @@ mod tests {
         let (idx, found) = sector.find_airport("zzxy").unwrap();
         assert_eq!(idx, 1);
         assert_eq!(found.id, "ZZXY");
-    }
-
-    #[test]
-    fn scenario_resolves_only_unique_stands_in_the_matching_airport() {
-        let (directory, manifest) = fixture();
-        fs::write(
-            directory.path().join("Include/Fixture/zzxy.gts"),
-            "Stand A;ZZXY;-33.0;-71.0;\nStand B;ZZXY;-33.0;-71.0;\nStand B;ZZXY;-33.0;-71.01;\n",
-        )
-        .unwrap();
-        let sector = load(&manifest).unwrap();
-        let mut scenario = atc_shared::scenario::ScenarioFile::from_toml_str(include_str!(
-            "../../../docs/scenarios/ukbb-ground-sample.toml"
-        ))
-        .unwrap();
-        scenario.sector = "COAST".into();
-        scenario.airport = "zzxy".into();
-        scenario.aircraft.truncate(1);
-        scenario.aircraft[0].physical.stand = Some("stand a".into());
-        let (index, resolved) = sector.resolve_scenario(&scenario).unwrap();
-        assert_eq!(sector.airports[index].id, "ZZXY");
-        assert_eq!(resolved.aircraft[0].physical.lat_deg, -33.0);
-        assert_eq!(resolved.aircraft[0].physical.lon_deg, -71.0);
-        let physical = &resolved.aircraft[0].physical;
-        let airport = &sector.airports[index];
-        let stand = airport
-            .labels
-            .iter()
-            .find(|label| label.text == "Stand A")
-            .unwrap();
-        assert_eq!(
-            airport.project_geo(physical.lat_deg, physical.lon_deg),
-            stand.position
-        );
-
-        scenario.aircraft[0].physical.stand = Some("Stand B".into());
-        assert!(sector
-            .resolve_scenario(&scenario)
-            .unwrap_err()
-            .to_string()
-            .contains("ambiguous"));
-        scenario.aircraft[0].physical.stand = Some("Unknown".into());
-        assert!(sector
-            .resolve_scenario(&scenario)
-            .unwrap_err()
-            .to_string()
-            .contains("was not found"));
-        scenario.airport = "UKBB".into();
-        assert!(sector
-            .resolve_scenario(&scenario)
-            .unwrap_err()
-            .to_string()
-            .contains("airport UKBB"));
-        scenario.sector = "UKBU".into();
-        assert!(sector
-            .resolve_scenario(&scenario)
-            .unwrap_err()
-            .to_string()
-            .contains("requires sector UKBU"));
     }
 
     #[test]

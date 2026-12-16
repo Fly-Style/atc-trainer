@@ -330,6 +330,8 @@ mod tests {
             &joined.session_id,
         )
         .await;
+        assert_eq!(snapshot.sector_id, identity().sector_id);
+        assert_eq!(snapshot.sector_name, "UKBU");
         assert_eq!(snapshot.airport_icao, None);
         assert_eq!(
             snapshot.aircraft.len(),
@@ -392,25 +394,5 @@ mod tests {
             assert_eq!(snapshot.aircraft, scenario.aircraft);
             assert_eq!(snapshot.atc_positions, atc_positions);
         }
-    }
-
-    #[tokio::test]
-    async fn hosted_session_reports_the_loaded_sector_identity() {
-        let info = start_hosted().await;
-        let joined = join_student(&info).await;
-        let state: SessionState = reqwest::Client::new()
-            .get(format!(
-                "{}/api/v1/sessions/{}",
-                info.address, joined.session_id
-            ))
-            .bearer_auth(joined.student_token.as_str())
-            .send()
-            .await
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
-        assert_eq!(state.sector_id, identity().sector_id);
-        assert_eq!(state.sector_name, "UKBU");
     }
 }

@@ -170,8 +170,7 @@ async fn create_deterministic_session(
 }
 
 #[tokio::test]
-async fn ifr_heading_altitude_speed_commands_fly_smoothly_within_envelopes_without_touching_student_marks(
-) {
+async fn airborne_vectoring_commands_sync_over_ws_and_enforce_envelopes_and_roles() {
     let server = TestServer::start(base_config()).await;
     let mut trainer_client = TestClient::new(server.http_base(), server.ws_base());
     let trainer = trainer_client
@@ -182,6 +181,8 @@ async fn ifr_heading_altitude_speed_commands_fly_smoothly_within_envelopes_witho
     let a320_id = "ac_a320";
     let b738_id = "ac_b738";
     let c172_ifr_id = "ac_c172_ifr";
+    let ga_id = "ac_ga";
+    let vfr_id = "ac_vfr";
     let (created, session_arc) = create_deterministic_session(
         &server,
         &mut trainer_client,
@@ -211,6 +212,22 @@ async fn ifr_heading_altitude_speed_commands_fly_smoothly_within_envelopes_witho
                 WakeTurbulenceCategory::Light,
                 FlightRuleType::Ifr,
                 (180.0, 2_500.0, 95.0),
+            ),
+            airborne_aircraft(
+                ga_id,
+                "AUI505",
+                "B738",
+                WakeTurbulenceCategory::Medium,
+                FlightRuleType::Ifr,
+                (360.0, 1_800.0, 165.0),
+            ),
+            airborne_aircraft(
+                vfr_id,
+                "URVFR1",
+                "C172",
+                WakeTurbulenceCategory::Light,
+                FlightRuleType::Vfr,
+                (360.0, 1_500.0, 90.0),
             ),
         ],
     )
@@ -367,7 +384,7 @@ async fn ifr_heading_altitude_speed_commands_fly_smoothly_within_envelopes_witho
             .expect("aircraft present")
     };
 
-    // Step 5 seconds: verify monotonic multi-tick motion (no single-tick snapping) & right turn.
+    // Step 5 seconds: verify monotonic multi-tick motion & right turn without touching student marks.
     step_ticks(5);
     let a320_mid = snapshot_aircraft(a320_id);
     assert!(
@@ -390,7 +407,6 @@ async fn ifr_heading_altitude_speed_commands_fly_smoothly_within_envelopes_witho
         a320_mid.physical.air_speed_kt,
         Some(a320_mid.physical.ground_speed_kt)
     );
-    // Student marks must remain completely untouched (§5).
     assert_eq!(a320_mid.student.assigned_altitude_ft, Some(4_000));
     assert_eq!(a320_mid.student.scratchpad.as_deref(), Some("TWR"));
 
@@ -421,14 +437,13 @@ async fn ifr_heading_altitude_speed_commands_fly_smoothly_within_envelopes_witho
         c172_mid.physical.ground_speed_kt
     );
 
-    // Step 120 more ticks to complete turns, climbs, descents, and speed changes.
+    // Complete turns, climbs, descents, and speed changes; then resume normal FL100 speed.
     step_ticks(120);
     let a320_end = snapshot_aircraft(a320_id);
     assert!((a320_end.physical.heading_deg - 270.0).abs() < 0.5);
     assert!((a320_end.physical.altitude_ft - 4_000.0).abs() < 1.0);
     assert!((a320_end.physical.ground_speed_kt - 220.0).abs() < 0.5);
 
-    // Resume normal phase speed on A320 at 4,000 ft -> smoothly accelerates to 250 kt (FL100 cap).
     send_trainer(
         &mut ws,
         &session_id,
@@ -447,60 +462,21 @@ async fn ifr_heading_altitude_speed_commands_fly_smoothly_within_envelopes_witho
     })
     .await;
     step_ticks(25);
-    let a320_resumed = snapshot_aircraft(a320_id);
-    assert!((a320_resumed.physical.ground_speed_kt - 250.0).abs() < 0.5);
-}
+    assert!((snapshot_aircraft(a320_id).physical.ground_speed_kt - 250.0).abs() < 0.5);
 
-#[tokio::test]
-async fn heading_vector_cancels_approach_and_works_smoothly_after_go_around() {
-    let server = TestServer::start(base_config()).await;
-    let mut trainer_client = TestClient::new(server.http_base(), server.ws_base());
-    let trainer = trainer_client
-        .trainer_login(TEST_TRAINER_HASH)
-        .await
-        .unwrap();
-
-    let id = "ac_ga";
-    let (created, session_arc) = create_deterministic_session(
-        &server,
-        &mut trainer_client,
-        trainer.trainer_token.as_str(),
-        "go-around-vectoring",
-        vec![airborne_aircraft(
-            id,
-            "AUI505",
-            "B738",
-            WakeTurbulenceCategory::Medium,
-            FlightRuleType::Ifr,
-            (360.0, 1_800.0, 165.0),
-        )],
-    )
-    .await;
-    let session_id = created.session.session_id.as_str().to_owned();
-
-    let mut ws = trainer_client
-        .connect_ws(trainer.trainer_token.as_str(), &session_id)
-        .await
-        .unwrap();
-    assert!(matches!(read_event(&mut ws).await, ServerEvent::Hello(_)));
-    assert!(matches!(
-        read_event(&mut ws).await,
-        ServerEvent::SessionState(_)
-    ));
-
-    // 1. Start landing approach -> then heading vector cancels landing clearance cleanly.
+    // Approach cancellation (heading 0 -> 360) and vectoring after go-around.
     send_trainer(
         &mut ws,
         &session_id,
         "land1",
         TrainerCommand::Land {
-            aircraft_id: AircraftId::new(id),
+            aircraft_id: AircraftId::new(ga_id),
             anchor_id: GroundAnchorId::new("RWY-36R-TDZ"),
             option: LandingOption::FullStop,
         },
     )
     .await;
-    let on_approach = wait_for_aircraft(&mut ws, id, |a| {
+    let on_approach = wait_for_aircraft(&mut ws, ga_id, |a| {
         matches!(
             a.physical.runway_clearance,
             Some(RunwayClearance::Landing { .. })
@@ -514,30 +490,29 @@ async fn heading_vector_cancels_approach_and_works_smoothly_after_go_around() {
         &session_id,
         "vec1",
         TrainerCommand::AssignHeading {
-            aircraft_id: AircraftId::new(id),
-            heading_deg: 0, // normalized to 360
+            aircraft_id: AircraftId::new(ga_id),
+            heading_deg: 0,
             turn_direction: TurnDirection::Shortest,
         },
     )
     .await;
-    let vectored = wait_for_aircraft(&mut ws, id, |a| {
+    let vectored = wait_for_aircraft(&mut ws, ga_id, |a| {
         a.physical.runway_clearance.is_none()
             && a.physical.airborne_targets.and_then(|t| t.heading_deg) == Some(360)
     })
     .await;
     assert_eq!(vectored.physical.runway_clearance, None);
 
-    // 2. Trigger go-around, then assign left turn heading 275° and climb to 3,000 ft.
     send_trainer(
         &mut ws,
         &session_id,
         "ga1",
         TrainerCommand::TriggerGoAround {
-            aircraft_id: AircraftId::new(id),
+            aircraft_id: AircraftId::new(ga_id),
         },
     )
     .await;
-    let _ = wait_for_aircraft(&mut ws, id, |a| {
+    let _ = wait_for_aircraft(&mut ws, ga_id, |a| {
         a.physical.airborne_targets.and_then(|t| t.altitude_ft) == Some(2_800)
     })
     .await;
@@ -547,13 +522,13 @@ async fn heading_vector_cancels_approach_and_works_smoothly_after_go_around() {
         &session_id,
         "vec_ga",
         TrainerCommand::AssignHeading {
-            aircraft_id: AircraftId::new(id),
+            aircraft_id: AircraftId::new(ga_id),
             heading_deg: 275,
             turn_direction: TurnDirection::Left,
         },
     )
     .await;
-    let _ = wait_for_aircraft(&mut ws, id, |a| {
+    let _ = wait_for_aircraft(&mut ws, ga_id, |a| {
         a.physical.airborne_targets.and_then(|t| t.heading_deg) == Some(275)
     })
     .await;
@@ -563,77 +538,20 @@ async fn heading_vector_cancels_approach_and_works_smoothly_after_go_around() {
         &session_id,
         "alt_ga",
         TrainerCommand::AssignAltitude {
-            aircraft_id: AircraftId::new(id),
+            aircraft_id: AircraftId::new(ga_id),
             altitude_ft: 3_000,
         },
     )
     .await;
-    let _ = wait_for_aircraft(&mut ws, id, |a| {
+    let _ = wait_for_aircraft(&mut ws, ga_id, |a| {
         a.physical.airborne_targets.and_then(|t| t.altitude_ft) == Some(3_000)
     })
     .await;
 
-    {
-        let mut rec = session_arc.lock().unwrap();
-        for _ in 0..60 {
-            let _ = step_session(&mut rec, SIM_TICK_SECS);
-        }
-    }
-    let after_ga = session_arc.lock().unwrap().aircraft[0].clone();
+    step_ticks(60);
+    let after_ga = snapshot_aircraft(ga_id);
     assert!((after_ga.physical.heading_deg - 275.0).abs() < 0.5);
     assert!((after_ga.physical.altitude_ft - 3_000.0).abs() < 5.0);
-}
-
-#[tokio::test]
-async fn accepts_vfr_vectoring_and_rejects_out_of_envelope_inputs_and_student_commands() {
-    let server = TestServer::start(base_config()).await;
-    let mut trainer_client = TestClient::new(server.http_base(), server.ws_base());
-    let trainer = trainer_client
-        .trainer_login(TEST_TRAINER_HASH)
-        .await
-        .unwrap();
-
-    let ifr_id = "ac_ifr";
-    let vfr_id = "ac_vfr";
-    let (created, _session_arc) = create_deterministic_session(
-        &server,
-        &mut trainer_client,
-        trainer.trainer_token.as_str(),
-        "vector-validation",
-        vec![
-            airborne_aircraft(
-                ifr_id,
-                "AUI777",
-                "A320",
-                WakeTurbulenceCategory::Medium,
-                FlightRuleType::Ifr,
-                (360.0, 3_000.0, 200.0),
-            ),
-            airborne_aircraft(
-                vfr_id,
-                "URVFR1",
-                "C172",
-                WakeTurbulenceCategory::Light,
-                FlightRuleType::Vfr,
-                (360.0, 1_500.0, 90.0),
-            ),
-        ],
-    )
-    .await;
-    let session_id = created.session.session_id.as_str().to_owned();
-
-    let mut trainer_ws = trainer_client
-        .connect_ws(trainer.trainer_token.as_str(), &session_id)
-        .await
-        .unwrap();
-    assert!(matches!(
-        read_event(&mut trainer_ws).await,
-        ServerEvent::Hello(_)
-    ));
-    assert!(matches!(
-        read_event(&mut trainer_ws).await,
-        ServerEvent::SessionState(_)
-    ));
 
     // VFR aircraft outside a pattern accept all three airborne vectoring commands.
     for (corr, cmd) in [
@@ -660,10 +578,10 @@ async fn accepts_vfr_vectoring_and_rejects_out_of_envelope_inputs_and_student_co
             },
         ),
     ] {
-        send_trainer(&mut trainer_ws, &session_id, corr, cmd).await;
+        send_trainer(&mut ws, &session_id, corr, cmd).await;
         timeout(Duration::from_secs(5), async {
             loop {
-                match read_event(&mut trainer_ws).await {
+                match read_event(&mut ws).await {
                     ServerEvent::AircraftUpdated(payload)
                         if payload.aircraft.aircraft_id.as_str() == vfr_id =>
                     {
@@ -683,7 +601,7 @@ async fn accepts_vfr_vectoring_and_rejects_out_of_envelope_inputs_and_student_co
         (
             "bad_h",
             TrainerCommand::AssignHeading {
-                aircraft_id: AircraftId::new(ifr_id),
+                aircraft_id: AircraftId::new(a320_id),
                 heading_deg: 365,
                 turn_direction: TurnDirection::Shortest,
             },
@@ -691,34 +609,34 @@ async fn accepts_vfr_vectoring_and_rejects_out_of_envelope_inputs_and_student_co
         (
             "bad_a_neg",
             TrainerCommand::AssignAltitude {
-                aircraft_id: AircraftId::new(ifr_id),
+                aircraft_id: AircraftId::new(a320_id),
                 altitude_ft: -100,
             },
         ),
         (
             "bad_a_high",
             TrainerCommand::AssignAltitude {
-                aircraft_id: AircraftId::new(ifr_id),
+                aircraft_id: AircraftId::new(a320_id),
                 altitude_ft: 50_000,
             },
         ),
         (
             "bad_s_low",
             TrainerCommand::AssignSpeed {
-                aircraft_id: AircraftId::new(ifr_id),
+                aircraft_id: AircraftId::new(a320_id),
                 speed_kt: Some(90),
             },
         ),
         (
             "bad_s_high",
             TrainerCommand::AssignSpeed {
-                aircraft_id: AircraftId::new(ifr_id),
+                aircraft_id: AircraftId::new(a320_id),
                 speed_kt: Some(550),
             },
         ),
     ] {
-        send_trainer(&mut trainer_ws, &session_id, corr, cmd).await;
-        let (code, _) = wait_for_rejection(&mut trainer_ws, corr).await;
+        send_trainer(&mut ws, &session_id, corr, cmd).await;
+        let (code, _) = wait_for_rejection(&mut ws, corr).await;
         assert_eq!(code, "bad_request");
     }
 
@@ -746,7 +664,7 @@ async fn accepts_vfr_vectoring_and_rejects_out_of_envelope_inputs_and_student_co
         &session_id,
         "stu_h",
         TrainerCommand::AssignHeading {
-            aircraft_id: AircraftId::new(ifr_id),
+            aircraft_id: AircraftId::new(a320_id),
             heading_deg: 180,
             turn_direction: TurnDirection::Shortest,
         },

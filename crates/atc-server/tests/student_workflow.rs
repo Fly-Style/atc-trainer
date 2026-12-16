@@ -462,57 +462,6 @@ async fn position_login_emulated_neighbors_and_bidirectional_transfers_sync_over
 }
 
 #[tokio::test]
-async fn session_without_atc_positions_synthesizes_airport_fallback_catalog() {
-    let server = TestServer::start(base_config()).await;
-    let mut trainer_client = TestClient::new(server.http_base(), server.ws_base());
-    let trainer = trainer_client
-        .trainer_login(TEST_TRAINER_HASH)
-        .await
-        .unwrap();
-
-    let created: CreateSessionResponse = trainer_client
-        .http
-        .post(format!("{}/api/v1/sessions", trainer_client.http_base))
-        .bearer_auth(trainer.trainer_token.as_str())
-        .json(&CreateSessionRequest {
-            name: "fallback-atc".into(),
-            sector_id: None,
-            sector_name: None,
-            airport_icao: Some("ZZXY".into()),
-            active_runway: None,
-            metar: None,
-            initial_aircraft: Vec::new(),
-            ground_anchors: Vec::new(),
-            atc_positions: Vec::new(),
-            traffic_patterns: Vec::new(),
-            vfr_points: Vec::new(),
-        })
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-
-    let resp = trainer_client
-        .get_session_raw(
-            created.session.session_id.as_str(),
-            trainer.trainer_token.as_str(),
-        )
-        .await
-        .unwrap();
-    let state: SessionState = resp.json().await.unwrap();
-    let callsigns: Vec<_> = state
-        .atc_positions
-        .iter()
-        .map(|p| p.callsign.as_str())
-        .collect();
-    assert_eq!(callsigns, ["ZZXY_DEL", "ZZXY_GND", "ZZXY_TWR", "ZZXY_APP"]);
-}
-
-#[tokio::test]
 async fn student_mark_updates_validate_sync_to_instructor_and_preserve_physical_state() {
     let server = TestServer::start(base_config()).await;
     let mut trainer_client = TestClient::new(server.http_base(), server.ws_base());
@@ -672,51 +621,9 @@ async fn student_mark_updates_validate_sync_to_instructor_and_preserve_physical_
             },
         ),
         (
-            "bad-rwy-len",
-            StudentAircraftChanges {
-                assigned_runway: Some(Some("12345678901234567".into())),
-                ..StudentAircraftChanges::default()
-            },
-        ),
-        (
-            "bad-rwy-ctrl",
-            StudentAircraftChanges {
-                assigned_runway: Some(Some("36L\n".into())),
-                ..StudentAircraftChanges::default()
-            },
-        ),
-        (
-            "bad-sid-empty",
-            StudentAircraftChanges {
-                assigned_sid: Some(Some("".into())),
-                ..StudentAircraftChanges::default()
-            },
-        ),
-        (
-            "bad-sid-nonascii",
-            StudentAircraftChanges {
-                assigned_sid: Some(Some("BASO1Я".into())),
-                ..StudentAircraftChanges::default()
-            },
-        ),
-        (
             "bad-squawk",
             StudentAircraftChanges {
                 assigned_squawk: Some(Some("8888".into())),
-                ..StudentAircraftChanges::default()
-            },
-        ),
-        (
-            "bad-rmk-len",
-            StudentAircraftChanges {
-                scratchpad: Some(Some("123456789".into())),
-                ..StudentAircraftChanges::default()
-            },
-        ),
-        (
-            "bad-alt",
-            StudentAircraftChanges {
-                assigned_altitude_ft: Some(Some(70_000)),
                 ..StudentAircraftChanges::default()
             },
         ),

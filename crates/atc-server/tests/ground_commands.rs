@@ -48,7 +48,7 @@ async fn rejected(ws: &mut WsStream, client: &TestClient, sid: &str, cmd: Value,
 }
 
 #[tokio::test]
-async fn session_catalog_and_roles_govern_ground_commands_over_websocket() {
+async fn ground_commands_enforce_roles_and_anchor_capabilities_over_websocket() {
     // Put the first aircraft at a taxi anchor 20 m ahead of the second.
     let mut config = base_config();
     config.builtin_scenario_toml = config
@@ -57,6 +57,36 @@ async fn session_catalog_and_roles_govern_ground_commands_over_websocket() {
     let server = TestServer::start(config).await;
     let mut client = TestClient::new(server.http_base(), server.ws_base());
     let login = client.trainer_login(TEST_TRAINER_HASH).await.unwrap();
+
+    // Reject duplicate TORA, TDZ, and TAXI capabilities at session creation.
+    for duplicate in [
+        vec![AnchorCapability::Tora, AnchorCapability::Tora],
+        vec![AnchorCapability::Tdz, AnchorCapability::Tdz],
+        vec![AnchorCapability::Taxi, AnchorCapability::Taxi],
+    ] {
+        let err = client
+            .create_session_with_sector_and_anchors(
+                "Invalid",
+                None,
+                vec![GroundAnchor {
+                    id: "RWY-36R-TORA".into(),
+                    lat_deg: 50.3246194444,
+                    lon_deg: 30.9038333333,
+                    speed_class: atc_shared::AnchorSpeedClass::Main,
+                    capabilities: duplicate,
+                }],
+            )
+            .await
+            .expect_err("duplicate capability must be rejected");
+        assert!(
+            matches!(
+                err,
+                atc_test_support::client::HttpError::Status { status, .. } if status.as_u16() == 400
+            ),
+            "expected HTTP 400, got {err}"
+        );
+    }
+
     let anchor = GroundAnchor {
         id: "Apron".into(),
         lat_deg: 55.997263,
@@ -70,8 +100,26 @@ async fn session_catalog_and_roles_govern_ground_commands_over_websocket() {
     let mut clear = anchor.clone();
     clear.id = "Exit".into();
     clear.lon_deg += 0.01;
+    let tora = GroundAnchor {
+        id: "RWY-36R-TORA".into(),
+        lat_deg: 50.3246194444,
+        lon_deg: 30.9038333333,
+        speed_class: atc_shared::AnchorSpeedClass::Main,
+        capabilities: vec![AnchorCapability::Taxi, AnchorCapability::Tora],
+    };
+    let tdz = GroundAnchor {
+        id: "RWY-36R-TDZ".into(),
+        lat_deg: 50.3273144486,
+        lon_deg: 30.9040313268,
+        speed_class: atc_shared::AnchorSpeedClass::Main,
+        capabilities: vec![AnchorCapability::Tdz],
+    };
     let session = client
-        .create_session_with_sector_and_anchors("Ground", None, vec![anchor, pushback, clear])
+        .create_session_with_sector_and_anchors(
+            "Ground",
+            None,
+            vec![anchor, pushback, clear, tora, tdz],
+        )
         .await
         .unwrap()
         .session;
@@ -111,6 +159,25 @@ async fn session_catalog_and_roles_govern_ground_commands_over_websocket() {
         &client,
         sid,
         json!({"kind":"move_ground_aircraft"}),
+        "bad_request",
+    )
+    .await;
+    // A TORA anchor with TAXI capability is valid in ground taxi routes, while TDZ-only is rejected.
+    assert!(matches!(
+        command(
+            &mut trainer,
+            sid,
+            json!({"kind":"set_ground_route","anchor_ids":["RWY-36R-TORA"]})
+        )
+        .await,
+        ServerEvent::AircraftUpdated(p)
+            if p.aircraft.physical.draft_ground_route == ["RWY-36R-TORA".into()]
+    ));
+    rejected(
+        &mut trainer,
+        &client,
+        sid,
+        json!({"kind":"set_ground_route","anchor_ids":["RWY-36R-TDZ"]}),
         "bad_request",
     )
     .await;
@@ -166,103 +233,4 @@ async fn session_catalog_and_roles_govern_ground_commands_over_websocket() {
     assert!(
         matches!(next_event(&mut student).await, ServerEvent::AircraftUpdated(p) if p.aircraft.physical.ground_state == GroundState::Cleared)
     );
-}
-
-#[tokio::test]
-async fn server_validates_and_preserves_tora_and_tdz_anchors_without_breaking_taxi_routing() {
-    let server = TestServer::start(base_config()).await;
-    let mut client = TestClient::new(server.http_base(), server.ws_base());
-    let login = client.trainer_login(TEST_TRAINER_HASH).await.unwrap();
-
-    // Reject duplicate TORA, TDZ, and TAXI capabilities at session creation.
-    for duplicate in [
-        vec![AnchorCapability::Tora, AnchorCapability::Tora],
-        vec![AnchorCapability::Tdz, AnchorCapability::Tdz],
-        vec![AnchorCapability::Taxi, AnchorCapability::Taxi],
-    ] {
-        let err = client
-            .create_session_with_sector_and_anchors(
-                "Invalid",
-                None,
-                vec![GroundAnchor {
-                    id: "RWY-36R-TORA".into(),
-                    lat_deg: 50.3246194444,
-                    lon_deg: 30.9038333333,
-                    speed_class: atc_shared::AnchorSpeedClass::Main,
-                    capabilities: duplicate,
-                }],
-            )
-            .await
-            .expect_err("duplicate capability must be rejected");
-        assert!(
-            matches!(
-                err,
-                atc_test_support::client::HttpError::Status { status, .. } if status.as_u16() == 400
-            ),
-            "expected HTTP 400, got {err}"
-        );
-    }
-
-    // Valid TORA (coexisting with TAXI) and standalone TDZ anchors are accepted and preserved.
-    let session = client
-        .create_session_with_sector_and_anchors(
-            "Tower",
-            None,
-            vec![
-                GroundAnchor {
-                    id: "RWY-36R-TORA".into(),
-                    lat_deg: 50.3246194444,
-                    lon_deg: 30.9038333333,
-                    speed_class: atc_shared::AnchorSpeedClass::Main,
-                    capabilities: vec![AnchorCapability::Taxi, AnchorCapability::Tora],
-                },
-                GroundAnchor {
-                    id: "RWY-36R-TDZ".into(),
-                    lat_deg: 50.3273144486,
-                    lon_deg: 30.9040313268,
-                    speed_class: atc_shared::AnchorSpeedClass::Main,
-                    capabilities: vec![AnchorCapability::Tdz],
-                },
-            ],
-        )
-        .await
-        .unwrap()
-        .session;
-    let sid = session.session_id.as_str();
-    let mut trainer = connect(&client, login.trainer_token.as_str(), sid).await;
-    assert!(matches!(
-        command(
-            &mut trainer,
-            sid,
-            json!({"kind": "mark_clearance_received"})
-        )
-        .await,
-        ServerEvent::AircraftUpdated(_)
-    ));
-    assert!(matches!(
-        command(&mut trainer, sid, json!({"kind": "approve_startup"})).await,
-        ServerEvent::AircraftUpdated(_)
-    ));
-
-    // A TORA anchor with TAXI capability is valid in ground taxi routes.
-    assert!(matches!(
-        command(
-            &mut trainer,
-            sid,
-            json!({"kind": "set_ground_route", "anchor_ids": ["RWY-36R-TORA"]})
-        )
-        .await,
-        ServerEvent::AircraftUpdated(p)
-            if p.aircraft.physical.draft_ground_route == ["RWY-36R-TORA".into()]
-    ));
-
-    // A TDZ-only anchor is rejected for ground taxi routes without mutating aircraft state.
-    rejected(
-        &mut trainer,
-        &client,
-        sid,
-        json!({"kind": "set_ground_route", "anchor_ids": ["RWY-36R-TDZ"]}),
-        "bad_request",
-    )
-    .await;
 }

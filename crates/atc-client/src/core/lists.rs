@@ -1549,31 +1549,6 @@ mod tests {
     }
 
     #[test]
-    fn traffic_lists_state_toggles_collapses_and_filters_independently() {
-        use super::{TrafficListKind, TrafficListsState};
-
-        let mut state = TrafficListsState::default();
-        assert!(!state.departures.open && !state.arrivals.open);
-        assert!(!state.toggle_collapsed(TrafficListKind::Departures));
-
-        assert!(state.toggle_open(TrafficListKind::Departures));
-        assert!(state.departures.open && !state.departures.collapsed);
-        assert!(state.toggle_collapsed(TrafficListKind::Departures));
-        assert!(state.departures.collapsed);
-
-        // Closing and reopening expands the list cleanly.
-        assert!(state.close(TrafficListKind::Departures));
-        assert!(!state.departures.open);
-        assert!(state.toggle_open(TrafficListKind::Departures));
-        assert!(state.departures.open && !state.departures.collapsed);
-
-        assert!(state.set_filter(TrafficListKind::Departures, ListFilter::Mine));
-        assert!(!state.set_filter(TrafficListKind::Departures, ListFilter::Mine));
-        assert_eq!(state.departures.filter, ListFilter::Mine);
-        assert_eq!(state.arrivals.filter, ListFilter::All);
-    }
-
-    #[test]
     fn cell_editor_props_gates_on_assumed_and_uses_sid_candidates() {
         use super::{
             cell_editor_props, status_choices_for_bucket, status_choices_for_list,

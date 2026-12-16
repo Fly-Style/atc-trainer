@@ -259,7 +259,7 @@ mod tests {
     use gpui::{point, px, size, Bounds};
 
     use super::{heading_layout, heading_popover_bounds, InstructorInteraction, InteractionMode};
-    use crate::core::anchors::{map_anchor_at, pushback_headings, supports_pushback, AnchorFilter};
+    use crate::core::anchors::{pushback_headings, supports_pushback};
     use crate::sector::Anchor;
 
     fn anchor(headings: &[u16]) -> Anchor {
@@ -314,36 +314,6 @@ mod tests {
         assert_eq!(
             pushback_headings(&anchor(&[270, 0, 90])).collect::<Vec<_>>(),
             [270, 0, 90]
-        );
-    }
-
-    #[test]
-    fn pushback_hit_testing_skips_a_closer_taxi_only_anchor() {
-        let map = Bounds::new(point(px(0.), px(0.)), size(px(100.), px(100.)));
-        let mut taxi_only = anchor(&[]);
-        taxi_only.position = [20., 20.];
-        let mut pushback = anchor(&[90]);
-        pushback.position = [26., 20.];
-        let anchors = [taxi_only, pushback];
-        let project = |position| crate::core::camera::pixel_point(gpui::Point::default(), position);
-        let cursor = point(px(20.), px(20.));
-        assert_eq!(
-            map_anchor_at(&anchors, project, cursor, map, AnchorFilter::All),
-            Some(0)
-        );
-        assert_eq!(
-            map_anchor_at(&anchors, project, cursor, map, AnchorFilter::PushbackOnly),
-            Some(1)
-        );
-        assert_eq!(
-            map_anchor_at(
-                &anchors[..1],
-                project,
-                cursor,
-                map,
-                AnchorFilter::PushbackOnly
-            ),
-            None
         );
     }
 

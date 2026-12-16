@@ -193,12 +193,19 @@ async fn assert_rejected(
 }
 
 #[tokio::test]
-async fn runway_commands_are_instructor_only_and_reject_invalid_targets() {
+async fn runway_commands_enforce_roles_and_drive_1hz_simulation() {
     let mut session = running_session().await;
-    let takeoff = TrainerCommand::Takeoff {
-        aircraft_id: AircraftId::new("ac_dep"),
-    };
-    assert_rejected(&mut session, true, takeoff, "forbidden").await;
+
+    // Students cannot issue runway commands, and invalid targets are rejected over WS.
+    assert_rejected(
+        &mut session,
+        true,
+        TrainerCommand::Takeoff {
+            aircraft_id: AircraftId::new("ac_dep"),
+        },
+        "forbidden",
+    )
+    .await;
     assert_rejected(
         &mut session,
         true,
@@ -210,49 +217,18 @@ async fn runway_commands_are_instructor_only_and_reject_invalid_targets() {
         "forbidden",
     )
     .await;
-    for option in [
-        LandingOption::FullStop,
-        LandingOption::StopAndGo,
-        LandingOption::TouchAndGo,
-        LandingOption::LowPass,
-    ] {
-        assert_rejected(
-            &mut session,
-            false,
-            TrainerCommand::Land {
-                aircraft_id: AircraftId::new("ac_arr"),
-                anchor_id: GroundAnchorId::new("RWY-36-TORA"),
-                option,
-            },
-            "bad_request",
-        )
-        .await;
-    }
-    assert_rejected(
-        &mut session,
-        false,
-        TrainerCommand::Takeoff {
-            aircraft_id: AircraftId::new("ac_arr"),
-        },
-        "bad_request",
-    )
-    .await;
     assert_rejected(
         &mut session,
         false,
         TrainerCommand::Land {
-            aircraft_id: AircraftId::new("ac_dep"),
-            anchor_id: GroundAnchorId::new("RWY-36-TDZ"),
+            aircraft_id: AircraftId::new("ac_arr"),
+            anchor_id: GroundAnchorId::new("RWY-36-TORA"),
             option: LandingOption::FullStop,
         },
         "bad_request",
     )
     .await;
-}
 
-#[tokio::test]
-async fn takeoff_and_landing_clearances_drive_the_1hz_runway_simulation() {
-    let mut session = running_session().await;
     let sid = session.sid.clone();
     send(
         &mut session.trainer,

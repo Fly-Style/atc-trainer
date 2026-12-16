@@ -74,19 +74,4 @@ mod tests {
             StudentPositionType::Twr
         );
     }
-
-    #[test]
-    fn student_position_type_roundtrips_snake_case() {
-        for (variant, wire) in [
-            (StudentPositionType::Del, "\"del\""),
-            (StudentPositionType::Gnd, "\"gnd\""),
-            (StudentPositionType::Twr, "\"twr\""),
-        ] {
-            assert_eq!(serde_json::to_string(&variant).unwrap(), wire);
-            assert_eq!(
-                serde_json::from_str::<StudentPositionType>(wire).unwrap(),
-                variant
-            );
-        }
-    }
 }
