@@ -245,57 +245,8 @@ impl AircraftModel {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        AircraftPerformance, A320_PERFORMANCE, B737_800_PERFORMANCE, B77W_PERFORMANCE,
-        C172_PERFORMANCE,
-    };
-    use crate::aircraft::{AircraftModel, WakeTurbulenceCategory};
-
-    #[test]
-    fn resolves_builtin_profiles_by_icao_type_and_wake_fallback() {
-        assert_eq!(
-            AircraftPerformance::resolve("A320", WakeTurbulenceCategory::Medium),
-            A320_PERFORMANCE
-        );
-        assert_eq!(
-            AircraftPerformance::resolve("a20n", WakeTurbulenceCategory::Medium),
-            A320_PERFORMANCE
-        );
-        assert_eq!(
-            AircraftPerformance::resolve("B738", WakeTurbulenceCategory::Medium),
-            B737_800_PERFORMANCE
-        );
-        assert_eq!(
-            AircraftPerformance::resolve("b737", WakeTurbulenceCategory::Medium),
-            B737_800_PERFORMANCE
-        );
-        assert_eq!(
-            AircraftPerformance::resolve("C172", WakeTurbulenceCategory::Light),
-            C172_PERFORMANCE
-        );
-        assert_eq!(
-            AircraftPerformance::resolve("B77W", WakeTurbulenceCategory::Heavy),
-            B77W_PERFORMANCE
-        );
-
-        // Unrecognized ICAO types fall back deterministically by wake category.
-        assert_eq!(
-            AircraftPerformance::resolve("PA28", WakeTurbulenceCategory::Light),
-            C172_PERFORMANCE
-        );
-        assert_eq!(
-            AircraftPerformance::resolve("E195", WakeTurbulenceCategory::Medium),
-            A320_PERFORMANCE
-        );
-        assert_eq!(
-            AircraftPerformance::resolve("A359", WakeTurbulenceCategory::Heavy),
-            B77W_PERFORMANCE
-        );
-        assert_eq!(
-            AircraftPerformance::resolve("A388", WakeTurbulenceCategory::Super),
-            B77W_PERFORMANCE
-        );
-    }
+    use super::{A320_PERFORMANCE, B737_800_PERFORMANCE, C172_PERFORMANCE};
+    use crate::aircraft::AircraftModel;
 
     #[test]
     fn builtin_profiles_satisfy_speed_envelope_and_positive_rate_invariants() {

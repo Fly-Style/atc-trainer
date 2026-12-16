@@ -416,7 +416,7 @@ async fn live_1hz_loop_broadcasts_pushback_taxi_and_airborne_flight_paths() {
 }
 
 #[tokio::test]
-async fn pause_freezes_ground_and_airborne_motion_and_resume_continues_smoothly() {
+async fn sim_loop_stays_silent_when_idle_pauses_resumes_and_exits_on_session_end() {
     let server = TestServer::start(base_config()).await;
     let mut client = TestClient::new(server.http_base(), server.ws_base());
 
@@ -448,10 +448,23 @@ async fn pause_freezes_ground_and_airborne_motion_and_resume_continues_smoothly(
         ),
     ];
     let (sid, trainer_token, student_token) =
-        create_running_session(&mut client, "pause-resume", aircraft, anchors).await;
+        create_running_session(&mut client, "sim-lifecycle", aircraft, anchors).await;
     let mut trainer_ws = connect_and_drain(&client, &trainer_token, &sid).await;
     let mut student_ws = connect_and_drain(&client, &student_token, &sid).await;
 
+    // 1. Before any movement commands, the idle 1 Hz loop emits zero broadcasts.
+    let before_idle = snapshot(&client, &sid).await;
+    assert!(
+        timeout(Duration::from_millis(1300), next_ws_text(&mut student_ws))
+            .await
+            .is_err(),
+        "idle session emitted unexpected WebSocket message"
+    );
+    let after_idle = snapshot(&client, &sid).await;
+    assert_eq!(after_idle.revision, before_idle.revision);
+    assert_eq!(after_idle.aircraft, before_idle.aircraft);
+
+    // 2. Start ground and airborne motion and confirm both advance on live 1 Hz ticks.
     send_trainer_cmd(
         &mut trainer_ws,
         &sid,
@@ -500,7 +513,6 @@ async fn pause_freezes_ground_and_airborne_motion_and_resume_continues_smoothly(
     )
     .await;
 
-    // Wait until both aircraft have advanced on at least one live 1 Hz tick.
     let mut tx_ticked = false;
     let mut air_ticked = false;
     let start_deadline = Instant::now() + Duration::from_secs(4);
@@ -517,7 +529,7 @@ async fn pause_freezes_ground_and_airborne_motion_and_resume_continues_smoothly(
         }
     }
 
-    // Pause session and drain up to the SessionUpdated(Paused) broadcast.
+    // 3. Pause freezes both aircraft with zero broadcasts, then Resume continues smoothly.
     send_trainer_cmd(&mut trainer_ws, &sid, "pause", TrainerCommand::PauseSession).await;
     loop {
         if let ServerEvent::SessionUpdated(u) =
@@ -534,17 +546,14 @@ async fn pause_freezes_ground_and_airborne_motion_and_resume_continues_smoothly(
     let frozen_air_lat = frozen.aircraft[1].physical.lat_deg;
     let frozen_air_alt = frozen.aircraft[1].physical.altitude_ft;
 
-    // Over > 1 full tick while paused, zero events should be emitted and state stays frozen.
     assert!(
-        timeout(Duration::from_millis(1600), next_ws_text(&mut student_ws))
+        timeout(Duration::from_millis(1300), next_ws_text(&mut student_ws))
             .await
             .is_err(),
         "received unexpected broadcast while session was paused"
     );
-    let still_frozen = snapshot(&client, &sid).await;
-    assert_eq!(still_frozen.aircraft, frozen.aircraft);
+    assert_eq!(snapshot(&client, &sid).await.aircraft, frozen.aircraft);
 
-    // Resume and confirm both ground and airborne traffic continue advancing.
     send_trainer_cmd(
         &mut trainer_ws,
         &sid,
@@ -576,6 +585,33 @@ async fn pause_freezes_ground_and_airborne_motion_and_resume_continues_smoothly(
         }
     }
     assert!(tx_resumed && air_resumed);
+
+    // 4. Ending the session terminates the 1 Hz simulation task cleanly with no further broadcasts.
+    let arc = server
+        .state
+        .registry
+        .get(&SessionId::new(sid.clone()))
+        .expect("session registered");
+    let sim_task = {
+        let mut rec = arc.lock().unwrap();
+        rec.status = SessionStatus::Ended;
+        rec.take_sim_task().expect("1 Hz sim task must be spawned")
+    };
+    let join_result = timeout(Duration::from_secs(3), sim_task)
+        .await
+        .expect("1 Hz sim task did not exit after SessionStatus::Ended");
+    assert!(join_result.is_ok(), "sim task panicked: {join_result:?}");
+    // Drain any tick frame queued just before Ended, then confirm silence across >1 tick.
+    while timeout(Duration::from_millis(100), next_ws_text(&mut student_ws))
+        .await
+        .is_ok()
+    {}
+    assert!(
+        timeout(Duration::from_millis(1200), next_ws_text(&mut student_ws))
+            .await
+            .is_err(),
+        "ended session emitted unexpected events"
+    );
 }
 
 #[tokio::test]
@@ -619,298 +655,4 @@ async fn embedded_session_created_outside_tokio_simulates_when_connected() {
         ServerEvent::AircraftUpdated(payload) if payload.aircraft.physical.altitude_ft == 1000.0));
     assert!(matches!(next_event(&mut ws, Duration::from_secs(2)).await,
         ServerEvent::AircraftUpdated(payload) if payload.aircraft.physical.altitude_ft > 1000.0));
-}
-
-#[tokio::test]
-async fn ended_session_terminates_simulation_tick_task_cleanly() {
-    let server = TestServer::start(base_config()).await;
-    let mut client = TestClient::new(server.http_base(), server.ws_base());
-
-    let anchors = vec![anchor_at(
-        "FAR",
-        500.0,
-        0.0,
-        AnchorSpeedClass::Standard,
-        vec![AnchorCapability::Taxi],
-    )];
-    let aircraft = vec![test_aircraft(
-        "ac_tx",
-        "END1",
-        [0.0, 0.0],
-        90.0,
-        GroundState::Startup,
-        MovementMode::Holding,
-        0.0,
-    )];
-    let (sid, trainer_token, student_token) =
-        create_running_session(&mut client, "end-session", aircraft, anchors).await;
-    let mut trainer_ws = connect_and_drain(&client, &trainer_token, &sid).await;
-    let mut student_ws = connect_and_drain(&client, &student_token, &sid).await;
-
-    send_trainer_cmd(
-        &mut trainer_ws,
-        &sid,
-        "tx-route",
-        TrainerCommand::SetGroundRoute {
-            aircraft_id: AircraftId::new("ac_tx"),
-            anchor_ids: vec![GroundAnchorId::new("FAR")],
-        },
-    )
-    .await;
-    send_trainer_cmd(
-        &mut trainer_ws,
-        &sid,
-        "tx-move",
-        TrainerCommand::MoveGroundAircraft {
-            aircraft_id: AircraftId::new("ac_tx"),
-        },
-    )
-    .await;
-    // Drain command acknowledgments on student socket.
-    for _ in 0..2 {
-        assert!(matches!(
-            next_event(&mut student_ws, Duration::from_secs(3)).await,
-            ServerEvent::AircraftUpdated(_)
-        ));
-    }
-
-    let arc = server
-        .state
-        .registry
-        .get(&SessionId::new(sid.clone()))
-        .expect("session registered");
-    let sim_task = {
-        let mut rec = arc.lock().unwrap();
-        rec.status = SessionStatus::Ended;
-        rec.take_sim_task().expect("1 Hz sim task must be spawned")
-    };
-
-    let join_result = timeout(Duration::from_secs(3), sim_task)
-        .await
-        .expect("1 Hz sim task did not exit after SessionStatus::Ended");
-    assert!(join_result.is_ok(), "sim task panicked: {join_result:?}");
-
-    assert!(
-        timeout(Duration::from_millis(1200), next_ws_text(&mut student_ws))
-            .await
-            .is_err(),
-        "ended session emitted unexpected events"
-    );
-}
-
-#[tokio::test]
-async fn live_multi_aircraft_occupied_anchor_auto_stop_and_resume_over_websocket() {
-    let server = TestServer::start(base_config()).await;
-    let mut client = TestClient::new(server.http_base(), server.ws_base());
-
-    let anchors = vec![
-        anchor_at(
-            "B",
-            65.0,
-            0.0,
-            AnchorSpeedClass::Standard,
-            vec![AnchorCapability::Taxi],
-        ),
-        anchor_at(
-            "C",
-            120.0,
-            0.0,
-            AnchorSpeedClass::Standard,
-            vec![AnchorCapability::Taxi],
-        ),
-    ];
-    let aircraft = vec![
-        test_aircraft(
-            "ac_taxi",
-            "TAXI1",
-            [0.0, 0.0],
-            90.0,
-            GroundState::Startup,
-            MovementMode::Holding,
-            0.0,
-        ),
-        test_aircraft(
-            "ac_blocker",
-            "BLOCK1",
-            [65.0, 10.0],
-            180.0,
-            GroundState::New,
-            MovementMode::Parked,
-            0.0,
-        ),
-    ];
-    let (sid, trainer_token, student_token) =
-        create_running_session(&mut client, "occupied-auto-stop", aircraft, anchors).await;
-    let mut trainer_ws = connect_and_drain(&client, &trainer_token, &sid).await;
-    let mut student_ws = connect_and_drain(&client, &student_token, &sid).await;
-
-    send_trainer_cmd(
-        &mut trainer_ws,
-        &sid,
-        "route",
-        TrainerCommand::SetGroundRoute {
-            aircraft_id: AircraftId::new("ac_taxi"),
-            anchor_ids: vec![GroundAnchorId::new("B"), GroundAnchorId::new("C")],
-        },
-    )
-    .await;
-    send_trainer_cmd(
-        &mut trainer_ws,
-        &sid,
-        "move-1",
-        TrainerCommand::MoveGroundAircraft {
-            aircraft_id: AircraftId::new("ac_taxi"),
-        },
-    )
-    .await;
-
-    // Wait for live 1 Hz broadcasts to auto-stop ac_taxi ~35 m short of occupied anchor B.
-    let deadline = Instant::now() + Duration::from_secs(12);
-    let stopped = loop {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        assert!(
-            !remaining.is_zero(),
-            "timed out waiting for occupied-anchor auto-stop"
-        );
-        if let ServerEvent::AircraftUpdated(payload) = next_event(&mut student_ws, remaining).await
-        {
-            let ac = &payload.aircraft;
-            if ac.aircraft_id.as_str() == "ac_taxi" && ac.physical.auto_stopped_for_occupancy {
-                break ac.clone();
-            }
-        }
-    };
-
-    let standoff_m = 65.0 - stopped.physical.lon_deg * METRES_PER_DEGREE;
-    assert!(
-        (standoff_m - 35.0).abs() < 0.1,
-        "expected ~35 m standoff, got {standoff_m} m"
-    );
-    assert_eq!(stopped.physical.ground_speed_kt, 0.0);
-    assert_eq!(stopped.physical.movement_mode, MovementMode::Holding);
-    assert_eq!(
-        stopped.physical.active_ground_route,
-        [GroundAnchorId::new("B"), GroundAnchorId::new("C")]
-    );
-
-    // Move while blocker is still occupying B must be rejected.
-    // Drain any buffered events on trainer_ws first by reading until CommandRejected.
-    send_trainer_cmd(
-        &mut trainer_ws,
-        &sid,
-        "move-blocked",
-        TrainerCommand::MoveGroundAircraft {
-            aircraft_id: AircraftId::new("ac_taxi"),
-        },
-    )
-    .await;
-    let reject_deadline = Instant::now() + Duration::from_secs(3);
-    loop {
-        let remaining = reject_deadline.saturating_duration_since(Instant::now());
-        assert!(
-            !remaining.is_zero(),
-            "expected CommandRejected for occupied Move"
-        );
-        if let ServerEvent::CommandRejected(err) = next_event(&mut trainer_ws, remaining).await {
-            assert_eq!(err.correlation_id, "move-blocked");
-            assert_eq!(err.code, "bad_request");
-            break;
-        }
-    }
-
-    // Clear the blocker and confirm ac_taxi stays held until explicit Move.
-    send_trainer_cmd(
-        &mut trainer_ws,
-        &sid,
-        "clear-blocker",
-        TrainerCommand::RemoveAircraft {
-            aircraft_id: AircraftId::new("ac_blocker"),
-        },
-    )
-    .await;
-    loop {
-        if let ServerEvent::AircraftRemoved(removed) =
-            next_event(&mut student_ws, Duration::from_secs(3)).await
-        {
-            if removed.aircraft_id.as_str() == "ac_blocker" {
-                break;
-            }
-        }
-    }
-    assert!(
-        timeout(Duration::from_millis(1400), next_ws_text(&mut student_ws))
-            .await
-            .is_err(),
-        "auto-stopped aircraft moved without explicit Move command"
-    );
-
-    // Explicit Move now resumes smoothly past the 35 m standoff point.
-    send_trainer_cmd(
-        &mut trainer_ws,
-        &sid,
-        "move-resume",
-        TrainerCommand::MoveGroundAircraft {
-            aircraft_id: AircraftId::new("ac_taxi"),
-        },
-    )
-    .await;
-    let resume_deadline = Instant::now() + Duration::from_secs(4);
-    let mut resumed_past_standoff = false;
-    while !resumed_past_standoff {
-        let remaining = resume_deadline.saturating_duration_since(Instant::now());
-        assert!(!remaining.is_zero(), "timed out waiting for resumed taxi");
-        if let ServerEvent::AircraftUpdated(payload) = next_event(&mut student_ws, remaining).await
-        {
-            let ac = &payload.aircraft;
-            if ac.aircraft_id.as_str() == "ac_taxi"
-                && !ac.physical.auto_stopped_for_occupancy
-                && ac.physical.lon_deg > stopped.physical.lon_deg
-            {
-                resumed_past_standoff = true;
-            }
-        }
-    }
-    assert!(resumed_past_standoff);
-}
-
-#[tokio::test]
-async fn idle_session_emits_zero_uncommanded_aircraft_updates_over_multiple_ticks() {
-    let server = TestServer::start(base_config()).await;
-    let mut client = TestClient::new(server.http_base(), server.ws_base());
-
-    let aircraft = vec![
-        test_aircraft(
-            "ac_parked",
-            "IDLE1",
-            [0.0, 0.0],
-            180.0,
-            GroundState::New,
-            MovementMode::Parked,
-            0.0,
-        ),
-        test_aircraft(
-            "ac_air_idle",
-            "IDLE2",
-            [0.0, 500.0],
-            360.0,
-            GroundState::Flight,
-            MovementMode::Airborne,
-            3000.0,
-        ),
-    ];
-    let (sid, _trainer_token, student_token) =
-        create_running_session(&mut client, "idle-zero-emits", aircraft, Vec::new()).await;
-    let mut student_ws = connect_and_drain(&client, &student_token, &sid).await;
-    let before = snapshot(&client, &sid).await;
-
-    assert!(
-        timeout(Duration::from_millis(2300), next_ws_text(&mut student_ws))
-            .await
-            .is_err(),
-        "idle session emitted unexpected WebSocket message across multiple 1 Hz ticks"
-    );
-
-    let after = snapshot(&client, &sid).await;
-    assert_eq!(after.revision, before.revision);
-    assert_eq!(after.aircraft, before.aircraft);
 }

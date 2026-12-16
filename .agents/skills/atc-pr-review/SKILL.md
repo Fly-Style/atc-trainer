@@ -13,7 +13,7 @@ Run this review on every branch before creating a PR. Apply every rule to all ch
 2. **Audit against the review checklist**: Check every modified file against all seven pillars below. Record each concrete violation with file and line.
 3. **Apply surgical fixes**: Fix violations surgically. Preserve public contracts and existing decoder behavior, including when omitting fields from serialized payloads. Follow the functional testing rule in `AGENTS.md` when adding coverage.
 4. **Pass the verification gate**: Run every command in the gate below; resolve all failures and warnings before creating the PR.
-5. **Report the audit**: Add an `## Audit` section to the PR body with one line per review category using its human-readable name (e.g., `**Structure & Ownership:**`, not bare numbers like `Pillar 7`): the finding and its fix, or `none`. Under Structure & Ownership, explicitly name any function that grew longer and any rule that now has a second copy.
+5. **Write a clear PR description and report the audit**: Write the PR title and body in plain, human-readable language that stands on its own—explain what changed, why, and any tradeoffs without unexplained shorthand or internal wave/audit labels (such as "Wave 1", "Cat 1", "Pillar 7", "Check A/B", or "J44"). Add an `## Audit` section to the PR body with one line per review category using its human-readable name (e.g., `**Structure & Ownership:**`, not bare numbers like `Pillar 7`): the finding and its fix, or `none`. Under Structure & Ownership, explicitly name any function that grew longer and any rule that now has a second copy.
 
 ## Review Checklist
 

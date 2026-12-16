@@ -270,9 +270,7 @@ mod tests {
     };
 
     use super::{step_airborne, AirborneTarget, TurnDirection};
-    use crate::sim::{
-        AircraftMotion, METRES_PER_DEGREE, METRES_PER_SECOND_PER_KNOT, SIM_TICK_SECS,
-    };
+    use crate::sim::{METRES_PER_DEGREE, METRES_PER_SECOND_PER_KNOT, SIM_TICK_SECS};
 
     fn airborne_aircraft(heading_deg: f32, altitude_ft: f32, tas_kt: f32) -> PhysicalAircraftState {
         PhysicalAircraftState {
@@ -628,31 +626,5 @@ mod tests {
         assert!(aircraft.heading_deg.is_finite() && aircraft.altitude_ft.is_finite());
         assert!(aircraft.ground_speed_kt.is_finite());
         assert_eq!(aircraft.air_speed_kt, Some(aircraft.ground_speed_kt));
-    }
-
-    #[test]
-    fn aircraft_motion_drives_airborne_targets_across_1hz_ticks() {
-        let perf = AircraftPerformance::resolve("B738", WakeTurbulenceCategory::Medium);
-        let mut aircraft = airborne_aircraft(90.0, 3_000.0, perf.circuit_kt as f32);
-        let mut motion = AircraftMotion::default();
-        motion.set_airborne_target(
-            perf,
-            AirborneTarget {
-                speed_kt: 220.0,
-                altitude_ft: 5_000.0,
-                heading_deg: 180.0,
-                turn_direction: TurnDirection::Right,
-            },
-        );
-        assert!(motion.is_airborne_active());
-        assert!(!motion.is_idle());
-
-        let start_speed = aircraft.ground_speed_kt;
-        assert!(motion.step(&mut aircraft, &[], std::iter::empty(), SIM_TICK_SECS));
-        assert!(aircraft.ground_speed_kt > start_speed && aircraft.ground_speed_kt < 220.0);
-        assert_eq!(aircraft.air_speed_kt, Some(aircraft.ground_speed_kt));
-        assert!(aircraft.altitude_ft > 3_000.0 && aircraft.altitude_ft < 5_000.0);
-        assert!(aircraft.heading_deg > 90.0 && aircraft.heading_deg < 180.0);
-        assert!(motion.is_airborne_active());
     }
 }

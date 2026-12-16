@@ -650,14 +650,18 @@ async fn phase4_student_ground_workflow_end_to_end() {
         ))
         .await;
 
-    // 9-char scratchpad rejected client-side; 8-char scratchpad accepted and synced.
+    // 9-char scratchpad rejected client-side; 8-char scratchpad accepted and synced via map menu.
     harness
         .student_workspace
-        .apply(WorkspaceIntent::OpenListCellEditor {
-            list: TrafficListKind::Departures,
-            aircraft_id: AircraftId::new("ac_002"),
-            cell: EditableListCell::Remarks,
+        .apply(WorkspaceIntent::OpenAircraftMenu {
+            aircraft_id: Some(AircraftId::new("ac_002")),
+            anchor: point(px(120.), px(120.)),
         });
+    harness
+        .student_workspace
+        .apply(WorkspaceIntent::ChooseStudentMenuAction(
+            StudentMenuAction::ToggleMarkEditor(EditableListCell::Remarks),
+        ));
     let too_long = harness
         .student_workspace
         .apply(WorkspaceIntent::SubmitListCellInput("VIA TWY A".into()));
@@ -671,6 +675,9 @@ async fn phase4_student_ground_workflow_end_to_end() {
     harness
         .apply_student_command_intent(WorkspaceIntent::SubmitListCellInput("TWY A 36".into()))
         .await;
+    harness
+        .student_workspace
+        .apply(WorkspaceIntent::DismissAircraftMenu);
 
     // Instructor reflects every student mark live in ControlPanelProps & read-only DEP list.
     let instructor_ac2 = harness.instructor_aircraft("ac_002");

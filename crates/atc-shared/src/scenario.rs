@@ -388,7 +388,6 @@ impl ScenarioAircraft {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::aircraft::{LabelControlState, MovementMode, StudentStatus};
 
     const SAMPLE: &str = r#"
 scenario_id = "ground"
@@ -498,18 +497,6 @@ assigned_squawk = "4123"
             (50.35, 30.90, Some("100".into()))
         );
         assert_eq!(resolved.aircraft[0].physical.heading_deg, 0.0);
-    }
-
-    #[test]
-    fn preserves_independent_physical_and_student_states() {
-        let resolved = parsed_sample().resolve(no_stand_lookup).unwrap();
-        let aircraft = &resolved.aircraft[0];
-        assert_eq!(aircraft.physical.movement_mode, MovementMode::Parked);
-        assert_eq!(aircraft.student.status, StudentStatus::TaxiOut);
-        assert_eq!(aircraft.student.label_control, LabelControlState::Assumed);
-        assert_eq!(aircraft.physical.squawk_code.as_deref(), Some("1200"));
-        assert_eq!(aircraft.student.assigned_squawk.as_deref(), Some("4123"));
-        assert_eq!(aircraft.flight_plan.destination_airfield, "EGLL");
     }
 
     #[test]

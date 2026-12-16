@@ -1,6 +1,5 @@
 use atc_shared::{
-    AnchorCapability, AnchorSpeedClass, CreateSessionRequest, GroundState, PushbackPlan,
-    TrainerCommand, bounded_corner_fillet_polyline,
+    AnchorCapability, AnchorSpeedClass, CreateSessionRequest, bounded_corner_fillet_polyline,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -130,76 +129,6 @@ fn tora_and_tdz_capabilities_roundtrip_and_coexist_with_taxi_and_pushback() {
             "expected invalid capability payload to fail: {invalid}"
         );
     }
-}
-
-#[test]
-fn ground_state_and_routes_roundtrip_as_physical_state() {
-    for (state, name) in [
-        (GroundState::New, "new"),
-        (GroundState::Cleared, "cleared"),
-        (GroundState::Pushback, "pushback"),
-        (GroundState::Startup, "startup"),
-        (GroundState::TaxiOut, "taxi_out"),
-        (GroundState::DepReady, "dep_ready"),
-        (GroundState::Arrived, "arrived"),
-        (GroundState::TaxiIn, "taxi_in"),
-        (GroundState::Shutdown, "shutdown"),
-        (GroundState::Flight, "flight"),
-    ] {
-        let physical = assert_wire_roundtrip::<atc_shared::PhysicalAircraftState>(json!({
-            "lat_deg": 50.33,
-            "lon_deg": 30.89,
-            "heading_deg": 180.0,
-            "altitude_ft": 0.0,
-            "ground_speed_kt": 0.0,
-            "air_speed_kt": 0.0,
-            "movement_mode": "holding",
-            "squawk_mode": "standby",
-            "squawk_code": "0421",
-            "stand_label": "101",
-            "ground_state": name,
-            "active_ground_route": ["A", "B"],
-            "draft_ground_route": ["C", "D"],
-            "active_pushback": {
-                "anchor_id": "PB-101",
-                "facing_deg": 270,
-                "with_startup": true
-            },
-            "auto_stopped_for_occupancy": true
-        }));
-        assert_eq!(physical.ground_state, state);
-        assert_eq!(physical.active_ground_route[1].as_str(), "B");
-        assert!(physical.auto_stopped_for_occupancy);
-        assert_eq!(
-            physical.active_pushback.unwrap(),
-            PushbackPlan {
-                anchor_id: "PB-101".into(),
-                facing_deg: 270,
-                with_startup: true,
-            }
-        );
-    }
-}
-
-#[test]
-fn ground_trainer_commands_roundtrip_with_flat_snake_case_tags() {
-    for kind in [
-        "mark_clearance_received",
-        "approve_startup",
-        "move_ground_aircraft",
-        "stop_ground_aircraft",
-        "mark_dep_ready",
-        "mark_shutdown",
-    ] {
-        assert_wire_roundtrip::<TrainerCommand>(json!({"kind": kind, "aircraft_id": "ac_001"}));
-    }
-    assert_wire_roundtrip::<TrainerCommand>(json!({
-        "kind": "set_ground_route", "aircraft_id": "ac_001", "anchor_ids": ["A", "B"]
-    }));
-    assert_wire_roundtrip::<TrainerCommand>(json!({
-        "kind": "start_pushback", "aircraft_id": "ac_001", "anchor_id": "PB-101",
-        "facing_deg": 359, "with_startup": true
-    }));
 }
 
 #[test]

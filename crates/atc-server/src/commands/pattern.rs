@@ -852,10 +852,9 @@ mod tests {
 
         // Resume from orbit stays on DOWNWIND, then extend downwind flies past normal base turn.
         send(&arc, TrainerCommand::ResumePattern { aircraft_id: id() }).unwrap();
-        assert_eq!(
-            physical(&arc).traffic_pattern.as_ref().unwrap().leg,
-            PatternLeg::Downwind
-        );
+        let resumed_tp = physical(&arc).traffic_pattern.unwrap();
+        assert_eq!(resumed_tp.leg, PatternLeg::Downwind);
+        assert_eq!(resumed_tp.maneuver, PatternManeuver::Normal);
         send(&arc, TrainerCommand::ExtendDownwind { aircraft_id: id() }).unwrap();
         for _ in 0..250 {
             tick(&arc);

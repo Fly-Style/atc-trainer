@@ -698,6 +698,35 @@ mod tests {
             map_anchor_at(&anchors, project, cursor, map, AnchorFilter::TdzOnly),
             Some(0)
         );
+
+        let pushback_anchors = [
+            Anchor {
+                id: "TAXI-ONLY".into(),
+                lat_deg: 0.0,
+                lon_deg: 0.0,
+                position: [20.0, 20.0],
+                speed_class: AnchorSpeedClass::Standard,
+                capabilities: vec![AnchorCapability::Taxi],
+            },
+            Anchor {
+                id: "PB-90".into(),
+                lat_deg: 0.0,
+                lon_deg: 0.0,
+                position: [26.0, 20.0],
+                speed_class: AnchorSpeedClass::Standard,
+                capabilities: vec![AnchorCapability::Taxi, AnchorCapability::PushbackFacing(90)],
+            },
+        ];
+        assert_eq!(
+            map_anchor_at(
+                &pushback_anchors,
+                project,
+                cursor,
+                map,
+                AnchorFilter::PushbackOnly,
+            ),
+            Some(1)
+        );
     }
 
     #[test]

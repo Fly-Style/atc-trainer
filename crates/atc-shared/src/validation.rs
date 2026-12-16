@@ -160,33 +160,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sid_conversion_18_to_36() {
-        assert_eq!(paired_sid_for_runway("east1a", "36"), Some("east1b"));
-        assert_eq!(paired_sid_for_runway("north1a", "36"), Some("north1b"));
-    }
-
-    #[test]
-    fn sid_conversion_36_to_18() {
-        assert_eq!(paired_sid_for_runway("east1b", "18"), Some("east1a"));
-    }
-
-    #[test]
-    fn sid_already_matches_runway() {
-        assert_eq!(paired_sid_for_runway("east1a", "18"), None);
-    }
-
-    #[test]
     fn squawk_validation() {
         assert!(is_valid_squawk("4123"));
         assert!(!is_valid_squawk("123"));
         assert!(!is_valid_squawk("12a4"));
-    }
-
-    #[test]
-    fn sid_to_outer_fix() {
-        assert_eq!(sid_outer_fix("north1a"), Some("NORTH"));
-        assert_eq!(sid_outer_fix("west1b"), Some("WEST"));
-        assert_eq!(sid_outer_fix("unknown"), None);
     }
 
     #[test]

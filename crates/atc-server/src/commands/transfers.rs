@@ -563,8 +563,8 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn select_position_uses_airport_fallback_when_atc_catalog_is_empty() {
+    #[test]
+    fn select_position_uses_airport_fallback_when_atc_catalog_is_empty() {
         let registry = SessionRegistry::new();
         let arc = registry
             .create_seeded(

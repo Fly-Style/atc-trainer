@@ -19,54 +19,13 @@ async fn drain_initial(stream: &mut WsStream) -> (ServerEvent, ServerEvent) {
 }
 
 #[tokio::test]
-async fn two_clients_receive_initial_snapshot() {
+async fn two_clients_receive_matching_snapshot_and_identical_broadcast_updates() {
     let server = TestServer::start(base_config()).await;
     let mut a = TestClient::new(server.http_base(), server.ws_base());
     let mut b = TestClient::new(server.http_base(), server.ws_base());
 
     let trainer = a.trainer_login(TEST_TRAINER_HASH).await.unwrap();
     let sess = a.create_session("two-clients").await.unwrap();
-    let sid = sess.session.session_id.as_str().to_string();
-    a.create_student_position(&sid, StudentPositionType::Gnd)
-        .await
-        .unwrap();
-    let joined = b
-        .join_student(sess.session.session_hash.as_str())
-        .await
-        .unwrap();
-
-    let mut ws_a = a
-        .connect_ws(trainer.trainer_token.as_str(), &sid)
-        .await
-        .unwrap();
-    let mut ws_b = b
-        .connect_ws(joined.student_token.as_str(), &sid)
-        .await
-        .unwrap();
-
-    let (_hello_a, snap_a) = drain_initial(&mut ws_a).await;
-    let (_hello_b, snap_b) = drain_initial(&mut ws_b).await;
-
-    let (state_a, state_b) = match (snap_a, snap_b) {
-        (ServerEvent::SessionState(a), ServerEvent::SessionState(b)) => (a, b),
-        other => panic!("expected snapshots, got {:?}", other),
-    };
-    assert_eq!(state_a.session_id.as_str(), sid);
-    assert_eq!(state_b.session_id.as_str(), sid);
-    assert_eq!(state_a.revision, state_b.revision);
-    assert_eq!(state_a.aircraft.len(), state_b.aircraft.len());
-    assert_eq!(state_a.active_runway, state_b.active_runway);
-    assert_eq!(state_a.status, state_b.status);
-}
-
-#[tokio::test]
-async fn server_state_change_broadcasts_identical_event() {
-    let server = TestServer::start(base_config()).await;
-    let mut a = TestClient::new(server.http_base(), server.ws_base());
-    let mut b = TestClient::new(server.http_base(), server.ws_base());
-
-    let trainer = a.trainer_login(TEST_TRAINER_HASH).await.unwrap();
-    let sess = a.create_session("broadcast-eq").await.unwrap();
     let sid = sess.session.session_id.as_str().to_string();
     a.create_student_position(&sid, StudentPositionType::Twr)
         .await
@@ -85,11 +44,24 @@ async fn server_state_change_broadcasts_identical_event() {
         .await
         .unwrap();
 
-    // Drain Hello + initial snapshot on both.
-    let _ = drain_initial(&mut ws_a).await;
-    let _ = drain_initial(&mut ws_b).await;
+    let (hello_a, snap_a) = drain_initial(&mut ws_a).await;
+    let (hello_b, snap_b) = drain_initial(&mut ws_b).await;
+    assert!(matches!(hello_a, ServerEvent::Hello(_)));
+    assert!(matches!(hello_b, ServerEvent::Hello(_)));
 
-    // Trigger a server-side state change via the registry.
+    let (state_a, state_b) = match (snap_a, snap_b) {
+        (ServerEvent::SessionState(a), ServerEvent::SessionState(b)) => (a, b),
+        other => panic!("expected snapshots, got {:?}", other),
+    };
+    assert_eq!(state_a.session_id.as_str(), sid);
+    assert_eq!(state_b.session_id.as_str(), sid);
+    assert_eq!(state_a.revision, state_b.revision);
+    assert!(!state_a.aircraft.is_empty());
+    assert_eq!(state_a.aircraft.len(), state_b.aircraft.len());
+    assert_eq!(state_a.active_runway, state_b.active_runway);
+    assert_eq!(state_a.status, state_b.status);
+
+    // Trigger a server-side state change via the registry; both clients receive identical updates.
     let arc = server
         .state
         .registry
@@ -97,7 +69,6 @@ async fn server_state_change_broadcasts_identical_event() {
         .expect("session exists");
     let new_revision = atc_server::sessions::update_session(&arc, None, Some("18".into())).unwrap();
 
-    // Both clients receive the same SessionUpdated event.
     let env_a: WsEnvelope<ServerEvent> =
         serde_json::from_str(&next_ws_text(&mut ws_a).await.expect("a recv")).unwrap();
     let env_b: WsEnvelope<ServerEvent> =

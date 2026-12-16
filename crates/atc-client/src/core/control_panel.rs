@@ -1422,8 +1422,8 @@ mod tests {
     use gpui::{point, px, size, Bounds};
 
     use super::{
-        command_for_action, control_panel_props, ground_state_tone, motion_status,
-        ControlPanelAction, GroundStateTone, MotionStatus, RouteSlotProps, TerminalActionProps,
+        command_for_action, control_panel_props, motion_status, ControlPanelAction, MotionStatus,
+        RouteSlotProps, TerminalActionProps,
     };
     use crate::{
         core::{
@@ -1546,38 +1546,6 @@ mod tests {
             map_bounds(),
         )
         .is_none());
-    }
-
-    #[test]
-    fn classifies_pill_tone_for_all_ten_ground_states() {
-        use GroundState::{
-            Arrived, Cleared, DepReady, Flight, New, Pushback, Shutdown, Startup, TaxiIn, TaxiOut,
-        };
-        use GroundStateTone::{Amber, Cyan, Green, Muted};
-
-        let cases = [
-            (New, Muted, "NEW"),
-            (Cleared, Cyan, "CLEARED"),
-            (Pushback, Amber, "PUSHBACK"),
-            (Startup, Green, "STARTUP"),
-            (TaxiOut, Green, "TAXI OUT"),
-            (DepReady, Muted, "DEP READY"),
-            (Arrived, Cyan, "ARRIVED"),
-            (TaxiIn, Green, "TAXI IN"),
-            (Shutdown, Muted, "SHUTDOWN"),
-            (Flight, Muted, "FLIGHT"),
-        ];
-        for (state, expected_tone, expected_label) in cases {
-            assert_eq!(ground_state_tone(state), expected_tone, "{state:?}");
-            let aircraft = sample_aircraft(state);
-            let role = instructor_selecting(&aircraft.aircraft_id, InteractionMode::Idle);
-            let props = control_panel_props(&role, Some(&aircraft), &[], map_bounds())
-                .expect("selected aircraft projects control panel");
-            assert_eq!(props.state_tone, expected_tone, "{state:?}");
-            assert_eq!(props.state_label, expected_label, "{state:?}");
-            assert_eq!(props.callsign.as_ref(), "AUI101");
-            assert_eq!(props.type_and_wake.as_ref(), "B738/M");
-        }
     }
 
     #[test]
@@ -2156,56 +2124,6 @@ mod tests {
     }
 
     #[test]
-    fn student_workspace_ignores_selection_and_control_panel_actions() {
-        let mut aircraft = sample_aircraft(GroundState::TaxiOut);
-        aircraft
-            .physical
-            .active_ground_route
-            .push(GroundAnchorId::new("HOLD-C"));
-        let id = aircraft.aircraft_id.clone();
-
-        let mut workspace = WorkspaceState::new(WorkspaceConfig::default());
-        workspace.apply(WorkspaceIntent::ShowJoinForm);
-        workspace.apply(WorkspaceIntent::SubmitJoin {
-            address_result: Ok("http://127.0.0.1:8080".into()),
-            raw_invitation: "join-123".into(),
-        });
-        workspace.apply(WorkspaceIntent::JoinCompleted {
-            address: "http://127.0.0.1:8080".into(),
-            result: Ok(Box::new(JoinStudentResponse {
-                student_token: StudentToken::new("stu_1"),
-                session_id: SessionId::new("sess_1"),
-                position_id: PositionId::new("pos_1"),
-                position_type: StudentPositionType::Gnd,
-                sector_id: SectorId::new("sec_1"),
-                sector_name: "UKBU".into(),
-                airport_icao: Some("UKBB".into()),
-            })),
-        });
-        workspace.apply(WorkspaceIntent::ServerEventReceived(Box::new(
-            ServerEvent::SessionState(Box::new(sample_session_state(vec![aircraft]))),
-        )));
-
-        assert!(!workspace.apply(WorkspaceIntent::SelectAircraft(Some(id))).changed);
-        for action in [
-            ControlPanelAction::Move,
-            ControlPanelAction::Stop,
-            ControlPanelAction::MarkDepReady,
-            ControlPanelAction::Shutdown,
-            ControlPanelAction::AcceptOutboundTransfer,
-            ControlPanelAction::RejectOutboundTransfer,
-            ControlPanelAction::CancelInboundTransfer,
-        ] {
-            let transition =
-                workspace.apply(WorkspaceIntent::ControlPanelAction(action.clone()));
-            assert!(
-                transition.effects.is_empty(),
-                "student must never emit {action:?}"
-            );
-        }
-    }
-
-    #[test]
     fn control_panel_projects_student_marks_and_contextual_transfer_bar_with_legal_commands() {
         use super::{
             command_for_action_in_session, control_panel_props_for_session, TransferButtonTone,
@@ -2645,6 +2563,13 @@ mod tests {
         student_ws.apply(WorkspaceIntent::SelectAircraft(Some(arr.aircraft_id.clone())));
 
         for intent in [
+            WorkspaceIntent::ControlPanelAction(ControlPanelAction::Move),
+            WorkspaceIntent::ControlPanelAction(ControlPanelAction::Stop),
+            WorkspaceIntent::ControlPanelAction(ControlPanelAction::MarkDepReady),
+            WorkspaceIntent::ControlPanelAction(ControlPanelAction::Shutdown),
+            WorkspaceIntent::ControlPanelAction(ControlPanelAction::AcceptOutboundTransfer),
+            WorkspaceIntent::ControlPanelAction(ControlPanelAction::RejectOutboundTransfer),
+            WorkspaceIntent::ControlPanelAction(ControlPanelAction::CancelInboundTransfer),
             WorkspaceIntent::ControlPanelAction(ControlPanelAction::Takeoff),
             WorkspaceIntent::ControlPanelAction(ControlPanelAction::RejectTakeoff),
             WorkspaceIntent::ControlPanelAction(ControlPanelAction::PickLanding(

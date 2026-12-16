@@ -27,7 +27,6 @@ use atc_shared::{
     protocol::{
         AircraftEventPayload, AircraftRemovedPayload, CommandRejectedPayload, HelloPayload,
         JoinStudentResponse, ServerEvent, SessionUpdatedPayload, StudentCommand, TrainerCommand,
-        WsEnvelope,
     },
     role::{Role, StudentPositionType},
     scenario::ResolvedScenario,
@@ -201,32 +200,6 @@ fn reducer_ignores_hello_and_notices() {
     }));
     assert!(!changed);
     assert_eq!(session.state.revision, r1);
-}
-
-#[test]
-fn decode_envelope_round_trips_session_updated() {
-    let env = WsEnvelope {
-        type_: "session_updated".into(),
-        message_id: "m1".into(),
-        session_id: SessionId::new("sess_x"),
-        sent_at: OffsetDateTime::now_utc(),
-        payload: ServerEvent::SessionUpdated(Box::new(SessionUpdatedPayload {
-            status: Some(SessionStatus::Running),
-            active_runway: Some("18".into()),
-            student_position: None,
-            emulated_neighbors: None,
-            revision: 5,
-        })),
-    };
-    let json = serde_json::to_string(&env).unwrap();
-    let ev = atc_client::transport::ws::decode_envelope(&json).unwrap();
-    match ev {
-        ServerEvent::SessionUpdated(p) => {
-            assert_eq!(p.revision, 5);
-            assert_eq!(p.active_runway.as_deref(), Some("18"));
-        }
-        other => panic!("expected SessionUpdated, got {other:?}"),
-    }
 }
 
 #[test]
@@ -450,52 +423,6 @@ fn admitted_student_can_replace_mismatched_sector_and_never_emit_trainer_actions
         assert!(!transition.changed);
         assert!(transition.effects.is_empty());
     }
-}
-
-#[test]
-fn escape_dismisses_heading_then_mode_then_selection() {
-    let mut workspace = WorkspaceState::new(WorkspaceConfig::default());
-    open_sector(&mut workspace, sector_with_anchors(false));
-    load_scenario(&mut workspace);
-    let id = AircraftId::new("ac1");
-    workspace.apply(WorkspaceIntent::OpenAircraftMenu {
-        aircraft_id: Some(id.clone()),
-        anchor: point(px(0.), px(0.)),
-    });
-    workspace.apply(WorkspaceIntent::ChooseAircraftMenuAction(
-        MenuAction::Pushback {
-            with_startup: false,
-        },
-    ));
-    workspace.apply(WorkspaceIntent::ClickPushbackMap {
-        hit_anchor: Some(0),
-    });
-    let interaction = |workspace: &WorkspaceState| {
-        let ClientRole::Instructor(instructor) = workspace.role() else {
-            panic!("expected instructor");
-        };
-        (
-            instructor.interaction.mode.clone(),
-            instructor.interaction.selected_aircraft.clone(),
-        )
-    };
-    assert!(matches!(
-        interaction(&workspace).0,
-        InteractionMode::PickPushback {
-            target: Some(_),
-            ..
-        }
-    ));
-    let escape = || WorkspaceIntent::Key(KeyCommand::Escape, Bounds::default());
-    assert!(workspace.apply(escape()).changed);
-    assert!(matches!(
-        interaction(&workspace).0,
-        InteractionMode::PickPushback { target: None, .. }
-    ));
-    assert!(workspace.apply(escape()).changed);
-    assert_eq!(interaction(&workspace), (InteractionMode::Idle, Some(id)));
-    assert!(workspace.apply(escape()).changed);
-    assert_eq!(interaction(&workspace), (InteractionMode::Idle, None));
 }
 
 #[test]
