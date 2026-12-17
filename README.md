@@ -48,7 +48,12 @@ Both archives include the standalone server. To start it, run `atc-server.exe` o
 
 ### Publish a pre-release
 
-Run **CI and release builds** on `master` with `release_version` set to the workspace version prefixed with `v`. For the first release, use `v0.0.1`. After all platform builds pass, the workflow publishes the packages in GitHub Releases as a pre-release. Leave the input blank to build and upload only the Actions artifacts.
+Pushes and pull requests run only the lint and test jobs. To publish a pre-release:
+
+1. Merge a pull request that sets the new version in `[workspace.package]` of `Cargo.toml`.
+2. Run **CI and release builds** manually on `master`.
+
+The workflow reads the version from `Cargo.toml` and uses the tag `v<version>`. It stops before the platform builds if the run is not on `master`, or if the tag already points to a different commit. After all platform builds pass, the workflow creates the tag and a GitHub pre-release with generated notes, and attaches the packages. If the release already exists for the same commit, the workflow replaces its packages.
 
 ### Build from source
 
