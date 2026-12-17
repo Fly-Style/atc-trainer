@@ -13,7 +13,7 @@ use crate::role::StudentPositionType;
 pub struct ControlledVolume {
     /// Horizontal radius in nautical miles from the aerodrome reference point.
     pub range_nm: f64,
-    /// Vertical ceiling in field-relative feet (`0.0` indicates a surface-only position).
+    /// Vertical ceiling in feet MSL (`0.0` indicates a surface-only position).
     pub ceiling_ft: f32,
 }
 

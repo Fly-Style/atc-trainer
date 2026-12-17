@@ -445,7 +445,7 @@ pub fn assign_heading(
     Ok((performance, normalized))
 }
 
-/// Validate a commanded field-relative altitude against the aircraft's performance ceiling.
+/// Validate a commanded MSL altitude against the aircraft's performance ceiling.
 pub fn assign_altitude(
     aircraft: &AircraftState,
     altitude_ft: i32,

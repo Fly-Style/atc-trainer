@@ -22,12 +22,11 @@ Phase 5 covers:
 
 ## 2. Altitude Reference Convention
 
-All runtime simulation altitudes and vertical bounds operate in **field-relative height (`0 ft` at the aerodrome surface)** under the no-weather baseline:
+All altitudes in ATC Trainer MUST be **MSL (referenced to QNH, not QFE)**:
 
-- `PhysicalAircraftState.altitude_ft`, `AirborneTargets.altitude_ft`, `ControlledVolume.ceiling_ft`, `DEFAULT_DEPARTURE_CLIMB_FT`, `GO_AROUND_CLIMB_FT`, `TOUCHDOWN_MAX_ALTITUDE_FT`, `UNCLEARED_APPROACH_FLOOR_FT`, and traffic-pattern heights (`DEFAULT_PATTERN_HEIGHT_FT = 1,000 ft`, `UPWIND_TURN_MIN_HEIGHT_FT = 500 ft`, `OVERHEAD_JOIN_HEIGHT_FT = 1,500 ft`) are all measured above the aerodrome baseline (`0 ft` = runway surface).
-- `TrafficPatternDefinition.pattern_altitude_ft` in airport anchor TOML files (for example `1500.0` at UKBB, elevation `420 ft`) is preserved as **published chart display metadata** and future MSL input; the active pattern simulator flies `DEFAULT_PATTERN_HEIGHT_FT` (`1,000 ft` field-relative).
-- `DEFAULT_TRANSITION_ALTITUDE_FT = 4,000 ft` (`crates/atc-shared/src/session.rs`) controls `Axx` vs `FLxxx` display formatting in labels and lists using the same field-relative altitude scale.
-- **Deferred migration:** Converting runtime altitudes to true MSL with per-airport field elevation is deferred to **pre-Phase 7** (before Approach / SID-STAR procedures).
+- `PhysicalAircraftState.altitude_ft`, `AirborneTargets.altitude_ft`, `ControlledVolume.ceiling_ft`, `DEFAULT_TRANSITION_ALTITUDE_FT = 4,000 ft AMSL` (`crates/atc-shared/src/session.rs`), and `TrafficPatternDefinition.pattern_altitude_ft` (for example `1,500 ft MSL` at UKBB, elevation `420 ft`) are defined in feet **MSL (by QNH)**.
+- Pattern clearance heights (`DEFAULT_PATTERN_HEIGHT_FT = 1,000 ft`, `UPWIND_TURN_MIN_HEIGHT_FT = 500 ft`, `OVERHEAD_JOIN_HEIGHT_FT = 1,500 ft`) and runway clearance thresholds (`TOUCHDOWN_MAX_ALTITUDE_FT = 100 ft`, `UNCLEARED_APPROACH_FLOOR_FT = 200 ft`) represent heights above aerodrome elevation (AGL) that combine with field elevation in MSL.
+- **Known Phase 5 implementation gap:** Because aerodrome field elevation is not yet plumbed into the simulation state, the current Phase 5 ground/runway simulator initializes parked/touchdown altitude to `0 ft` and compares pattern/touchdown thresholds directly against `altitude_ft` without adding field elevation. This is an implementation gap to be closed with per-airport field elevation (not an intentional QFE design).
 
 ---
 
@@ -40,7 +39,7 @@ Both student traffic filtering (`crates/atc-client/src/core/visibility.rs`) and 
 | Constant / Policy | Horizontal Range | Vertical Ceiling | Behavior |
 | --- | --- | --- | --- |
 | `ControlledVolume::SURFACE` (`DEL` / `GND`) | `5.0 NM` (metadata) | `0.0 ft` (surface-only) | Shows all surface aircraft (`ground_state != GroundState::Flight`) at the session airport; hides airborne `Flight` aircraft on both map and DEP/ARR lists without a horizontal distance cutoff. |
-| `ControlledVolume::TOWER` (`TWR`) | `15.0 NM` | `5,000 ft` | Shows surface and airborne aircraft within `15.0 NM` of the aerodrome reference point and `altitude_ft <= 5,000 ft`. |
+| `ControlledVolume::TOWER` (`TWR`) | `15.0 NM` | `5,000 ft MSL` | Shows surface and airborne aircraft within `15.0 NM` of the aerodrome reference point and `altitude_ft <= 5,000 ft MSL`. |
 | **Instructor (`All`)** | Unlimited | Unlimited | Always sees all session aircraft (surface and airborne). |
 
 **Departure removal (`departure_left_controlled_volume`):** A departing aircraft in `GroundState::Flight` with `RunwayClearance::Takeoff` and no active `traffic_pattern` is automatically removed from the session when it exits `ControlledVolume::for_departures(student_position)` — currently `ControlledVolume::TOWER` (`15.0 NM` or `5,000 ft`). This unified the earlier Phase 5 `10 NM` / `4,000 ft` removal threshold with the `TWR` visibility envelope so departures do not disappear inside the student's visible tower airspace.
@@ -101,7 +100,7 @@ Shared pattern geometry and types live in `crates/atc-shared/src/pattern.rs`; th
 Superseding the initial IFR-only note (`#123` → `#139`), `AssignHeading`, `AssignAltitude`, `AssignSpeed`, and continuous `OrbitPattern` apply to **any airborne aircraft (`GroundState::Flight`, `MovementMode::Airborne`) outside a VFR traffic pattern — both IFR and VFR**.
 
 - `AssignHeading`: accepts `0..=360` (normalizing `0 → 360`) with `TurnDirection::{Shortest, Left, Right}`.
-- `AssignAltitude`: accepts `0..=performance.max_altitude_i32()` (field-relative feet) and updates active `Approach`, `AirborneMotion`, or `DirectToPoint` in place without cancelling lateral navigation.
+- `AssignAltitude`: accepts `0..=performance.max_altitude_i32()` (feet MSL) and updates active `Approach`, `AirborneMotion`, or `DirectToPoint` in place without cancelling lateral navigation.
 - `AssignSpeed`: accepts `Some(tas_kt)` within `[min_operating_kt, max_operating_kt]` or `None` to resume normal phase speed, updating active lateral motion in place.
 
 ### 6.2 Built-In Performance Profiles (`crates/atc-shared/src/performance.rs`)

@@ -349,7 +349,7 @@ pub struct AirborneTargets {
     /// Turn direction preference for `heading_deg`.
     #[serde(default, skip_serializing_if = "is_default")]
     pub turn_direction: TurnDirection,
-    /// Commanded field-relative altitude in feet, if assigned.
+    /// Commanded MSL altitude in feet, if assigned.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub altitude_ft: Option<i32>,
     /// Commanded True Airspeed in knots, or `None` when flying normal phase speed.

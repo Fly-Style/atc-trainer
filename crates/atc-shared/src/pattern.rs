@@ -178,10 +178,7 @@ pub enum PatternDeparture {
 pub struct TrafficPatternDefinition {
     pub runway: String,
     pub direction: PatternDirection,
-    /// Published traffic pattern altitude (display and future-MSL metadata).
-    ///
-    /// Current Phase 5 simulation flies field-relative [`DEFAULT_PATTERN_HEIGHT_FT`] (`1,000 ft`
-    /// above the aerodrome baseline); MSL migration with field elevation is planned before Phase 7.
+    /// Published traffic pattern altitude in feet MSL (by QNH).
     #[serde(default = "default_pattern_altitude_ft")]
     pub pattern_altitude_ft: f32,
     #[serde(default = "default_downwind_offset_nm")]

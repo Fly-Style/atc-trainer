@@ -324,8 +324,8 @@ pub enum TrainerCommand {
         #[serde(default)]
         turn_direction: TurnDirection,
     },
-    /// Assign a target field-relative altitude in feet to an airborne aircraft outside a VFR
-    /// traffic pattern (IFR or VFR).
+    /// Assign a target MSL altitude in feet to an airborne aircraft outside a VFR traffic pattern
+    /// (IFR or VFR).
     AssignAltitude {
         aircraft_id: AircraftId,
         altitude_ft: i32,

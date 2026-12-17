@@ -18,7 +18,7 @@ use super::{
 pub struct AirborneTarget {
     /// Requested True Airspeed in knots (clamped to `[min_operating_kt, max_operating_kt]`).
     pub speed_kt: f64,
-    /// Requested field-relative altitude in feet.
+    /// Requested MSL altitude in feet.
     pub altitude_ft: f64,
     /// Requested heading in degrees (`[0, 360)`).
     pub heading_deg: f64,

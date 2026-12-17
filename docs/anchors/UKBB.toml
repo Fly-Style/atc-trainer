@@ -1756,10 +1756,8 @@ speed_class = "main"
 capabilities = ["TDZ"]
 
 
-# Published standard VFR traffic patterns (west of 36L/18R, clear of parallel 36R/18L).
-# `pattern_altitude_ft` stores published chart display / future-MSL metadata
-# (UKBB elevation 420 ft + 1,000 ft pattern height -> 1,500 ft TPA); current simulation
-# flies 1,000 ft field-relative height above the aerodrome baseline.
+# Published standard VFR traffic patterns (west of 36L/18R, clear of parallel 36R/18L)
+# UKBB elevation 420 ft + 1,000 ft pattern height -> 1,500 ft traffic pattern altitude (TPA).
 
 [[traffic_patterns]]
 runway = "36L"
