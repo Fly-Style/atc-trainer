@@ -279,7 +279,8 @@ pub struct PhysicalAircraftState {
     /// Active VFR aerodrome traffic pattern state tracked by the server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub traffic_pattern: Option<TrafficPatternState>,
-    /// Active instructor airborne vectoring targets for IFR traffic.
+    /// Active instructor airborne vectoring targets for airborne traffic outside a VFR traffic
+    /// pattern (IFR or VFR).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub airborne_targets: Option<AirborneTargets>,
 }
@@ -336,7 +337,8 @@ pub enum TurnDirection {
     Right,
 }
 
-/// Active instructor airborne vectoring targets on an IFR aircraft.
+/// Active instructor airborne vectoring targets on an airborne aircraft outside a VFR traffic
+/// pattern (IFR or VFR).
 ///
 /// Owned exclusively by authoritative server/instructor state and kept independent of student marks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]

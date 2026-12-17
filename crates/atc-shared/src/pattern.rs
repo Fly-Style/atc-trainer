@@ -178,6 +178,7 @@ pub enum PatternDeparture {
 pub struct TrafficPatternDefinition {
     pub runway: String,
     pub direction: PatternDirection,
+    /// Published traffic pattern altitude in feet MSL (by QNH).
     #[serde(default = "default_pattern_altitude_ft")]
     pub pattern_altitude_ft: f32,
     #[serde(default = "default_downwind_offset_nm")]

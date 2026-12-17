@@ -115,7 +115,10 @@ Each interactive client feature follows the same split across layers:
 | **Pushback picking** (`pushback`) | `PushbackTarget`, `pick_anchor() -> Outcome`, `choose_heading() -> Option<TrainerCommand>`, `outside_click(in_map, button, hit_anchor) -> OutsideClickAction`, `popover_view_model() -> Option<PushbackPopoverProps>` | Resolves `pushback_anchor_at(cursor)` via `canvas_bounds` & `camera`, calls Core, dispatches `TrainerCommand`, calls `cx.stop_propagation()` / `cx.notify()` | `PushbackPicker`: renders header + heading buttons from `PushbackPopoverProps`, forwards heading click and outside click |
 | **Aircraft context menu** (`context_menu`) | `MenuAction`, `MenuRow`, `menu_rows(&PhysicalAircraftState)`, `apply_menu_action() -> MenuOutcome` (mode transition or `TrainerCommand`), `context_menu_view_model()` | Opens menu on hit-tested aircraft, calls Core on row click, executes returned `TrainerCommand`, notifies view | `AircraftContextMenu`: renders header + enabled/disabled rows from `ContextMenuProps`, forwards row click / dismiss |
 | **Ground route picking & editing** *(Phase 3)* | Route draft/live-edit state machine, anchor validation (`TAXI`), `SetGroundRoute` / `Move` / `Stop` command generation, shared corner-fillet polyline & Path & Control view-model | Translates map clicks & overlay buttons to Core intents, sends WS commands | Route canvas overlay + Path & Control overlay box rendering read-only waypoints and action buttons |
-| **Student marks & Dep/Arr lists** *(Phase 4)* | Student label-control & informational-status transitions (`StudentCommand`), transfer actions, sorted/filtered list row view-models | Subscribes views to `SessionStore`, dispatches `StudentCommand` over WS | Student context menu & Departure/Arrival list views |
+| **Student marks & Dep/Arr lists** *(Phase 4)* | Student label-control & informational-status transitions (`StudentCommand`), transfer actions, sorted/filtered `ListCell` & `FlightPlanField` view-models (`core/lists.rs`, `core/flight_plan.rs`, `core/student/`) | Bridges cell clicks/inputs to `UserIntent::List`, dispatches `StudentCommand` over WS | Shared traffic-list overlay (`traffic_lists.rs`), flight plan strip, and student context menu |
+| **Runway operations** *(Phase 5)* | Shared `TORA`/`TDZ` takeoff, landing, go-around, and rejected-takeoff rules (`atc-shared/src/rules.rs`), landing-pick interaction state machine, `ApproachGate` geometry (`core/instructor/runway.rs`, `core/map/approach_gate.rs`) | Delegates map clicks/hover via `core/pointer.rs`, dispatches `Takeoff` / `Land` / `TriggerGoAround` / `TriggerRejectedTakeoff` | Runway action buttons in `control_panel.rs` / `context_menu.rs`, `TDZ` anchor highlighting, and 10 NM approach-gate painter |
+| **VFR traffic patterns** *(Phase 5)* | Pattern eligibility, dead-side `BASE-TO-FINAL` join guard, tactical maneuver command builders, and published/fallback circuit geometry (`core/instructor/pattern.rs`, `core/map/pattern_overlay.rs`) | Dispatches pattern commands (`TakeoffIntoPattern`, `JoinTrafficPattern`, `Extend*`, `OrbitPattern`, `ResumePattern`, `DepartTrafficPattern`) | Pattern section in `control_panel.rs`, `ARPT` airspace dropdown, and circuit overlay painter (`ui/map/pattern.rs`) |
+| **Airborne vectoring** *(Phase 5)* | Heading/altitude/speed/orbit validation, inline numeric editors, live cursor vector geometry, turn-sweep and badge positioning (`core/instructor/vectoring.rs`, `core/pointer.rs`) | Bridges pointer/Ctrl-hold/keyboard events through `core/pointer.rs` & `core/workspace/keys.rs`, dispatches `AssignHeading` / `AssignAltitude` / `AssignSpeed` / `OrbitPattern` | Heading vector canvas painter (`ui/map/vector.rs`), cursor readout badge, and airborne controls in `control_panel.rs` |
 
 ---
 
@@ -124,9 +127,9 @@ Each interactive client feature follows the same split across layers:
 | Module | Responsibility |
 | --- | --- |
 | `sector.rs` and `sector/` | Local sector, airport geometry, anchor, and scenario resolution |
-| `core/` | Workspace state, roles, interactions, geometry, and view models |
-| `shell/` | GPUI controller, pointer and keyboard handling, and effect execution |
-| `ui/` | Workspace views, input widget, overlays, and map painters |
+| `core/` | Workspace state, roles, feature interactions (`instructor/`, `student/`), map geometry, pure pointer arbitration (`pointer.rs`), and split view models (`view_model/{mod,toolbar,map,overlays}.rs`) |
+| `shell/` | Thin GPUI controller (`controller.rs`), effect execution (`effects.rs`), and hover/focus/input handles |
+| `ui/` | Shared theme (`theme.rs`), reusable overlay widgets (`widgets.rs`), dumb views, and canvas painters |
 | `transport/` | HTTP admission and WebSocket connections |
 | `host.rs` | Embedded session server |
 

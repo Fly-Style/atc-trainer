@@ -58,7 +58,7 @@ Run this review on every branch before creating a PR. Apply every rule to all ch
 - **Explicit state**: Use role and mode enums in `core/`. Keep network adapters in `transport/` and connect them to the core through effects in `shell/`.
 
 ### 7. Structure & Ownership
-- **One owner**: Before adding a rule, formula, parser, or constant, search all crates for it. Reuse the existing one or move it to `atc-shared` — do not write a second copy, even with a comment like "matches the server".
+- **One owner**: Before adding a rule, formula, parser, or constant, search all crates for it. Reuse the existing one or move it to `atc-shared` — do not write a second copy, even with a comment like "matches the server". Every new domain rule or numeric threshold must also have a matching line in `docs/superpowers/specs/`.
 - **Right place**: For each new `if` or `match` on domain state, verify its layer. Eligibility, display text, and mode decisions belong in `core/` (client) or the command's module (server), not in `shell/`, `ui/`, or dispatchers.
 - **No growth of long functions**: Do not add lines to a function carrying `#[expect(clippy::too_many_lines)]`, and do not add new `#[expect(clippy::too_many_lines)]` attributes in production code. Extract the changed portion first, in its own commit.
 - **One edit for one action**: Count the enums and `match` blocks a new command requires. If a single command needs more than one client action enum, unify them before adding the command.

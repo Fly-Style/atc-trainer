@@ -233,8 +233,8 @@ Visibility is evaluated purely in Layer 1 (`core/`) from the participant's role,
 | Viewer | Map & List Visibility Rule |
 | --- | --- |
 | **Instructor** | Always sees **all** aircraft (no state, distance, or altitude filter). |
-| **Student (`Del` / `Gnd`)** | Sees **only** surface traffic (`physical.ground_state != GroundState::Flight`) within **`5.0 NM` (`9_260 m`)** horizontal distance of the airport origin. Airborne `Flight` aircraft are hidden from **both** the map canvas and DEP/ARR lists. |
-| **Student (`Twr`)** | Sees ground + airborne traffic within an aerodrome visibility envelope (`<= 15.0 NM` horizontal distance and `altitude_ft <= 5_000 ft` AGL/MSL baseline; designed as a pluggable distance + altitude policy for Phases 6–8 `APP`/`CTR` expansion). |
+| **Student (`Del` / `Gnd`)** | Uses `ControlledVolume::SURFACE`: shows **all** surface traffic (`physical.ground_state != GroundState::Flight`) at the session airport on both the map canvas and DEP/ARR lists without a horizontal distance cutoff (`range_nm: 5.0` is retained as metadata only). Airborne `Flight` aircraft are hidden from **both** the map canvas and DEP/ARR lists. |
+| **Student (`Twr`)** | Uses `ControlledVolume::TOWER` (shared with server departure removal): shows ground + airborne traffic within `<= 15.0 NM` horizontal distance of the aerodrome reference point and `altitude_ft <= 5_000 ft MSL` (by QNH). |
 
 ### 5.2 `GroundState`-Based DEP / ARR Classification (`core/lists.rs`)
 

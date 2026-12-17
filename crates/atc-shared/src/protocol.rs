@@ -317,20 +317,21 @@ pub enum TrainerCommand {
         aircraft_id: AircraftId,
     },
     /// Assign a target heading (`1..=360`, with `0` normalized to `360`) and turn direction to an
-    /// airborne IFR aircraft.
+    /// airborne aircraft outside a VFR traffic pattern (IFR or VFR).
     AssignHeading {
         aircraft_id: AircraftId,
         heading_deg: u16,
         #[serde(default)]
         turn_direction: TurnDirection,
     },
-    /// Assign a target MSL altitude in feet to an airborne IFR aircraft.
+    /// Assign a target MSL altitude in feet to an airborne aircraft outside a VFR traffic pattern
+    /// (IFR or VFR).
     AssignAltitude {
         aircraft_id: AircraftId,
         altitude_ft: i32,
     },
-    /// Assign a target True Airspeed in knots to an airborne IFR aircraft, or resume normal phase
-    /// speed when `speed_kt` is `None`.
+    /// Assign a target True Airspeed in knots to an airborne aircraft outside a VFR traffic
+    /// pattern (IFR or VFR), or resume normal phase speed when `speed_kt` is `None`.
     AssignSpeed {
         aircraft_id: AircraftId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
